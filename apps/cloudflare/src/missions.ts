@@ -8,7 +8,7 @@ import {
   fetchNbp,
   type Env,
 } from './providers.js';
-import { notifyMissionTerminal, notifyStepApproval } from './push.js';
+import { notifyMissionTerminal, notifyStepApproval } from './pushqueue.js';
 
 /**
  * Mission engine for the Cloudflare edition (Stage CF-2) — a port of
@@ -611,8 +611,8 @@ async function finalizeMission(
     entityId: mission.id,
     metadata: { error },
   });
-  // CF-3: Web Push for the terminal state. Claim-then-send inside
-  // push.ts (the mission row's push_terminal_notified_at marker), so
+  // CF-3/CF-6: Web Push for the terminal state. Claim-then-fan-out
+  // inside pushqueue.ts (the mission row's push_terminal_notified_at marker), so
   // Workflow replays of this finalize can never notify twice;
   // best-effort — a push failure never changes the mission outcome.
   await notifyMissionTerminal(env, mission.id).catch((e: unknown) =>

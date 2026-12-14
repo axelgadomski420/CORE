@@ -1,4 +1,5 @@
 import { canonicalJson, extractHtml, parseFeed, sha256Hex, stringifySorted } from './util.js';
+import type { PushQueueMessage } from './pushqueue.js';
 
 /**
  * Providers for the Cloudflare edition, ported from @radar/providers
@@ -17,6 +18,23 @@ export interface Env {
   // the DO binding is absent instead of silently degrading.
   RATE_LIMITER?: DurableObjectNamespace;
   MISSIONS_WORKFLOW?: Workflow;
+  // CF-6: Web Push fan-out queue (producer binding; the consumer side
+  // is the queue() handler in src/index.ts delegating to
+  // src/pushqueue.ts). Optional in the type for the same reason as the
+  // bindings above: production wrangler.toml always binds it, and when
+  // it is absent the fan-out falls back to the CF-3 synchronous sender
+  // — a named fallback (fanout_mode: 'sync_fallback' in the push
+  // config response and the push.fanout audit entry), never a silent
+  // degradation.
+  PUSH_QUEUE?: Queue<PushQueueMessage>;
+  /** Daily Cloudflare Queues operation budget enforced in D1
+   * (queue_budget_days). The Free plan allows 10,000 operations/day
+   * per account; the default enforced limit is 9,000 — a 1,000-op
+   * (10%) margin kept for queue retries (each redelivery costs extra
+   * read operations the producer cannot reserve in advance) and any
+   * other queue traffic on the account. One delivered message is
+   * accounted as 3 operations (write + read + delete). */
+  PUSH_QUEUE_OPS_DAILY_LIMIT?: string;
   /** Daily Workflow step budget (Free plan default: 3000 steps/day per
    * account). Configurable because the plan limit is an account fact,
    * not a code constant worth recompiling for. */

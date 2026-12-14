@@ -29,13 +29,14 @@ import {
   type Env,
 } from './providers.js';
 import { base64UrlDecode, getPushConfig } from './push.js';
+import { fanOutMode, getQueueBudget, handlePushQueueBatch, type PushQueueMessage } from './pushqueue.js';
 import { runDueChecks, runWatchCheck, type WatchRow } from './watch.js';
 
 export { MissionWorkflow } from './workflow.js';
 export { RateLimiter } from './ratelimit.js';
 
 /**
- * RADAR — Cloudflare edition (Stages CF-1 + CF-2 + CF-3 + CF-4 + CF-5).
+ * RADAR — Cloudflare edition (Stages CF-1 + CF-2 + CF-3 + CF-4 + CF-5 + CF-6).
  *
  * RADAR's monitoring heart and mission engine as a single Worker:
  *  - scheduled() (Cron Trigger): due WATCH checks -> snapshot/diff/alert;
@@ -47,6 +48,11 @@ export { RateLimiter } from './ratelimit.js';
  *  - Web Push (CF-3): VAPID + aes128gcm implemented on WebCrypto in
  *    src/push.ts (RFC 8292/8291/8188), claim-then-send notifications
  *    for watch alerts, terminal missions and parked approval steps;
+ *  - Web Push fan-out (CF-6): deliveries go through Cloudflare Queues
+ *    (src/pushqueue.ts) — one queue message per subscription, settled
+ *    in push_deliveries by this Worker's queue() handler, under a D1
+ *    daily queue-operation budget; without the queue binding the CF-3
+ *    synchronous sender is the named fallback (fanout_mode);
  *  - watch adapters (CF-4): Sejm proceedings/votings, dane.gov.pl and
  *    GitHub promoted from registry-only to real watch types, GitHub
  *    behind a hard D1 hourly budget guard (src/providers.ts).
@@ -173,9 +179,9 @@ async function handleFetch(req: Request, env: Env, ctx?: ExecutionContext): Prom
       try {
         const one = await db.prepare('SELECT 1 AS one').first<{ one: number }>();
         const tables = await db
-          .prepare("SELECT COUNT(*) AS n FROM sqlite_master WHERE type = 'table' AND name IN ('watch_targets','snapshots','alerts','api_keys','audit_logs','sources','missions','mission_steps','workflow_templates','step_budget_days','push_subscriptions','provider_budget_hours')")
+          .prepare("SELECT COUNT(*) AS n FROM sqlite_master WHERE type = 'table' AND name IN ('watch_targets','snapshots','alerts','api_keys','audit_logs','sources','missions','mission_steps','workflow_templates','step_budget_days','push_subscriptions','provider_budget_hours','push_deliveries','queue_budget_days')")
           .first<{ n: number }>();
-        const ready = one?.one === 1 && (tables?.n ?? 0) === 12;
+        const ready = one?.one === 1 && (tables?.n ?? 0) === 14;
         return json(
           { status: ready ? 'ready' : 'not_ready', db: one?.one === 1, schema_tables: tables?.n ?? 0 },
           ready ? 200 : 503,
@@ -437,17 +443,46 @@ async function handleFetch(req: Request, env: Env, ctx?: ExecutionContext): Prom
       }
     }
 
-    // ---------------------------------------------------------- push (CF-3)
+    // ---------------------------------------------------------- push (CF-3 + CF-6)
     if (path === '/v1/push/config' && method === 'GET') {
       await requireApiKey(env, req, 'push:read');
       const config = await getPushConfig(env);
+      const mode = fanOutMode(env);
       return json({
         configured: config !== null,
         vapid_public_key: config ? config.publicKey : null,
+        // CF-6: 'queue' = fan-out via Cloudflare Queues (production);
+        // 'sync_fallback' = the CF-3 synchronous sender (cap 40/event)
+        // because the PUSH_QUEUE binding is absent in this context.
+        fanout_mode: mode,
+        queue_budget: mode === 'queue' ? await getQueueBudget(env) : null,
         note: config
           ? 'Web Push is configured (CF edition: VAPID + aes128gcm on WebCrypto, RFC 8292/8291). On iOS, push works only for the web app added to the Home Screen (iOS 16.4+).'
           : 'push_unconfigured: VAPID keys are not set on this Worker. Generate a P-256 pair and set VAPID_PUBLIC_KEY / VAPID_PRIVATE_KEY_JWK (secret) / VAPID_SUBJECT — see apps/cloudflare/README.md. Subscriptions are refused until then.',
       });
+    }
+    if (path === '/v1/push/deliveries' && method === 'GET') {
+      const key = await requireApiKey(env, req, 'push:read');
+      // CF-6: the fan-out's source of truth, own organization only.
+      // Simple offset pagination; endpoint shown as host only (the
+      // full endpoint is a delivery capability, as in subscriptions).
+      const limitRaw = Math.floor(Number(url.searchParams.get('limit') ?? '50'));
+      const limit = Number.isFinite(limitRaw) ? Math.min(200, Math.max(1, limitRaw)) : 50;
+      const offsetRaw = Math.floor(Number(url.searchParams.get('offset') ?? '0'));
+      const offset = Number.isFinite(offsetRaw) ? Math.max(0, offsetRaw) : 0;
+      const status = url.searchParams.get('status');
+      const where = status
+        ? 'organization_id = ? AND status = ?'
+        : 'organization_id = ?';
+      const binds = status ? [key.organizationId, status] : [key.organizationId];
+      const { results } = await db
+        .prepare(
+          `SELECT id, event_kind, event_id, event_type, subscription_id, endpoint_host, status, attempts, response_code, last_error, created_at, updated_at, sent_at
+             FROM push_deliveries WHERE ${where} ORDER BY created_at DESC, rowid DESC LIMIT ? OFFSET ?`,
+        )
+        .bind(...binds, limit, offset)
+        .all<Record<string, unknown>>();
+      return json({ items: results, limit, offset });
     }
     if (path === '/v1/push/subscriptions' && method === 'GET') {
       const key = await requireApiKey(env, req, 'push:read');
@@ -574,6 +609,15 @@ async function handleFetch(req: Request, env: Env, ctx?: ExecutionContext): Prom
 export default {
   async fetch(req: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     return handleFetch(req, env, ctx);
+  },
+
+  /** Queue consumer entry point (wrangler.toml [[queues.consumers]]):
+   * settles CF-6 push deliveries. The handler in src/pushqueue.ts
+   * settles each message on its push_deliveries row and answers with
+   * ack()/retry() per message; it throws only on infrastructure
+   * failure, which is what the configured dead-letter queue catches. */
+  async queue(batch: MessageBatch<PushQueueMessage>, env: Env): Promise<void> {
+    await handlePushQueueBatch(env, batch);
   },
 
   /** Cron Trigger entry point (wrangler.toml [triggers]): run due WATCH

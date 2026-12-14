@@ -304,8 +304,9 @@ Named CF-3 limits/degradations:
   single event delivers to at most 40 subscriptions
   (`MAX_PUSH_SUBSCRIPTIONS_PER_EVENT`), the rest are reported as
   `truncated` in the audit entry — an organization with more
-  subscriptions than that needs the fan-out moved to a Queue, which
-  is a future slice, not a silent behaviour.
+  subscriptions than that needs the fan-out moved to a Queue.
+  **Superseded by CF-6 (§10)** for the queue-bound deployment: the
+  cap now applies only to the synchronous fallback mode.
 - **No delivery ordering or retry guarantee**: as in the monolith,
   a failed delivery is final for that event (the claim marker is
   already consumed); push services themselves offer no ordering.
@@ -495,3 +496,113 @@ Named CF-5 limits/degradations:
   (unconfigured, token + CC BY-NC licensing decision), Senat (no
   verified API, no row). Next slice by value: push fan-out via
   Queues.
+
+## 10. What CF-6 built (Web Push fan-out via Queues)
+
+CF-3's synchronous delivery spent the triggering invocation's
+subrequests, capping fan-out at 40 subscriptions per event. CF-6
+splits production from delivery (`src/pushqueue.ts`, migration
+`0007_push_queue.sql`):
+
+- **Producer**: the CF-3 claim functions (`notifyWatchAlert`,
+  `notifyMissionTerminal`, `notifyStepApproval` — moved from
+  `push.ts` to `pushqueue.ts`, same conditional-UPDATE claims, same
+  at-most-once contract) now call the fan-out producer. It writes one
+  `push_deliveries` row per subscription of the organization
+  (statuses `queued → sent | gone | failed → dead`, plus the
+  produce-time terminal `budget_skipped`), reserves the day's queue
+  operation budget, and enqueues one message per delivery. The
+  message body is only `{ delivery_id, subscription_id, type }` —
+  no payload text, no endpoint, no key material; the consumer
+  rebuilds the generic payload from the event type and reads the
+  subscription from D1.
+- **Consumer**: the same Worker's `queue()` handler settles each
+  delivery with the unchanged CF-3 wire protocol
+  (`sendPushMessage`): 2xx → `sent`; 404/410 → subscription deleted,
+  delivery `gone`; other failures → `failed` + queue retry; on the
+  last allowed attempt the delivery is settled `dead`, audited
+  (`push.delivery_dead`) and acked. Consumer sizing in
+  `wrangler.toml` is conservative against the 50-subrequest limit:
+  `max_batch_size = 10` (at most 10 push fetches per consumer
+  invocation), `max_concurrency = 5`, `max_retries = 3` (matching
+  `PUSH_QUEUE_MAX_ATTEMPTS` in code), `retry_delay = 60` s. A
+  dead-letter queue (`radar-push-dlq`) is configured as the platform
+  safety net for **unhandled consumer crashes only** — application
+  failures are settled on the delivery row and acked, so they never
+  reach the DLQ by design.
+- **Operation budget**: the Free plan allows 10,000 queue operations
+  per day per account; one delivered message costs 3 (write + read +
+  delete). The producer reserves `3 × batch` in `queue_budget_days`
+  (one conditional UPDATE, the CF-2 reservation discipline) BEFORE
+  enqueueing. The enforced default limit is **9,000 ops/day — a
+  1,000-op (10%) margin** for redeliveries (each queue retry costs
+  extra read operations the producer cannot reserve in advance) and
+  any other queue traffic on the account; `PUSH_QUEUE_OPS_DAILY_LIMIT`
+  overrides it. Exhaustion is honest: no message is enqueued, every
+  delivery row of the event is settled `budget_skipped`, the event
+  row's own `push_deliveries_skipped` counter grows by the batch
+  size, and a `push.fanout` audit entry records mode, status and
+  counts. The event keeps its claim marker (a replay will not fan
+  out again) — but a skipped delivery is visible in
+  `GET /v1/push/deliveries`, counted on the event and audited, never
+  reported as delivered.
+- **API**: `GET /v1/push/config` now reports `fanout_mode`
+  (`queue` | `sync_fallback`) and, in queue mode, today's
+  `queue_budget` (limit / ops_reserved / ops_available /
+  messages_reserved). `GET /v1/push/deliveries` (scope `push:read`,
+  own organization only, `limit`/`offset` pagination, optional
+  `status` filter) exposes the fan-out's source of truth; endpoints
+  are shown as hosts only, as with subscriptions.
+- **Fallback**: without the `PUSH_QUEUE` binding (dev/test
+  contexts), fan-out uses the CF-3 synchronous sender (cap 40) and
+  reports `fanout_mode: 'sync_fallback'` in the config response and
+  the `push.fanout` audit entry. Production `wrangler.toml` always
+  binds the queue. Without VAPID, the producer enqueues nothing
+  (`push_unconfigured` parity with CF-3/the monolith).
+- **Proof**: Miniflare v5 supports queues natively (producer binding
+  `{ type: 'queue' }` + consumer trigger `{ type: 'queue', … }`,
+  verified against the installed package's types), so the suite
+  exercises the **real binding and the real queue() handler** —
+  messages produced inside a watch check are delivered by
+  Miniflare's queue service and settle asynchronously; tests poll
+  D1 until settlement. Scenarios: 60 subscriptions (above the old
+  cap) → 60 deliveries, all `sent`, one captured request decrypts to
+  the exact CF-3 payload; duplicate event → no second deliveries;
+  410 for a 5-subscription subset → only those `gone` and deleted,
+  55 `sent`; push service 500 → retries exhaust into `dead` with
+  attempts = 3 and 55 `push.delivery_dead` audit entries; budget
+  driven to 591/600 → org-b's 5 deliveries `budget_skipped`, zero
+  queue messages, counter = 5 on the alert, org isolation on the
+  deliveries endpoint; fallback instance delivers synchronously and
+  names itself in the audit. Exact operation accounting across the
+  scenarios: 180 + 180 + 165 = 525 of the suite's 600-op budget.
+  **60/60 Miniflare tests green** (53 regression CF-1..CF-5 + 7
+  CF-6); typecheck green; `wrangler deploy --dry-run` validates the
+  queue bindings.
+
+Named CF-6 limits/degradations:
+
+- **24 h retention is a hard loss window**: Queues retain a message
+  for at most 24 hours on the Free plan. A delivery still queued
+  when retention expires is dropped by the platform; its
+  `push_deliveries` row stays `queued`/`failed` forever — visible,
+  never delivered. Concretely: a push-service outage (or a stalled
+  consumer) longer than 24 h loses the deliveries queued during it;
+  the CF-3 claim markers prevent duplicates, not loss. There is no
+  re-drive in this slice — an operator re-drive would be a future,
+  explicit action on unsettled rows.
+- The operation budget counts the standard delivery (3 ops per
+  message) at produce time; redeliveries spend additional read
+  operations from the platform quota that the D1 counter does not
+  reserve — that is exactly what the 10% margin is for, and it is a
+  model of the quota, not a meter of it.
+- Queue delivery is at-least-once: a redelivery racing a settlement
+  is acked idempotently (settled rows are terminal), so a
+  subscription can in principle receive a duplicate push if the
+  platform redelivers after a successful send whose settlement was
+  lost — the same caveat class as any queue-based push fan-out;
+  the claim markers still bound it to one fan-out per event.
+- Registry-only sources remain as after CF-5. Next step by value:
+  an audit of the whole CF edition, or deployment once the owner
+  creates the Cloudflare account (real D1 id, domain, VAPID and
+  Wikimedia contact are the operator inputs still outstanding).

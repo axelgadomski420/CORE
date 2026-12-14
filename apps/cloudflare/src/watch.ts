@@ -19,7 +19,7 @@ import {
   type Env,
   type WatchContent,
 } from './providers.js';
-import { notifyWatchAlert } from './push.js';
+import { notifyWatchAlert } from './pushqueue.js';
 import { lineDiff, sha256Hex, structuredDiff } from './util.js';
 
 /**
@@ -215,8 +215,8 @@ export async function runWatchCheck(env: Env, watchId: string): Promise<WatchChe
             entityId: inserted.id,
             metadata: { watch_id: watchId, dedupe_key: dedupeKey },
           });
-          // CF-3: Web Push fan-out for the new alert. Claim-then-send
-          // inside push.ts makes this at-most-once across cron runs,
+          // CF-3/CF-6: Web Push fan-out for the new alert. The claim
+          // inside pushqueue.ts makes this at-most-once across cron runs,
           // Workflow replays and manual checks; best-effort — a push
           // failure never fails the watch check itself.
           await notifyWatchAlert(env, inserted.id).catch((e: unknown) =>

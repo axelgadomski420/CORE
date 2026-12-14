@@ -405,48 +405,12 @@ export async function sendPushToOrg(
 }
 
 // ------------------------------------------------- claim-then-send events
-// Same contract as the monolith's notify* functions: the conditional
-// UPDATE claims the one-shot marker BEFORE any send; a second caller
-// (cron re-run, Workflow replay, manual check) observes the claimed
-// marker and returns null — the event is delivered at most once.
-
-/** Claim-then-send for a WATCH alert (at most one push per alert). */
-export async function notifyWatchAlert(env: Env, alertId: string): Promise<PushDeliveryResult | null> {
-  const claimed = await env.DB
-    .prepare(
-      `UPDATE alerts SET push_notified_at = ? WHERE id = ? AND push_notified_at IS NULL
-       RETURNING organization_id`,
-    )
-    .bind(new Date().toISOString(), alertId)
-    .first<{ organization_id: string }>();
-  if (!claimed) return null;
-  return sendPushToOrg(env, claimed.organization_id, 'watch_alert');
-}
-
-/** Claim-then-send for a terminal mission state (at most one push). */
-export async function notifyMissionTerminal(env: Env, missionId: string): Promise<PushDeliveryResult | null> {
-  const claimed = await env.DB
-    .prepare(
-      `UPDATE missions SET push_terminal_notified_at = ?
-        WHERE id = ? AND push_terminal_notified_at IS NULL AND status IN ('done','failed')
-        RETURNING organization_id, status`,
-    )
-    .bind(new Date().toISOString(), missionId)
-    .first<{ organization_id: string; status: string }>();
-  if (!claimed) return null;
-  return sendPushToOrg(env, claimed.organization_id, claimed.status === 'done' ? 'mission_completed' : 'mission_failed');
-}
-
-/** Claim-then-send for a step that just parked in waiting_approval
- * (at most one push per step). */
-export async function notifyStepApproval(env: Env, stepId: string): Promise<PushDeliveryResult | null> {
-  const claimed = await env.DB
-    .prepare(
-      `UPDATE mission_steps SET push_notified_at = ? WHERE id = ? AND push_notified_at IS NULL
-       RETURNING organization_id`,
-    )
-    .bind(new Date().toISOString(), stepId)
-    .first<{ organization_id: string }>();
-  if (!claimed) return null;
-  return sendPushToOrg(env, claimed.organization_id, 'approval_required');
-}
+// CF-6 moved the claim-then-fan-out entry points (notifyWatchAlert,
+// notifyMissionTerminal, notifyStepApproval) to src/pushqueue.ts: an
+// event still claims its one-shot marker first (same conditional
+// UPDATEs, same at-most-once contract), but delivery now goes through
+// the Queues fan-out when the PUSH_QUEUE binding exists, with this
+// module's sendPushToOrg as the named synchronous fallback. This
+// module keeps the wire protocol (VAPID + aes128gcm), the single
+// send (sendPushMessage — also what the queue consumer calls) and the
+// CF-3 synchronous fan-out (sendPushToOrg).

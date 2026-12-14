@@ -1,4 +1,4 @@
-# RADAR — Cloudflare edition (Stages CF-1 + CF-2 + CF-3 + CF-4 + CF-5).
+# RADAR — Cloudflare edition (Stages CF-1 + CF-2 + CF-3 + CF-4 + CF-5 + CF-6).
 # Local development/testing only until the owner creates a Cloudflare
 # account: database_id below is a placeholder; `wrangler deploy` requires
 # a real D1 database id from the owner's account (see
@@ -33,6 +33,36 @@ name = "radar-missions"
 binding = "MISSIONS_WORKFLOW"
 class_name = "MissionWorkflow"
 
+# CF-6 Web Push fan-out: one queue message per subscription delivery
+# (src/pushqueue.ts). Free plan: 10,000 queue operations/day per
+# account (a delivered message = write + read + delete = 3 ops) and
+# 24 h message retention — deliveries still queued after 24 h are
+# dropped by the platform and stay unsettled in push_deliveries
+# (named in docs/CLOUDFLARE_ARCHITECTURE.md, section 10).
+[[queues.producers]]
+binding = "PUSH_QUEUE"
+queue = "radar-push"
+
+# Consumer sizing, conservative against the Free plan's 50
+# subrequests per invocation: a batch of 10 messages costs at most 10
+# push-service fetches (one per message) plus D1 calls (service
+# bindings to D1 do not consume the subrequest budget the same way,
+# but the batch stays small so a poison batch settles fast), and at
+# most 5 batches run concurrently account-wide for this queue.
+# max_retries = 3 matches PUSH_QUEUE_MAX_ATTEMPTS in src/pushqueue.ts:
+# the consumer settles the last failed attempt as 'dead' itself.
+# The dead-letter queue is the platform safety net for UNHANDLED
+# consumer crashes only — application-level failures are settled on
+# the delivery row and acked, so they never land here by design.
+[[queues.consumers]]
+queue = "radar-push"
+max_batch_size = 10
+max_batch_timeout = 5
+max_retries = 3
+max_concurrency = 5
+retry_delay = 60
+dead_letter_queue = "radar-push-dlq"
+
 # WATCH checks: every 15 minutes the scheduled() handler runs due active
 # watch targets (free Cron Triggers: 5 triggers per account, min interval
 # 1 minute — one trigger is enough for the whole slice).
@@ -45,7 +75,11 @@ crons = ["*/15 * * * *"]
 # cannot reach private ranges from the edge anyway, and this flag exists
 # solely so Miniflare tests can use a local HTTP fixture server.
 ALLOW_PRIVATE_TARGETS = "false"
-APP_VERSION = "0.5.0-cf5"
+APP_VERSION = "0.6.0-cf6"
+# CF-6 daily Queues operation budget enforced in D1 (queue_budget_days).
+# Default in code: 9000 = the Free plan's 10,000 ops/day minus a 10%
+# margin for redeliveries and other account queue traffic.
+# PUSH_QUEUE_OPS_DAILY_LIMIT = "9000"
 # Daily Workflow step budget enforced by the mission engine (D1
 # step_budget_days). 3000 = the Free plan's Workflows allowance.
 WORKFLOW_STEPS_DAILY_LIMIT = "3000"

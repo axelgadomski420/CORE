@@ -1048,3 +1048,86 @@ Crawl/RSSHub (unstable), Cloudflare Radar (unconfigured), Senat
 **Werdykt CF-5: GO lokalnie.** Następny plaster wg wartości:
 fan-out push przez Queues. CF-5 czeka na zgodę właściciela na
 push (CF-2+CF-3+CF-4 wypchnięte wcześniej jako 4f282c4).
+
+### CF-6: fan-out Web Push przez Queues (2026-12-15)
+
+Fan-out push wychodzi z wywołania wyzwalającego do Cloudflare
+Queues. Migracja `0007_push_queue.sql`: tabela `push_deliveries`
+(jedno zdarzenie × jedna subskrypcja: statusy
+`queued/sent/gone/failed/dead/budget_skipped`, próby, kod
+odpowiedzi), licznik `queue_budget_days` oraz jawny licznik
+`push_deliveries_skipped` na alerts/missions/mission_steps.
+
+**Producent** (`src/pushqueue.ts`; funkcje claim
+`notifyWatchAlert/notifyMissionTerminal/notifyStepApproval`
+przeniesione z `push.ts` bez zmiany semantyki claimów): po claimie
+tworzy wiersze dostaw, rezerwuje dzienny budżet operacji kolejki
+i wkłada jedną wiadomość per dostawa. Treść wiadomości to tylko
+`{ delivery_id, subscription_id, type }` — bez payloadu i bez
+materiału subskrypcji; konsument odbudowuje payload z typu
+zdarzenia i czyta subskrypcję z D1. **Konsument** to handler
+`queue()` tego samego Workera: wysyła niezmienionym protokołem
+CF-3 (`sendPushMessage`), 404/410 kasuje subskrypcję (dostawa
+`gone`), inne błędy → `failed` + retry kolejki, po 3. próbie
+`dead` + audyt `push.delivery_dead` + ack. Konfiguracja
+konsumenta w `wrangler.toml`: batch 10, concurrency 5,
+max_retries 3 (= `PUSH_QUEUE_MAX_ATTEMPTS`), retry_delay 60 s;
+DLQ `radar-push-dlq` jest wyłącznie siatką na nieobsłużone
+awarie konsumenta (błędy aplikacyjne są rozliczane na wierszu
+i ackowane — do DLQ nie trafiają z założenia).
+
+**Budżet operacji**: Free = 10 000 op/dzień/konto, dostawa =
+write+read+delete = 3 op. Producent rezerwuje `3 × paczka`
+warunkowym UPDATE (dyscyplina CF-2) PRZED włożeniem wiadomości;
+egzekwowany limit domyślny to **9 000 op/dzień (margines 1 000
+op = 10%)** na redostawy i inny ruch kolejki konta,
+`PUSH_QUEUE_OPS_DAILY_LIMIT` go nadpisuje. Brak budżetu jest
+uczciwy: zero wiadomości, wszystkie wiersze zdarzenia
+`budget_skipped`, licznik na zdarzeniu rośnie o rozmiar paczki,
+audyt `push.fanout` z trybem/statusem/liczbami — bez cichej
+utraty i bez fałszywego delivered. Zdarzenie zachowuje marker
+claim (replay nie ponawia fan-outu).
+
+**API**: `GET /v1/push/config` zwraca dodatkowo `fanout_mode`
+(`queue|sync_fallback`) i — w trybie queue — dzisiejszy
+`queue_budget`; `GET /v1/push/deliveries` (scope `push:read`,
+tylko własna organizacja, paginacja limit/offset, filtr status)
+pokazuje stan fan-outu. Bez bindingu kolejki działa fallback
+synchroniczny CF-3 (cap 40) raportowany jako `sync_fallback`
+w config i audycie; produkcyjny `wrangler.toml` binduje kolejkę
+zawsze. Bez VAPID producent nie wkłada nic (`push_unconfigured`).
+
+**Jak testowano konsumenta — wprost**: przez PRAWDZIWY binding.
+Miniflare v5 wspiera Queues natywnie (binding producenta
+`{ type: 'queue' }` + trigger konsumencki `{ type: 'queue' }` —
+zweryfikowane w typach zainstalowanego pakietu), więc trzecia
+instancja suite'y produkuje wiadomości prawdziwym bindingiem,
+a usługa kolejki Miniflare dostarcza je do prawdziwego handlera
+`queue()`; testy pollują D1 do rozliczenia. Czwarta instancja bez
+bindingu pokrywa fallback. Scenariusze: 60 subskrypcji (ponad
+stary cap 40) → 60 dostaw `sent`, jedna przechwycona wiadomość
+deszyfruje się do dokładnego payloadu CF-3; duplikat zdarzenia →
+zero drugich dostaw; 410 dla 5 subskrypcji → tylko one `gone`
+i usunięte, 55 `sent`; push service 500 → retry wyczerpują się
+do `dead` (attempts = 3, 55 wpisów `push.delivery_dead`); budżet
+doprowadzony do 591/600 → 5 dostaw org-b `budget_skipped`, zero
+wiadomości w kolejce, licznik 5 na alercie, izolacja org na
+endpointzie deliveries; fallback synchroniczny dostarcza od razu
+i nazywa się w audycie. Rachunek operacji w suite'ie jest
+dokładny: 180 + 180 + 165 = 525 z 600. **Testy: 60/60 zielone**
+(53 regresji CF-1..CF-5 bez osłabienia + 7 nowych CF-6);
+typecheck zielony; `wrangler deploy --dry-run` waliduje
+bindingi kolejki (APP_VERSION 0.6.0-cf6).
+
+**Ograniczenie nazwane**: retencja Queues na Free to 24 h —
+dostawa wciąż w kolejce po upływie retencji przepada z platformy,
+a jej wiersz zostaje `queued`/`failed` na zawsze (widoczny, nigdy
+niedostarczony). Awaria push service dłuższa niż 24 h traci
+dostawy z tego okna; claimy chronią przed duplikatami, nie przed
+utratą. Re-drive nie istnieje w tym plastrze.
+
+**Werdykt CF-6: GO lokalnie.** Następny krok: audyt całości
+edycji CF albo deploy po założeniu konta Cloudflare przez
+właściciela (prawdziwe database_id D1, domena, VAPID, kontakt
+Wikimedia). CF-6 czeka na zgodę właściciela na push
+(CF-1..CF-5 wypchnięte jako 35f62a2).

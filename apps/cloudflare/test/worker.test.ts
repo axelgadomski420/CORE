@@ -17,7 +17,7 @@ import { buildSync } from 'esbuild';
 import { Miniflare } from 'miniflare';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { runDueChecks, runWatchCheck } from '../src/watch.js';
-import { notifyMissionTerminal, notifyWatchAlert } from '../src/push.js';
+import { notifyMissionTerminal, notifyWatchAlert } from '../src/pushqueue.js';
 import {
   assertPublicUrl,
   fetchDaneGovPl,
@@ -175,7 +175,10 @@ let fixtureBase = '';
 // pushResponseStatus, so tests can play a healthy push service, then
 // a 410-gone one.
 let pushResponseStatus = 201;
-const pushRequests: { headers: Record<string, string | string[] | undefined>; body: Buffer }[] = [];
+/** Per-path status overrides for the fake push service (CF-6: a 410
+ * subset inside a healthy fan-out). Keyed by the exact request path. */
+const pushStatusByPath = new Map<string, number>();
+const pushRequests: { url: string; headers: Record<string, string | string[] | undefined>; body: Buffer }[] = [];
 
 function feedXml(): string {
   const items = feedItems
@@ -321,8 +324,8 @@ beforeAll(async () => {
       const chunks: Buffer[] = [];
       req.on('data', (c: Buffer) => chunks.push(c));
       req.on('end', () => {
-        pushRequests.push({ headers: req.headers, body: Buffer.concat(chunks) });
-        res.writeHead(pushResponseStatus);
+        pushRequests.push({ url: req.url ?? '', headers: req.headers, body: Buffer.concat(chunks) });
+        res.writeHead(pushStatusByPath.get(req.url ?? '') ?? pushResponseStatus);
         res.end();
       });
     } else if (req.url === '/feed.xml') {
@@ -2202,4 +2205,449 @@ describe('watch adapters CF-5 (Wikidata / Wikipedia / EUR-Lex)', () => {
     expect(verify.status).toBe(200);
     expect(verify.body['ok']).toBe(true);
   });
+});
+
+// ============================================================ CF-6
+// Web Push fan-out via Cloudflare Queues. A THIRD Miniflare instance
+// binds the REAL queue: the producer binding (env PUSH_QUEUE,
+// { type: 'queue' }) and the consumer trigger ({ type: 'queue' } in
+// the worker config's triggers — the Miniflare v5 shape verified
+// against the installed package's type definitions). Messages the
+// producer sends are delivered by Miniflare's queue service to the
+// same Worker's queue() handler; the tests poll D1 / the fake push
+// service until the asynchronous fan-out settles, instead of calling
+// the consumer handler directly. (Direct handler invocation exists as
+// an exported function — handlePushQueueBatch — but this suite does
+// not need the fallback.)
+//
+// A FOURTH instance without the queue binding (VAPID configured)
+// covers the sync-fallback scenarios — the CF-3 instance cannot be
+// reused across describe blocks (its afterAll disposes it).
+//
+// The queue instance's daily queue-operation budget is 600 ops (= 200
+// messages at 3 ops each) so the scenarios can do exact accounting:
+//   fan-out of 60 subs        -> 180 ops reserved
+//   second alert, 60 subs     -> 180 ops (55 sent + 5 gone)
+//   third alert, 55 subs      -> 165 ops (all dead after retries)
+//   total                     -> 525 of 600
+// The budget-exhaustion scenario then drives the counter to 591,
+// leaving 9 ops (3 messages) — too few for org-b's 5 subscriptions.
+
+let mfQueue: Miniflare;
+let dbQueue: D1Database;
+let persistQueueDir = '';
+
+/** A fourth instance WITHOUT the queue binding (VAPID configured):
+ * the sync-fallback context. The CF-3 instance (mfPush) cannot be
+ * reused here — its describe block disposes it in afterAll. */
+let mfFallback: Miniflare;
+let dbFallback: D1Database;
+let persistFallbackDir = '';
+
+async function apiFallback(
+  path: string,
+  key: string | null,
+  init: RequestInit = {},
+): Promise<{ status: number; body: Record<string, unknown> }> {
+  const headers: Record<string, string> = { 'content-type': 'application/json', ...(init.headers as Record<string, string>) };
+  if (key) headers['authorization'] = `Bearer ${key}`;
+  const res = await mfFallback.dispatchFetch(`http://radar.local${path}`, { ...init, headers });
+  const body = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+  return { status: res.status, body };
+}
+
+async function apiQueue(
+  path: string,
+  key: string | null,
+  init: RequestInit = {},
+): Promise<{ status: number; body: Record<string, unknown> }> {
+  const headers: Record<string, string> = { 'content-type': 'application/json', ...(init.headers as Record<string, string>) };
+  if (key) headers['authorization'] = `Bearer ${key}`;
+  const res = await mfQueue.dispatchFetch(`http://radar.local${path}`, { ...init, headers });
+  const body = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+  return { status: res.status, body };
+}
+
+async function waitForCount(fn: () => Promise<number>, target: number, timeoutMs: number, label: string): Promise<number> {
+  const deadline = Date.now() + timeoutMs;
+  let last = await fn();
+  while (last < target && Date.now() < deadline) {
+    await new Promise((r) => setTimeout(r, 250));
+    last = await fn();
+  }
+  expect(last, `${label}: expected ${target}, got ${last} after ${timeoutMs}ms`).toBe(target);
+  return last;
+}
+
+async function deliveryStatusCounts(eventId: string): Promise<Record<string, number>> {
+  const { results } = await dbQueue
+    .prepare('SELECT status, COUNT(*) AS n FROM push_deliveries WHERE event_id = ? GROUP BY status')
+    .bind(eventId)
+    .all<{ status: string; n: number }>();
+  const out: Record<string, number> = {};
+  for (const r of results) out[r.status] = r.n;
+  return out;
+}
+
+describe('web push fan-out via Queues (CF-6)', () => {
+  let watchQueueId = '';
+  let alert1 = '';
+  let alert2 = '';
+  let alert3 = '';
+
+  const envQueue = (): Env =>
+    ({
+      DB: dbQueue,
+      ALLOW_PRIVATE_TARGETS: 'true',
+      VAPID_PUBLIC_KEY: VAPID_PUBLIC,
+      VAPID_PRIVATE_KEY_JWK: VAPID_JWK_JSON,
+      VAPID_SUBJECT,
+    }) as unknown as Env;
+
+  async function subscribeN(key: string, prefix: string, count: number): Promise<void> {
+    for (let i = 0; i < count; i++) {
+      const res = await apiQueue('/v1/push/subscriptions', key, {
+        method: 'POST',
+        body: JSON.stringify({
+          endpoint: `${fixtureBase}/push/${prefix}-${i}`,
+          keys: { p256dh: UA_P256DH, auth: UA_AUTH },
+          user_agent: 'vitest-cf6',
+        }),
+      });
+      expect(res.status, `subscribe ${prefix}-${i}`).toBe(201);
+    }
+  }
+
+  async function changeFeedAndCheck(key: string, watchId: string, item: string): Promise<string> {
+    feedItems = [...feedItems, item];
+    const changed = await apiQueue(`/v1/watch/${watchId}/check`, key, { method: 'POST' });
+    expect(changed.body['status']).toBe('changed');
+    const id = String(changed.body['alert_id']);
+    expect(id).toBeTruthy();
+    return id;
+  }
+
+  beforeAll(async () => {
+    const outdir = join(appDir, '.test-dist');
+    persistQueueDir = mkdtempSync(join(tmpdir(), 'radar-cf-queue-miniflare-'));
+    mfQueue = new Miniflare({
+      workers: [
+        {
+          config: {
+            name: 'radar-cf-queue',
+            compatibilityDate: '2025-09-01',
+            triggers: [
+              { type: 'scheduled', schedule: '*/15 * * * *' },
+              // The real consumer: Miniflare's queue service delivers
+              // batches to this Worker's queue() export. retryDelay is
+              // 1 (second) so the dead-letter scenario stays fast;
+              // production wrangler.toml uses 60.
+              {
+                type: 'queue',
+                name: 'radar-push',
+                maxBatchSize: 10,
+                maxBatchTimeout: 1,
+                maxConcurrency: 5,
+                maxRetries: 3,
+                retryDelay: 1,
+                deadLetterQueue: 'radar-push-dlq',
+              },
+            ],
+            env: {
+              DB: { type: 'd1', id: 'radar-cf-queue-test' },
+              PUSH_QUEUE: { type: 'queue', name: 'radar-push' },
+              ALLOW_PRIVATE_TARGETS: { type: 'text', value: 'true' },
+              KRS_BASE_URL: { type: 'text', value: `${fixtureBase}/krsapi` },
+              GDELT_BASE_URL: { type: 'text', value: `${fixtureBase}/gdelt` },
+              HN_BASE_URL: { type: 'text', value: `${fixtureBase}/hn` },
+              NBP_BASE_URL: { type: 'text', value: `${fixtureBase}/nbp` },
+              WORKFLOW_STEPS_DAILY_LIMIT: { type: 'text', value: '50' },
+              PUSH_QUEUE_OPS_DAILY_LIMIT: { type: 'text', value: '600' },
+              APP_VERSION: { type: 'text', value: 'test' },
+              VAPID_PUBLIC_KEY: { type: 'text', value: VAPID_PUBLIC },
+              VAPID_PRIVATE_KEY_JWK: { type: 'text', value: VAPID_JWK_JSON },
+              VAPID_SUBJECT: { type: 'text', value: VAPID_SUBJECT },
+            },
+            manifest: {
+              mainModule: 'worker.mjs',
+              modulesRoot: outdir,
+              modules: {
+                'worker.mjs': { type: 'esm', contents: readFileSync(join(outdir, 'worker.mjs'), 'utf8') },
+              },
+            },
+          },
+        },
+      ],
+      resourcePersistencePath: persistQueueDir,
+      isolatedResourcePersistencePath: persistQueueDir,
+      enableDevRegistry: false,
+      logRequests: false,
+    });
+    await mfQueue.ready;
+    dbQueue = await mfQueue.getD1Database('DB');
+    const migrationsDir = join(appDir, 'migrations');
+    for (const file of readdirSync(migrationsDir).filter((f) => f.endsWith('.sql')).sort()) {
+      for (const statement of splitSqlStatements(readFileSync(join(migrationsDir, file), 'utf8'))) {
+        await dbQueue.prepare(statement).run();
+      }
+    }
+    await seedKeyTo(dbQueue, KEY_A, 'org-a', ALL_SCOPES);
+    await seedKeyTo(dbQueue, KEY_B, 'org-b', ALL_SCOPES);
+
+    persistFallbackDir = mkdtempSync(join(tmpdir(), 'radar-cf-fallback-miniflare-'));
+    mfFallback = new Miniflare({
+      workers: [
+        {
+          config: {
+            name: 'radar-cf-fallback',
+            compatibilityDate: '2025-09-01',
+            env: {
+              DB: { type: 'd1', id: 'radar-cf-fallback-test' },
+              ALLOW_PRIVATE_TARGETS: { type: 'text', value: 'true' },
+              KRS_BASE_URL: { type: 'text', value: `${fixtureBase}/krsapi` },
+              GDELT_BASE_URL: { type: 'text', value: `${fixtureBase}/gdelt` },
+              HN_BASE_URL: { type: 'text', value: `${fixtureBase}/hn` },
+              NBP_BASE_URL: { type: 'text', value: `${fixtureBase}/nbp` },
+              WORKFLOW_STEPS_DAILY_LIMIT: { type: 'text', value: '50' },
+              APP_VERSION: { type: 'text', value: 'test' },
+              VAPID_PUBLIC_KEY: { type: 'text', value: VAPID_PUBLIC },
+              VAPID_PRIVATE_KEY_JWK: { type: 'text', value: VAPID_JWK_JSON },
+              VAPID_SUBJECT: { type: 'text', value: VAPID_SUBJECT },
+            },
+            manifest: {
+              mainModule: 'worker.mjs',
+              modulesRoot: outdir,
+              modules: {
+                'worker.mjs': { type: 'esm', contents: readFileSync(join(outdir, 'worker.mjs'), 'utf8') },
+              },
+            },
+          },
+        },
+      ],
+      resourcePersistencePath: persistFallbackDir,
+      isolatedResourcePersistencePath: persistFallbackDir,
+      enableDevRegistry: false,
+      logRequests: false,
+    });
+    await mfFallback.ready;
+    dbFallback = await mfFallback.getD1Database('DB');
+    const migrationsDir2 = join(appDir, 'migrations');
+    for (const file of readdirSync(migrationsDir2).filter((f) => f.endsWith('.sql')).sort()) {
+      for (const statement of splitSqlStatements(readFileSync(join(migrationsDir2, file), 'utf8'))) {
+        await dbFallback.prepare(statement).run();
+      }
+    }
+    await seedKeyTo(dbFallback, KEY_A, 'org-a', ALL_SCOPES);
+  }, 120_000);
+
+  afterAll(async () => {
+    await mfQueue?.dispose();
+    await mfFallback?.dispose();
+    if (persistQueueDir) rmSync(persistQueueDir, { recursive: true, force: true });
+    if (persistFallbackDir) rmSync(persistFallbackDir, { recursive: true, force: true });
+  });
+
+  it('config reports fanout_mode=queue with the operation budget; the no-binding instance stays sync_fallback', async () => {
+    const cfg = await apiQueue('/v1/push/config', KEY_A);
+    expect(cfg.status).toBe(200);
+    expect(cfg.body['fanout_mode']).toBe('queue');
+    const budget = cfg.body['queue_budget'] as Record<string, unknown>;
+    expect(budget['limit']).toBe(600);
+    expect(budget['ops_reserved']).toBe(0);
+    expect(budget['ops_available']).toBe(600);
+
+    const cfgFallback = await apiFallback('/v1/push/config', KEY_A);
+    expect(cfgFallback.body['fanout_mode']).toBe('sync_fallback');
+    expect(cfgFallback.body['queue_budget']).toBeNull();
+  });
+
+  it('fan-out beyond the old 40 cap: 60 subscriptions -> 60 queued deliveries, all sent, one decrypts exactly', async () => {
+    await subscribeN(KEY_A, 'q', 60);
+    feedItems = ['Alpha', 'Beta'];
+    const created = await apiQueue('/v1/watch', KEY_A, {
+      method: 'POST',
+      body: JSON.stringify({ type: 'rss', target_ref: `${fixtureBase}/feed.xml`, title: 'CF-6 feed' }),
+    });
+    expect(created.status).toBe(201);
+    watchQueueId = String(created.body['id']);
+    const baseline = await apiQueue(`/v1/watch/${watchQueueId}/check`, KEY_A, { method: 'POST' });
+    expect(baseline.body['status']).toBe('baseline');
+
+    const requestsBefore = pushRequests.filter((r) => r.url.startsWith('/push/q-')).length;
+    expect(requestsBefore).toBe(0);
+    alert1 = await changeFeedAndCheck(KEY_A, watchQueueId, 'Cf6-one');
+
+    // 60 delivery rows exist synchronously (producer), all settle to
+    // sent asynchronously through the REAL queue binding + consumer.
+    const rows = await dbQueue.prepare('SELECT COUNT(*) AS n FROM push_deliveries WHERE event_id = ?').bind(alert1).first<{ n: number }>();
+    expect(rows!.n).toBe(60);
+    await waitForCount(
+      async () => (await deliveryStatusCounts(alert1))['sent'] ?? 0,
+      60,
+      90_000,
+      'alert1 sent deliveries',
+    );
+    await waitForCount(
+      async () => pushRequests.filter((r) => r.url.startsWith('/push/q-')).length,
+      60,
+      30_000,
+      'alert1 push requests',
+    );
+    // One captured delivery decrypts to the exact CF-3 payload.
+    const wire = pushRequests.filter((r) => r.url.startsWith('/push/q-'))[0]!;
+    expect(decryptPushBody(wire.body)).toBe(
+      JSON.stringify({
+        title: 'RADAR WATCH',
+        body: 'A monitored source changed. Open RADAR for details.',
+        type: 'watch_alert',
+        url: '/',
+      }),
+    );
+    // The deliveries endpoint shows the settled fan-out (own org).
+    const list = await apiQueue('/v1/push/deliveries?limit=200', KEY_A);
+    const items = (list.body['items'] as Record<string, unknown>[]).filter((d) => d['event_id'] === alert1);
+    expect(items.length).toBe(60);
+    expect(items.every((d) => d['status'] === 'sent' && d['response_code'] === 201)).toBe(true);
+    // Budget accounting: 60 messages x 3 ops reserved.
+    const cfg = await apiQueue('/v1/push/config', KEY_A);
+    expect((cfg.body['queue_budget'] as Record<string, unknown>)['ops_reserved']).toBe(180);
+  }, 180_000);
+
+  it('duplicate event fans out nothing twice (claim still rules in queue mode)', async () => {
+    const again = await notifyWatchAlert(envQueue(), alert1);
+    expect(again).toBeNull();
+    const rows = await dbQueue.prepare('SELECT COUNT(*) AS n FROM push_deliveries WHERE event_id = ?').bind(alert1).first<{ n: number }>();
+    expect(rows!.n).toBe(60);
+    expect(pushRequests.filter((r) => r.url.startsWith('/push/q-')).length).toBe(60);
+  });
+
+  it('410 for a subset removes only those subscriptions; the other 55 deliver', async () => {
+    for (let i = 0; i < 5; i++) pushStatusByPath.set(`/push/q-${i}`, 410);
+    try {
+      alert2 = await changeFeedAndCheck(KEY_A, watchQueueId, 'Cf6-two');
+      await waitForCount(
+        async () => (await deliveryStatusCounts(alert2))['sent'] ?? 0,
+        55,
+        90_000,
+        'alert2 sent deliveries',
+      );
+      await waitForCount(
+        async () => (await deliveryStatusCounts(alert2))['gone'] ?? 0,
+        5,
+        30_000,
+        'alert2 gone deliveries',
+      );
+      const list = await apiQueue('/v1/push/subscriptions', KEY_A);
+      expect((list.body['items'] as unknown[]).length).toBe(55);
+      const cfg = await apiQueue('/v1/push/config', KEY_A);
+      expect((cfg.body['queue_budget'] as Record<string, unknown>)['ops_reserved']).toBe(360);
+    } finally {
+      pushStatusByPath.clear();
+    }
+  }, 180_000);
+
+  it('push service 500: queue retries exhaust into dead with attempts recorded, nothing marked sent', async () => {
+    pushResponseStatus = 500;
+    try {
+      alert3 = await changeFeedAndCheck(KEY_A, watchQueueId, 'Cf6-three');
+      await waitForCount(
+        async () => (await deliveryStatusCounts(alert3))['dead'] ?? 0,
+        55,
+        150_000,
+        'alert3 dead deliveries',
+      );
+      const counts = await deliveryStatusCounts(alert3);
+      expect(counts['sent'] ?? 0).toBe(0);
+      const row = await dbQueue
+        .prepare('SELECT attempts, response_code FROM push_deliveries WHERE event_id = ? LIMIT 1')
+        .bind(alert3)
+        .first<{ attempts: number; response_code: number }>();
+      expect(row!.attempts).toBe(3);
+      expect(row!.response_code).toBe(500);
+      const deadAudit = await dbQueue
+        .prepare("SELECT COUNT(*) AS n FROM audit_logs WHERE action = 'push.delivery_dead'")
+        .first<{ n: number }>();
+      expect(deadAudit!.n).toBe(55);
+      const cfg = await apiQueue('/v1/push/config', KEY_A);
+      expect((cfg.body['queue_budget'] as Record<string, unknown>)['ops_reserved']).toBe(525);
+    } finally {
+      pushResponseStatus = 201;
+    }
+  }, 240_000);
+
+  it('operation budget exhaustion: budget_skipped rows, zero queue messages, counter on the event, org isolation', async () => {
+    // Drive today's counter to 591 of 600: 9 ops = 3 messages remain,
+    // too few for org-b's 5 subscriptions (15 ops).
+    const today = new Date().toISOString().slice(0, 10);
+    await dbQueue.prepare('UPDATE queue_budget_days SET ops_reserved = 591 WHERE day = ?').bind(today).run();
+
+    await subscribeN(KEY_B, 'b', 5);
+    const created = await apiQueue('/v1/watch', KEY_B, {
+      method: 'POST',
+      body: JSON.stringify({ type: 'rss', target_ref: `${fixtureBase}/feed.xml`, title: 'CF-6 org-b feed' }),
+    });
+    expect(created.status).toBe(201);
+    const watchB = String(created.body['id']);
+    const baseline = await apiQueue(`/v1/watch/${watchB}/check`, KEY_B, { method: 'POST' });
+    expect(baseline.body['status']).toBe('baseline');
+    const alertB = await changeFeedAndCheck(KEY_B, watchB, 'Cf6-four');
+
+    // The producer settled synchronously: 5 budget_skipped rows, the
+    // counter on the alert itself, and an audit entry — no message
+    // was enqueued, so nothing can arrive asynchronously either.
+    const counts = await deliveryStatusCounts(alertB);
+    expect(counts).toEqual({ budget_skipped: 5 });
+    const alertRow = await dbQueue
+      .prepare('SELECT push_deliveries_skipped FROM alerts WHERE id = ?')
+      .bind(alertB)
+      .first<{ push_deliveries_skipped: number }>();
+    expect(alertRow!.push_deliveries_skipped).toBe(5);
+    await new Promise((r) => setTimeout(r, 2_000));
+    expect(pushRequests.filter((r) => r.url.startsWith('/push/b-')).length).toBe(0);
+    const fanoutAudit = await dbQueue
+      .prepare("SELECT metadata FROM audit_logs WHERE action = 'push.fanout' AND organization_id = 'org-b' ORDER BY seq DESC LIMIT 1")
+      .first<{ metadata: string }>();
+    expect(fanoutAudit).toBeTruthy();
+    expect(JSON.parse(fanoutAudit!.metadata)['status']).toBe('budget_skipped');
+
+    // Deliveries endpoint: org-b sees its skipped rows; org-a does not.
+    const listB = await apiQueue('/v1/push/deliveries?limit=50', KEY_B);
+    const itemsB = listB.body['items'] as Record<string, unknown>[];
+    expect(itemsB.length).toBe(5);
+    expect(itemsB.every((d) => d['status'] === 'budget_skipped')).toBe(true);
+    const listA = await apiQueue('/v1/push/deliveries?limit=200', KEY_A);
+    expect((listA.body['items'] as Record<string, unknown>[]).some((d) => d['event_id'] === alertB)).toBe(false);
+  }, 120_000);
+
+  it('sync fallback (no queue binding) still delivers synchronously and reports itself in the audit', async () => {
+    const sub = await apiFallback('/v1/push/subscriptions', KEY_A, {
+      method: 'POST',
+      body: JSON.stringify({ endpoint: `${fixtureBase}/push/fallback-1`, keys: { p256dh: UA_P256DH, auth: UA_AUTH } }),
+    });
+    expect(sub.status).toBe(201);
+    const created = await apiFallback('/v1/watch', KEY_A, {
+      method: 'POST',
+      body: JSON.stringify({ type: 'rss', target_ref: `${fixtureBase}/feed.xml`, title: 'CF-6 fallback feed' }),
+    });
+    expect(created.status).toBe(201);
+    const watchId = String(created.body['id']);
+    const baseline = await apiFallback(`/v1/watch/${watchId}/check`, KEY_A, { method: 'POST' });
+    expect(baseline.body['status']).toBe('baseline');
+    feedItems = [...feedItems, 'Cf6-fallback'];
+    const changed = await apiFallback(`/v1/watch/${watchId}/check`, KEY_A, { method: 'POST' });
+    expect(changed.body['status']).toBe('changed');
+    const alertId = String(changed.body['alert_id']);
+    // Synchronous: the request is already captured, no polling.
+    const wires = pushRequests.filter((r) => r.url === '/push/fallback-1');
+    expect(wires.length).toBe(1);
+    expect(decryptPushBody(wires[0]!.body)).toContain('watch_alert');
+    // Fallback writes no queue delivery rows, but the fan-out audit
+    // entry names the mode honestly.
+    const rows = await dbFallback.prepare('SELECT COUNT(*) AS n FROM push_deliveries WHERE event_id = ?').bind(alertId).first<{ n: number }>();
+    expect(rows!.n).toBe(0);
+    const audit = await dbFallback
+      .prepare("SELECT metadata FROM audit_logs WHERE action = 'push.fanout' ORDER BY seq DESC LIMIT 1")
+      .first<{ metadata: string }>();
+    expect(JSON.parse(audit!.metadata)['fanout_mode']).toBe('sync_fallback');
+  }, 60_000);
 });

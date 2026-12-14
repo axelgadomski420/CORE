@@ -1,4 +1,4 @@
-# @radar/cloudflare — RADAR Cloudflare edition (slices CF-1 + CF-2 + CF-3 + CF-4 + CF-5)
+# @radar/cloudflare — RADAR Cloudflare edition (slices CF-1 + CF-2 + CF-3 + CF-4 + CF-5 + CF-6)
 
 The monitoring heart and the mission engine of RADAR as a single
 Cloudflare Worker + D1:
@@ -47,6 +47,35 @@ Cloudflare Worker + D1:
   the Stage 7 payload policy (generic text + event type only) and
   the `push_unconfigured` behaviour without VAPID keys are at parity
   with the monolith.
+- **Push fan-out (CF-6)**: deliveries go through Cloudflare Queues
+  (`src/pushqueue.ts`, migration 0007). An event still claims its
+  one-shot marker first; the producer then writes one
+  `push_deliveries` row per subscription, reserves the day's queue
+  operation budget in D1 (`queue_budget_days` — one delivered
+  message = write + read + delete = 3 ops; enforced default limit
+  **9,000 ops/day**, a 10% margin under the Free plan's 10,000, for
+  redeliveries and other account queue traffic;
+  `PUSH_QUEUE_OPS_DAILY_LIMIT` overrides) and enqueues one message
+  per delivery carrying only `{ delivery_id, subscription_id,
+  type }`. The same Worker's `queue()` consumer sends with the CF-3
+  protocol and settles each row (`sent` / `gone` on 404+410 /
+  `failed` → `dead` after 3 attempts, audited); the consumer is
+  sized conservatively in `wrangler.toml` (batch 10, concurrency 5)
+  and names a dead-letter queue for unhandled consumer crashes only.
+  Budget exhaustion settles the event's rows as `budget_skipped`,
+  counts them on the event (`push_deliveries_skipped`) and audits
+  the skip — never a silent loss, never a fake delivery.
+  `GET /v1/push/config` reports `fanout_mode` (`queue` |
+  `sync_fallback`) and the day's `queue_budget`;
+  `GET /v1/push/deliveries` (scope `push:read`, own org, limit/offset)
+  shows the fan-out state. Without the queue binding the CF-3
+  synchronous sender (cap 40/event) is the fallback and names itself
+  `sync_fallback` in the config response and audit; production
+  always binds the queue. **Retention caveat**: Queues keep a
+  message at most 24 h on Free — a delivery still queued after that
+  is dropped by the platform and its row stays `queued`/`failed`
+  (visible, never delivered); a push-service outage longer than
+  24 h loses that window's deliveries.
 - **Watch adapters (CF-4)**: Sejm proceedings/votings, dane.gov.pl and
   GitHub promoted from registry-only to real watch types (target
   grammar below), on the same snapshot/diff/alert/dedupe path and
@@ -150,14 +179,14 @@ pnpm --filter @radar/cloudflare typecheck
 pnpm --filter @radar/cloudflare dev         # wrangler dev (needs a local D1)
 ```
 
-The test suite (`test/worker.test.ts`, 53 tests: 15 CF-1 + 12 CF-2 +
-8 CF-3 + 10 CF-4 + 8 CF-5) runs on the Miniflare v5 API: the Worker is constructed with
+The test suite (`test/worker.test.ts`, 60 tests: 15 CF-1 + 12 CF-2 +
+8 CF-3 + 10 CF-4 + 8 CF-5 + 7 CF-6) runs on the Miniflare v5 API: the Worker is constructed with
 the config-based `workers[].config` options (typed `env` binding
 objects — D1, plus the CF-2 `durable-object` and `workflow` bindings
 pointing at the Worker's own `config.exports` — and an inline module
 manifest built by esbuild into `.test-dist`, with
 `cloudflare:workers` kept external), D1 is reached through
-`mf.getD1Database('DB')` with migrations 0001–0006 applied
+`mf.getD1Database('DB')` with migrations 0001–0007 applied
 statement-by-statement (D1's `exec()` is
 line-based), persistence is isolated in a fresh temp directory per
 run, and the cron handler is exercised both directly (`runDueChecks`)
@@ -207,6 +236,22 @@ registry/probe coverage, and re-applying migration 0006 over live
 data. One ordering note: the CF-4 block re-applies migration 0005
 as its final scenario, so the CF-5 block first re-applies 0006 to
 restore the final `watch_targets` CHECK before creating watches.
+CF-6 scenarios run a **third Miniflare instance** with the REAL
+queue binding (producer `{ type: 'queue' }` + consumer trigger
+`{ type: 'queue' }` — Miniflare v5 ships the queue service, so
+messages produced inside a watch check are delivered to the real
+`queue()` handler asynchronously and the tests poll D1 until the
+fan-out settles) and a **fourth instance** without the binding for
+the sync-fallback scenarios (the CF-3 instance is disposed by its
+own block and cannot be reused). The queue instance's operation
+budget is 600 ops so the scenarios do exact accounting
+(180 + 180 + 165 = 525 reserved across three fan-outs): 60
+subscriptions settle `sent` with one delivery decrypting exactly,
+a duplicate event creates no second deliveries, a 410 subset goes
+`gone` while the rest deliver, a 500 push service retries into
+`dead` (attempts = 3, audit entries counted), and driving the
+counter to 591/600 makes the next event `budget_skipped` with zero
+queue messages and the counter set on the alert itself.
 
 ## Web Push (CF-3): generating the VAPID keys
 
