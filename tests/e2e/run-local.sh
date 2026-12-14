@@ -37,7 +37,9 @@ ENCRYPTION_KEY_HEX=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
   pnpm --filter @radar/api db:migrate
 
 echo "== unit + integration tests =="
-pnpm -r --if-present test
+# Sequential on purpose: the API integration suite drops and re-creates
+# the schema; worker integration tests run against that migrated schema.
+pnpm -r --workspace-concurrency=1 --if-present test
 
 echo "== e2e smoke (HTTP) =="
 SESSION_SECRET=test-session-secret-at-least-32-chars \

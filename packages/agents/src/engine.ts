@@ -67,7 +67,7 @@ export async function executionBlocked(db: SqlExecutor, organizationId: string):
   return null;
 }
 
-interface MissionRow {
+export interface MissionRow {
   id: string;
   organization_id: string;
   user_id: string;
@@ -132,6 +132,19 @@ export function classifyStepError(error: unknown): StepErrorClass {
   return 'non_retryable';
 }
 
+export interface PriorOutput {
+  agent_id: string;
+  status: string;
+  output: Record<string, unknown> | null;
+  blocked_reason: string | null;
+}
+
+export type ExecuteProviderStepFn = (
+  step: PlanStep,
+  mission: MissionRow,
+  priorOutputs: PriorOutput[],
+) => Promise<Record<string, unknown>>;
+
 export interface RunMissionOptions {
   /** Test/injection hook: replaces the deterministic local step executor.
    * Production code never sets this. */
@@ -140,6 +153,15 @@ export interface RunMissionOptions {
     mission: MissionRow,
     priorOutputs: PriorOutput[],
   ) => Record<string, unknown> | Promise<Record<string, unknown>>;
+  /** Stage 5: provider-step executor injected by the worker (real search
+   * providers from @radar/providers). Without it, provider steps keep the
+   * honest `blocked/no_provider` outcome. Returning an output with
+   * `blocked: true` marks the step blocked with that reason_code. */
+  executeProviderStep?: (
+    step: PlanStep,
+    mission: MissionRow,
+    priorOutputs: PriorOutput[],
+  ) => Promise<Record<string, unknown>>;
   /** Max steps executed in parallel within one batch (default 3). */
   concurrency?: number;
   /** Overrides the per-contract step timeout (tests). */
@@ -147,13 +169,6 @@ export interface RunMissionOptions {
   /** Sleep implementation for retry backoff (tests inject a no-op). */
   sleep?: (ms: number) => Promise<void>;
 }
-
-type PriorOutput = {
-  agent_id: string;
-  status: string;
-  output: Record<string, unknown> | null;
-  blocked_reason: string | null;
-};
 
 const TERMINAL_TASK = ['succeeded', 'blocked', 'skipped', 'cancelled', 'dead', 'failed'];
 
@@ -244,13 +259,27 @@ function runLocalStep(
     case 'VERIFY': {
       const checked = priorOutputs.filter((o) => o.status === 'succeeded');
       const invalid = checked.filter((o) => o.output === null || typeof o.output !== 'object');
+      // Stage 5: claims arrive inside provider-step outputs (built by
+      // @radar/providers from structured fields). VERIFY applies the
+      // deterministic rules: >= 2 independent domains = corroborated,
+      // contradictions keep both versions, nothing without a citation is
+      // ever labelled verified.
+      const claims = collectClaims(priorOutputs);
+      const withCitations = claims.filter((c) => Array.isArray(c.citations) && c.citations.length > 0);
+      const contradicted = claims.filter((c) => c.claim_type === 'contradicted');
       return {
-        summary: 'VERIFY skeleton: deterministic shape validation of prior step outputs.',
+        summary: claims.length > 0
+          ? 'VERIFY: deterministic claim verification against provider sources.'
+          : 'VERIFY skeleton: deterministic shape validation of prior step outputs.',
         checked_outputs: checked.length,
         invalid_outputs: invalid.length,
-        claims_checked: 0,
-        note: 'No sources exist before provider adapters, so no claim could be verified against a source. Nothing is labelled verified.',
-        verification_status: 'unverified',
+        claims_checked: claims.length,
+        claims_with_citations: withCitations.length,
+        claims_contradicted: contradicted.length,
+        note: claims.length > 0
+          ? 'Claim statuses follow the Stage 5 rules (independent-domain corroboration; contradictions keep both versions).'
+          : 'No sources exist before provider adapters, so no claim could be verified against a source. Nothing is labelled verified.',
+        verification_status: claims.length === 0 ? 'unverified' : contradicted.length > 0 ? 'contradicted' : withCitations.length === claims.length ? 'verified' : 'partially_verified',
       };
     }
     case 'SOURCE': {
@@ -290,11 +319,27 @@ function runLocalStep(
       const warnings: string[] = [];
       if (blocked.length > 0) warnings.push(`${blocked.length} step(s) blocked: provider adapters are not implemented yet.`);
       if (failed.length > 0) warnings.push(`${failed.length} step(s) failed or dead-lettered.`);
-      warnings.push('No external sources were fetched, so the report contains no citations.');
+      // Stage 5: CRITIC receives the claim list and flags every claim that
+      // has no supporting citation — such claims must not read as facts.
+      const claims = collectClaims(priorOutputs);
+      const unsourced = claims.filter((c) => !Array.isArray(c.citations) || c.citations.length === 0);
+      const contradicted = claims.filter((c) => c.claim_type === 'contradicted');
+      if (claims.length === 0) {
+        warnings.push('No external sources were fetched, so the report contains no citations.');
+      }
+      if (unsourced.length > 0) {
+        warnings.push(`${unsourced.length} claim(s) have no supporting citation and are flagged as unverified.`);
+      }
+      if (contradicted.length > 0) {
+        warnings.push(`${contradicted.length} claim(s) are contradicted by independent sources; both versions are shown, none was silently preferred.`);
+      }
       return {
         summary: 'Deterministic critique of the mission result.',
         blocked_steps: blocked.map((o) => o.agent_id),
         failed_steps: failed.map((o) => o.agent_id),
+        claims_total: claims.length,
+        claims_without_citations: unsourced.map((c) => c.statement),
+        claims_contradicted: contradicted.map((c) => c.statement),
         warnings,
       };
     }
@@ -409,6 +454,31 @@ export async function runRegressionCase(caseRow: RegressionCaseShape): Promise<R
   }
 }
 
+/** Claims travel inside provider-step outputs (Stage 5 provenance). */
+export interface StepClaim {
+  statement: string;
+  field_key?: string | null;
+  claim_type: string;
+  status: string;
+  confidence: number;
+  citations: { fragment: string; domain: string; search_result_id?: string | null }[];
+}
+
+export function collectClaims(
+  outputs: { output: Record<string, unknown> | null }[],
+): StepClaim[] {
+  const claims: StepClaim[] = [];
+  for (const o of outputs) {
+    const list = o.output?.['claims'];
+    if (Array.isArray(list)) {
+      for (const c of list as StepClaim[]) {
+        if (c && typeof c.statement === 'string') claims.push(c);
+      }
+    }
+  }
+  return claims;
+}
+
 export function buildReport(
   mission: MissionRow,
   steps: { agent_id: string; kind: string; status: string; blocked_reason: string | null; output: Record<string, unknown> | null }[],
@@ -416,9 +486,24 @@ export function buildReport(
   const blocked = steps.filter((s) => s.status === 'blocked');
   const failed = steps.filter((s) => s.status === 'failed' || s.status === 'dead');
   const critic = steps.find((s) => s.agent_id === 'CRITIC');
+  // Stage 5: the report is built from claims. A report whose provider
+  // steps ran but produced no claim WITH a citation can never be
+  // 'complete' — it stays 'partial' (the pre-Stage-5 rule generalized).
+  const claims = collectClaims(steps);
+  const citations = claims.flatMap((c) =>
+    (c.citations ?? []).map((cit) => ({ claim: c.statement, fragment: cit.fragment, domain: cit.domain, search_result_id: cit.search_result_id ?? null })),
+  );
+  const hadProviderSteps = steps.some((s) => s.kind === 'provider');
+  const sourcedClaims = claims.filter((c) => (c.citations ?? []).length > 0).length;
+  const outcome =
+    failed.length > 0
+      ? 'failed'
+      : blocked.length > 0 || (hadProviderSteps && sourcedClaims === 0)
+        ? 'partial'
+        : 'complete';
   return {
-    version: 1,
-    outcome: failed.length > 0 ? 'failed' : blocked.length > 0 ? 'partial' : 'complete',
+    version: 2,
+    outcome,
     goal: mission.goal,
     intent: mission.plan?.intent ?? null,
     provenance: mission.plan?.provenance ?? 'rule_based',
@@ -431,11 +516,14 @@ export function buildReport(
       output: s.output,
     })),
     critique: critic?.output ?? null,
-    citations: [],
+    claims,
+    citations,
     cost: { spent: mission.cost_spent, budget: mission.budget_amount, currency: mission.budget_currency ?? 'USD' },
     generated_at: new Date().toISOString(),
     notes: [
-      'Provider-dependent steps are blocked (no_provider) until adapters exist — no external data was fetched and no result was fabricated.',
+      blocked.length > 0
+        ? 'Some provider steps were blocked (no provider for their category) — no result was fabricated for them.'
+        : 'Provider steps ran against real adapters; every claim links to its sources.',
       'Model calls, when a provider is configured, are accounted in model_calls without prompt content.',
     ],
   };
@@ -636,6 +724,27 @@ export async function runMission(
       const startedAt = Date.now();
       try {
         if (step.kind === 'provider') {
+          if (opts.executeProviderStep) {
+            const contract = agentRegistry.get(task.agent_id as never);
+            const timeoutMs = opts.stepTimeoutMs ?? contract.timeoutMs;
+            const output = await withTimeout(
+              Promise.resolve(opts.executeProviderStep(step, mission!, await priorOutputs())),
+              timeoutMs,
+              step.key,
+            );
+            if (typeof output !== 'object' || output === null) throw new Error('provider step produced a non-object output');
+            if ((output as { blocked?: unknown }).blocked === true) {
+              const reasonCode = String((output as { reason_code?: unknown }).reason_code ?? 'no_provider');
+              const reason = String((output as { summary?: unknown }).summary ?? reasonCode);
+              await recordRun(db, task, 'blocked', output, reason, startedAt);
+              await finishTask(db, task, 'blocked', output, reason, reasonCode);
+              return { task, result: 'blocked' };
+            }
+            await recordRun(db, task, 'succeeded', output, null, startedAt);
+            await finishTask(db, task, 'succeeded', output, null);
+            await logWorkflowEvent(db, mission!, 'workflow.step_succeeded', { step_key: step.key, agent_id: task.agent_id, attempt });
+            return { task, result: 'succeeded' };
+          }
           const contract = agentRegistry.get(task.agent_id as never);
           const reason = `no_provider: agent ${task.agent_id} needs a provider adapter from stage ${contract.providerPhase ?? 5}; none is configured`;
           const output = { summary: `Step blocked: ${reason}.`, blocked: true, reason_code: 'no_provider' };

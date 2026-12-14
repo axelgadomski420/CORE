@@ -5,6 +5,7 @@ import { ApiError } from '@radar/domain';
 import type { Env } from './config.js';
 import type { Db } from './db/pool.js';
 import { registerIdentityRoutes } from './modules/identity/routes.js';
+import { registerIntelligenceRoutes } from './modules/intelligence/routes.js';
 import { registerLearningRoutes } from './modules/learning/routes.js';
 import { registerMissionRoutes } from './modules/missions/routes.js';
 import { registerNexusRoutes } from './modules/nexus/routes.js';
@@ -68,6 +69,7 @@ export function buildApp(db: Db, env: Env, opts: { rateLimit?: { authMax: number
   registerMissionRoutes(app, db, env);
   registerNexusRoutes(app, db, env);
   registerLearningRoutes(app, db);
+  registerIntelligenceRoutes(app, db, env);
 
   return app;
 }

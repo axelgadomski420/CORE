@@ -5,13 +5,15 @@ import { api, getActiveOrganizationId, setActiveOrganizationId, type Organizatio
 import { AgentsPage } from './pages/AgentsPage.js';
 import { AuthPage } from './pages/AuthPage.js';
 import { HomePage } from './pages/HomePage.js';
+import { KnowledgePage } from './pages/KnowledgePage.js';
 import { LearningPage } from './pages/LearningPage.js';
 import { MissionsPage } from './pages/MissionsPage.js';
 import { SecurityPage } from './pages/SecurityPage.js';
+import { WatchPage } from './pages/WatchPage.js';
 
 ensureUiStyles();
 
-type View = 'home' | 'missions' | 'agents' | 'learning' | 'security';
+type View = 'home' | 'missions' | 'agents' | 'learning' | 'security' | 'watch' | 'knowledge';
 
 export function App() {
   const [locale, setLocale] = useState<Locale>(() => detectLocale(navigator.language));
@@ -112,6 +114,12 @@ export function App() {
           <Button variant={view === 'learning' ? 'primary' : 'secondary'} onClick={() => setView('learning')}>
             {locale === 'pl' ? 'Uczenie' : 'Learning'}
           </Button>
+          <Button variant={view === 'watch' ? 'primary' : 'secondary'} onClick={() => setView('watch')}>
+            WATCH
+          </Button>
+          <Button variant={view === 'knowledge' ? 'primary' : 'secondary'} onClick={() => setView('knowledge')}>
+            KNOWLEDGE
+          </Button>
           <Button variant={view === 'security' ? 'primary' : 'secondary'} onClick={() => setView('security')}>
             Control Center
           </Button>
@@ -163,6 +171,8 @@ export function App() {
         {view === 'missions' ? <MissionsPage locale={locale} /> : null}
         {view === 'agents' ? <AgentsPage locale={locale} /> : null}
         {view === 'learning' ? <LearningPage locale={locale} /> : null}
+        {view === 'watch' ? <WatchPage locale={locale} /> : null}
+        {view === 'knowledge' ? <KnowledgePage locale={locale} /> : null}
         {view === 'security' ? <SecurityPage locale={locale} user={user} onUserChange={setUser} /> : null}
       </main>
     </div>

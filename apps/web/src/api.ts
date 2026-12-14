@@ -129,6 +129,15 @@ export interface MissionTaskDto {
   blocked_reason: string | null;
 }
 
+export interface ReportClaimDto {
+  statement: string;
+  field_key?: string | null;
+  claim_type: string;
+  status: string;
+  confidence: number;
+  citations: { fragment: string; domain: string; search_result_id?: string | null }[];
+}
+
 export interface MissionReportDto {
   version: number;
   outcome: string;
@@ -137,10 +146,117 @@ export interface MissionReportDto {
   provenance: string;
   steps: { agent_id: string; kind: string; status: string; blocked_reason: string | null }[];
   critique: { warnings?: string[] } | null;
-  citations: unknown[];
+  claims?: ReportClaimDto[];
+  citations: { claim: string; fragment: string; domain: string }[];
   cost: { spent: string; budget: string | null; currency: string };
   notes: string[];
   generated_at: string;
+}
+
+// ---------- Intelligence (Etap 5) ----------
+export interface SearchResultItemDto {
+  id: string;
+  title: string;
+  url: string;
+  domain: string;
+  published_at: string | null;
+  fetched_at: string;
+  snippet: string;
+  category: string;
+  provider: string;
+  verification_status: string;
+  relevance_score: number;
+  score_breakdown: { relevance: number; authority: number; freshness: number };
+  is_primary_source: boolean;
+}
+
+export interface ClaimDto {
+  id: string;
+  statement: string;
+  field_key: string | null;
+  claim_type: string;
+  status: string;
+  confidence: number;
+  citations: { fragment: string; locator: string | null; search_result_id: string | null }[];
+}
+
+export interface ExecutedSearchDto {
+  id: string;
+  query: string;
+  intent: string | null;
+  status: string;
+  planner: { kind?: string; unavailable?: { providerId: string; reason: string }[] } | null;
+  results: SearchResultItemDto[];
+  claims: ClaimDto[];
+  provider_statuses?: { provider: string; status: string; error: string | null; latency_ms: number; results: number }[];
+  unavailable?: { providerId: string; reason: string }[];
+  duplicates_removed?: number;
+}
+
+export interface ProviderRegistryDto {
+  code: string;
+  name: string;
+  category: string;
+  docs_url: string | null;
+  auth_method: string;
+  pricing: string;
+  limits: Record<string, unknown> | null;
+  status: string;
+  last_verified_at: string | null;
+  last_checked_at: string | null;
+  latest_health: { ok: boolean; checked_at: string; latency_ms: number | null; error: string | null } | null;
+  metadata: Record<string, unknown>;
+}
+
+export interface EntityDto {
+  id: string;
+  type: string;
+  name: string;
+  identifiers: Record<string, unknown>;
+  attributes: Record<string, unknown>;
+  provenance: { provider?: string; url?: string; fetched_at?: string };
+  updated_at: string;
+  relations?: { id: string; type: string; from_name: string; to_name: string; from_entity_id: string; to_entity_id: string }[];
+}
+
+export interface WatchDto {
+  id: string;
+  type: string;
+  target_ref: string;
+  title: string;
+  schedule_minutes: number;
+  significance_threshold: number;
+  status: string;
+  cost_per_run: string;
+  last_run_at: string | null;
+  next_run_at: string;
+  last_hash: string | null;
+  last_error: string | null;
+  created_at: string;
+}
+
+export interface AlertDto {
+  id: string;
+  watch_id: string;
+  title: string;
+  change_type: string;
+  classification: string;
+  status: string;
+  diff: {
+    kind?: string;
+    added?: string[];
+    removed?: string[];
+    changed_fields?: { field: string; before: unknown; after: unknown }[];
+    ratio?: number;
+  };
+  created_at: string;
+}
+
+export interface WatchSnapshotDto {
+  id: string;
+  content_hash: string;
+  summary: string;
+  fetched_at: string;
 }
 
 export interface MissionDto {

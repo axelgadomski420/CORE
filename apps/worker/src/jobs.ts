@@ -1,5 +1,7 @@
 import type pg from 'pg';
 import { runMission, type SqlExecutor } from '@radar/agents';
+import { makeProviderStepExecutor } from './providerSteps.js';
+import { runWatchCheck } from './watch.js';
 
 /**
  * PostgreSQL job queue foundation (ADR-2): claim with FOR UPDATE SKIP LOCKED,
@@ -34,7 +36,15 @@ export const handlers: Record<string, JobHandler> = {
   'mission.run': async (db, job) => {
     const missionId = job.mission_id ?? (job.payload.mission_id as string | undefined);
     if (!missionId) throw new Error('mission.run job without mission_id');
-    const result = await runMission(db as unknown as SqlExecutor, missionId);
+    const result = await runMission(db as unknown as SqlExecutor, missionId, {
+      executeProviderStep: makeProviderStepExecutor(db),
+    });
+    return { ...result };
+  },
+  'watch.check': async (db, job) => {
+    const watchId = job.payload.watch_id as string | undefined;
+    if (!watchId) throw new Error('watch.check job without watch_id');
+    const result = await runWatchCheck(db, watchId);
     return { ...result };
   },
   'mission.skeleton': async (db, job) => {

@@ -12,7 +12,9 @@ import {
   createProposalSchema,
   createRegressionCaseSchema,
   createSearchSchema,
+  createWatchSchema,
   decideApprovalSchema,
+  executeSearchSchema,
   decideHypothesisSchema,
   decideProposalSchema,
   failureProposalSchema,
@@ -33,6 +35,7 @@ import {
   setMissionPrioritySchema,
   upsertBudgetSchema,
   userSchema,
+  watchSchema,
   workflowTemplateSchema,
 } from './index.js';
 
@@ -72,7 +75,7 @@ export function buildOpenApiSpec(): Record<string, unknown> {
       title: 'RADAR API',
       version: '0.1.0',
       description:
-        'RADAR — SEE EVERYTHING THAT MATTERS. Phase 2 Foundation + Phase 3 NEXUS (agents, missions lifecycle, model router, budgets, approvals, controlled learning) + Core Engine (formal mission state machine, workflow templates, checkpoint/resume/replay, per-step retry with dead-letter, parallel steps, conditional branching, mission priority, router cost modes ZERO_COST/EMERGENCY/AUTONOMOUS_BUDGET with paid budget default 0) + Learning Engine (Failure Memory with fingerprint deduplication, explicit learning cycle, anti-repeat guard, executable data regression cases, layered memory with anonymized global engineering layer, evaluation metrics from real data). Search execution arrives with provider adapters in a later stage and is not implemented yet.',
+        'RADAR — SEE EVERYTHING THAT MATTERS. Phase 2 Foundation + Phase 3 NEXUS (agents, missions lifecycle, model router, budgets, approvals, controlled learning) + Core Engine (formal mission state machine, workflow templates, checkpoint/resume/replay, per-step retry with dead-letter, parallel steps, conditional branching, mission priority, router cost modes ZERO_COST/EMERGENCY/AUTONOMOUS_BUDGET with paid budget default 0) + Learning Engine (Failure Memory with fingerprint deduplication, explicit learning cycle, anti-repeat guard, executable data regression cases, layered memory with anonymized global engineering layer, evaluation metrics from real data). + Stage 5 Intelligence (real multi-source search over keyless Polish registries KRS/Biała Lista/ELI/BZP + RSS + SSRF-guarded web fetch; keyed web-search adapters unconfigured without keys; deterministic ranking and deduplication; claims/citations provenance with VERIFY corroboration and contradiction rules; knowledge graph entities/relations without embeddings; RADAR WATCH monitoring with snapshots, diffs and deduplicated alerts).',
     },
     servers: [{ url: '/v1' }],
     paths: {
@@ -124,6 +127,54 @@ export function buildOpenApiSpec(): Record<string, unknown> {
       },
       '/searches/{id}': {
         get: { summary: 'Get a recorded search', parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }], responses: { '200': json(searchRecordSchema) } },
+      },
+      '/search': {
+        post: {
+          summary: 'Execute a REAL multi-source search (Stage 5): query planner classification, parallel provider fan-out, deterministic ranking with explicit score components, deduplication, provenance per result, provider errors reported as outcomes',
+          parameters: orgHeader,
+          requestBody: json(executeSearchSchema),
+          responses: { '201': { description: 'Executed search with results, provider statuses and claims' } },
+        },
+      },
+      '/search/{id}': {
+        get: { summary: 'Get an executed search with results and claims (provenance)', parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }], responses: { '200': { description: 'Search + results + claims' } } },
+      },
+      '/providers': {
+        get: { summary: 'Provider registry with live-verification status and latest health evidence (Stage 5)', parameters: orgHeader, responses: { '200': { description: 'Providers' } } },
+      },
+      '/providers/verify': {
+        post: { summary: 'Run live provider verification (admin): keyless providers are called for real; unconfigured keyed adapters are recorded without any HTTP call', parameters: orgHeader, responses: { '200': { description: 'Verification outcomes per provider' } } },
+      },
+      '/knowledge/entities': {
+        get: { summary: 'Search knowledge entities (full-text + trigram; no embeddings in Stage 5 — no embedding model is configured)', parameters: orgHeader, responses: { '200': { description: 'Entities' } } },
+      },
+      '/knowledge/entities/{id}': {
+        get: { summary: 'Entity detail with relations and provenance', parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }], responses: { '200': { description: 'Entity + relations' } } },
+      },
+      '/watch': {
+        get: { summary: 'List RADAR WATCH monitors', parameters: orgHeader, responses: { '200': { description: 'Watches' } } },
+        post: { summary: 'Create a monitor (url/rss/registry_nip) with schedule and significance threshold', parameters: orgHeader, requestBody: json(createWatchSchema), responses: { '201': json(watchSchema) } },
+      },
+      '/watch/{id}': {
+        get: { summary: 'Monitor detail', parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }], responses: { '200': json(watchSchema) } },
+      },
+      '/watch/{id}/pause': {
+        post: { summary: 'Pause a monitor', parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }], responses: { '200': json(watchSchema) } },
+      },
+      '/watch/{id}/resume': {
+        post: { summary: 'Resume a monitor', parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }], responses: { '200': json(watchSchema) } },
+      },
+      '/watch/{id}/check': {
+        post: { summary: 'Enqueue an immediate watch check on the worker queue', parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }], responses: { '202': { description: 'Check enqueued' } } },
+      },
+      '/watch/{id}/alerts': {
+        get: { summary: 'Alerts of a monitor (deduplicated, with diffs)', parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }], responses: { '200': { description: 'Alerts' } } },
+      },
+      '/watch/{id}/snapshots': {
+        get: { summary: 'Snapshots of a monitor (content hashes + summaries)', parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }], responses: { '200': { description: 'Snapshots' } } },
+      },
+      '/alerts': {
+        get: { summary: 'All alerts of the organization', parameters: orgHeader, responses: { '200': { description: 'Alerts' } } },
       },
       '/missions': {
         get: { summary: 'List missions', parameters: orgHeader, responses: { '200': { description: 'List' } } },

@@ -29,6 +29,14 @@ const envSchema = z.object({
   OPENAI_API_KEY: z.string().min(1).optional(),
   OPENAI_BASE_URL: z.string().url().default('https://api.openai.com/v1'),
   MODEL_CATALOG_TTL_MS: z.coerce.number().int().min(0).max(3_600_000).default(300_000),
+  // Search providers (Stage 5): all optional. Without keys the keyed
+  // adapters report 'unconfigured' and are never called; keyless Polish
+  // registries (KRS, Biała Lista, ELI, BZP) need no configuration.
+  TAVILY_API_KEY: z.string().min(1).optional(),
+  BRAVE_API_KEY: z.string().min(1).optional(),
+  EXA_API_KEY: z.string().min(1).optional(),
+  CEIDG_API_TOKEN: z.string().optional(),
+  SEARXNG_BASE_URL: z.string().url().optional(),
 });
 
 export type Env = z.infer<typeof envSchema>;

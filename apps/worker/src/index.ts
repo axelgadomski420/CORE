@@ -1,6 +1,7 @@
 import pg from 'pg';
 import { z } from 'zod';
 import { processOne, recoverExpiredLeases } from './jobs.js';
+import { enqueueDueWatches } from './watch.js';
 
 const envSchema = z.object({
   DATABASE_URL: z.string().min(1, 'DATABASE_URL is required'),
@@ -20,10 +21,16 @@ process.on('SIGTERM', () => (stopping = true));
 
 console.log('RADAR worker started (Phase 3 NEXUS queue: mission.run + foundation jobs)');
 await recoverExpiredLeases(db);
+let lastWatchSweep = 0;
 while (!stopping) {
   let worked = false;
   try {
     worked = await processOne(db);
+    // RADAR WATCH (Stage 5): sweep due monitors at most once a minute.
+    if (Date.now() - lastWatchSweep > 60_000) {
+      lastWatchSweep = Date.now();
+      await enqueueDueWatches(db);
+    }
   } catch (e) {
     console.error('worker loop error:', e instanceof Error ? e.message : e);
   }

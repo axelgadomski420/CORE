@@ -366,6 +366,74 @@ export const modelTestRunSchema = z.object({
 });
 export type ModelTestRunInput = z.infer<typeof modelTestRunSchema>;
 
+// ---------- Intelligence (Stage 5): search execution, knowledge, WATCH ----------
+export const executeSearchSchema = z.object({
+  query: z.string().min(1).max(2000),
+  project_id: z.string().uuid().nullable().optional(),
+});
+export type ExecuteSearchInput = z.infer<typeof executeSearchSchema>;
+
+export const searchResultSchema = z.object({
+  id: z.string().uuid(),
+  title: z.string(),
+  url: z.string(),
+  domain: z.string(),
+  published_at: z.string().nullable(),
+  fetched_at: z.string(),
+  snippet: z.string(),
+  category: z.string(),
+  provider: z.string(),
+  verification_status: z.string(),
+  relevance_score: z.number(),
+  score_breakdown: z.record(z.string(), z.number()),
+  is_primary_source: z.boolean(),
+});
+export type SearchResultDto = z.infer<typeof searchResultSchema>;
+
+export const claimSchema = z.object({
+  id: z.string().uuid(),
+  statement: z.string(),
+  field_key: z.string().nullable(),
+  claim_type: z.string(),
+  status: z.string(),
+  confidence: z.number(),
+  citations: z.array(
+    z.object({
+      fragment: z.string(),
+      locator: z.string().nullable(),
+      search_result_id: z.string().uuid().nullable(),
+    }),
+  ),
+});
+export type ClaimDto = z.infer<typeof claimSchema>;
+
+export const createWatchSchema = z.object({
+  type: z.enum(['url', 'rss', 'registry_nip']),
+  target_ref: z.string().min(3).max(2000),
+  title: z.string().max(200).default(''),
+  schedule_minutes: z.number().int().min(5).max(43_200).default(60),
+  significance_threshold: z.number().min(0).max(1).default(0),
+  project_id: z.string().uuid().nullable().optional(),
+});
+export type CreateWatchInput = z.infer<typeof createWatchSchema>;
+
+export const watchSchema = z.object({
+  id: z.string().uuid(),
+  type: z.string(),
+  target_ref: z.string(),
+  title: z.string(),
+  schedule_minutes: z.number(),
+  significance_threshold: z.number(),
+  status: z.string(),
+  cost_per_run: z.string(),
+  last_run_at: z.string().nullable(),
+  next_run_at: z.string(),
+  last_hash: z.string().nullable(),
+  last_error: z.string().nullable(),
+  created_at: z.string(),
+});
+export type WatchDto = z.infer<typeof watchSchema>;
+
 // ---------- Projects (foundation) ----------
 export const createProjectSchema = z.object({
   name: z.string().min(1).max(160),

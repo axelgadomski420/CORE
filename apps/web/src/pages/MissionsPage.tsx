@@ -335,9 +335,38 @@ export function MissionsPage(props: { locale: Locale }) {
                   <li key={i}>{n}</li>
                 ))}
               </ul>
-              <p style={{ fontSize: 13, color: 'var(--radar-muted)' }}>
-                {pl ? 'Cytowania' : 'Citations'}: {detail.report.citations.length} ({pl ? 'brak źródeł przed Fazą 4 — raport niczego nie udaje' : 'no sources before Phase 4 — the report fabricates nothing'})
-              </p>
+              {detail.report.claims?.length ? (
+                <div style={{ marginTop: 10 }}>
+                  <h4 style={{ fontSize: 14, margin: '0 0 6px' }}>
+                    {pl ? 'Twierdzenia raportu (VERIFY)' : 'Report claims (VERIFY)'} — {pl ? 'cytowań' : 'citations'}: {detail.report.citations.length}
+                  </h4>
+                  <ul style={{ margin: 0, paddingLeft: 18, display: 'grid', gap: 8 }}>
+                    {detail.report.claims.map((c, i) => (
+                      <li key={i} style={{ fontSize: 13, color: c.claim_type === 'contradicted' ? 'var(--radar-warning)' : undefined }}>
+                        {c.statement}{' '}
+                        <span style={{ color: 'var(--radar-muted)' }}>
+                          [{c.claim_type} · {c.status} · {(c.confidence * 100).toFixed(0)}%]
+                        </span>
+                        {c.citations.length ? (
+                          <ul style={{ margin: '2px 0 0', paddingLeft: 16, color: 'var(--radar-muted)', fontSize: 12 }}>
+                            {c.citations.map((cit, j) => (
+                              <li key={j}>
+                                {cit.domain}: „{cit.fragment.slice(0, 160)}"
+                              </li>
+                            ))}
+                          </ul>
+                        ) : (
+                          <span style={{ color: 'var(--radar-warning)' }}> {pl ? '— bez źródeł (CRITIC)' : '— no sources (CRITIC)'}</span>
+                        )}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              ) : (
+                <p style={{ fontSize: 13, color: 'var(--radar-muted)' }}>
+                  {pl ? 'Cytowania' : 'Citations'}: {detail.report.citations.length} ({pl ? 'raport bez twierdzeń ze źródłami nie może być kompletny' : 'a report without sourced claims cannot be complete'})
+                </p>
+              )}
               <div style={{ marginTop: 10, borderTop: '1px solid var(--radar-border)', paddingTop: 10 }}>
                 <div style={{ fontSize: 13, fontWeight: 600 }}>
                   {pl ? 'Oceń raport (Learning Engine — warstwa user_feedback)' : 'Rate this report (Learning Engine — user_feedback layer)'}

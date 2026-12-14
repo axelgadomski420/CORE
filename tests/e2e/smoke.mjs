@@ -125,10 +125,14 @@ check('mission listed as queued/draft', r.json.items.some((m) => m.id === missio
 r = await call('POST', `/v1/missions/${missionId}/cancel`, {}, { 'x-organization-id': orgId });
 check('mission cancelled', r.status === 200 && r.json.status === 'cancelled', JSON.stringify(r.json));
 
-// 9. provider registry honesty
+// 9. provider registry honesty: a provider may be 'connected' ONLY with
+// recorded live-verification evidence in provider_health (Stage 5) —
+// never by declaration. Keyed adapters without keys stay disabled.
 r = await call('GET', '/v1/status/providers', undefined, { 'x-organization-id': orgId });
 check('providers listed', r.status === 200 && r.json.items.length >= 10);
-check('no provider fakes connected status', r.json.items.every((p) => p.status === 'disabled' || p.status === 'manual_capture'));
+r = await call('GET', '/v1/providers', undefined, { 'x-organization-id': orgId });
+check('no provider fakes connected status (connected => live health evidence)', r.json.items.every((p) => p.status !== 'connected' || p.latest_health?.ok === true), JSON.stringify(r.json.items.filter((p) => p.status === 'connected')).slice(0, 300));
+check('unconfigured keyed adapters are not connected', ['tavily', 'brave', 'exa', 'ceidg'].every((code) => r.json.items.find((p) => p.code === code)?.status !== 'connected'));
 
 // 10. Phase 3: NEXUS agents registry
 r = await call('GET', '/v1/agents', undefined, { 'x-organization-id': orgId });
@@ -275,5 +279,39 @@ r = await call('GET', '/v1/learning/memories?layer=user_feedback', undefined, { 
 check('feedback present in the user_feedback memory layer', r.status === 200 && r.json.items.length >= 1, JSON.stringify(r.json).slice(0, 200));
 r = await call('GET', '/v1/learning/failures', undefined, { 'x-organization-id': orgId });
 check('failure listed with cycle state', r.status === 200 && r.json.items.some((f) => f.id === smokeFailureId && f.cycle_state === 'classified'));
+
+// 20. Stage 5 INTELLIGENCE: real registry search via /v1/search. Live when
+// the KRS API is reachable from this environment; otherwise the endpoint
+// must answer with honest provider-error outcomes and zero results
+// (graceful skip — never a fabricated result, never a hard failure).
+let krsLive = false;
+try {
+  const probe = await fetch('https://api-krs.ms.gov.pl/api/krs/OdpisAktualny/0000028860?rejestr=P&format=json', { signal: AbortSignal.timeout(10000) });
+  krsLive = probe.ok;
+} catch {
+  krsLive = false;
+}
+r = await call('POST', '/v1/search', { query: 'ORLEN S.A. KRS 0000028860' }, { 'x-organization-id': orgId });
+check('stage5 search executes (201)', r.status === 201, JSON.stringify(r.json).slice(0, 300));
+check('stage5 planner classified the query as company', r.json.planner?.kind === 'company', JSON.stringify(r.json.planner).slice(0, 200));
+if (krsLive) {
+  check('stage5 live KRS result for ORLEN with score components', r.json.results.some((x) => x.title.includes('ORLEN') && x.provider === 'krs' && typeof x.score_breakdown?.authority === 'number'), JSON.stringify(r.json.results).slice(0, 300));
+  check('stage5 claims carry citations (provenance)', r.json.claims.length > 0 && r.json.claims.every((c) => c.citations.length > 0), JSON.stringify(r.json.claims).slice(0, 300));
+  r = await call('GET', '/v1/providers', undefined, { 'x-organization-id': orgId });
+  check('stage5 registry marks krs connected after live success, tavily stays disabled', r.json.items.find((p) => p.code === 'krs')?.status === 'connected' && r.json.items.find((p) => p.code === 'tavily')?.status === 'disabled', JSON.stringify(r.json.items).slice(0, 300));
+  r = await call('GET', '/v1/knowledge/entities?q=ORLEN', undefined, { 'x-organization-id': orgId });
+  check('stage5 knowledge graph has the ORLEN company entity (trigram search, no embeddings)', r.status === 200 && r.json.items.some((e) => e.type === 'company') && r.json.search_method === 'full_text_trigram', JSON.stringify(r.json).slice(0, 300));
+} else {
+  console.log('  SKIP (offline): live KRS assertions — asserting honest error outcomes instead');
+  check('stage5 offline: provider error is an outcome, results empty', r.json.results.length === 0 && r.json.provider_statuses.some((p) => p.status === 'error'), JSON.stringify(r.json.provider_statuses).slice(0, 300));
+}
+// Stage 5 WATCH: CRUD works regardless of network.
+r = await call('POST', '/v1/watch', { type: 'registry_nip', target_ref: 'krs:0000028860', title: 'ORLEN watch', schedule_minutes: 1440 }, { 'x-organization-id': orgId });
+check('stage5 watch created (registry, cost 0)', r.status === 201 && r.json.status === 'active' && Number(r.json.cost_per_run) === 0, JSON.stringify(r.json).slice(0, 200));
+const smokeWatchId = r.json.id;
+r = await call('POST', `/v1/watch/${smokeWatchId}/pause`, {}, { 'x-organization-id': orgId });
+check('stage5 watch paused', r.status === 200 && r.json.status === 'paused');
+r = await call('POST', `/v1/watch/${smokeWatchId}/resume`, {}, { 'x-organization-id': orgId });
+check('stage5 watch resumed', r.status === 200 && r.json.status === 'active');
 
 console.log(`\nE2E SMOKE PASSED: ${steps} steps`);

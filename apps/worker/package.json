@@ -2,6 +2,7 @@
   "dependencies": {
     "@radar/agents": "workspace:*",
     "@radar/domain": "workspace:*",
+    "@radar/providers": "workspace:*",
     "pg": "latest",
     "zod": "latest"
   },

@@ -4,6 +4,7 @@
     "@radar/agents": "workspace:*",
     "@radar/contracts": "workspace:*",
     "@radar/domain": "workspace:*",
+    "@radar/providers": "workspace:*",
     "fastify": "latest",
     "pg": "latest",
     "zod": "latest"
