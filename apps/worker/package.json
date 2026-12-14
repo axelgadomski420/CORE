@@ -4,11 +4,13 @@
     "@radar/domain": "workspace:*",
     "@radar/providers": "workspace:*",
     "pg": "latest",
+    "web-push": "^4.0.0",
     "zod": "latest"
   },
   "devDependencies": {
     "@types/node": "latest",
     "@types/pg": "latest",
+    "@types/web-push": "^3.6.4",
     "tsx": "latest",
     "typescript": "latest",
     "vitest": "latest"

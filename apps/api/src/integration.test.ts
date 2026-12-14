@@ -1695,4 +1695,98 @@ describeDb('API integration (real PostgreSQL)', () => {
     const alerts = await app.inject({ method: 'GET', url: '/v1/alerts', headers: authHeaders(session) });
     expect(alerts.json().items).toEqual([]);
   });
+
+  it('stage7 push: unconfigured server refuses subscriptions honestly (503 push_unconfigured)', async () => {
+    const { session } = await register('stage7-push-unconf@example.com');
+    const headers = await mutHeaders(session);
+    const config = await app.inject({ method: 'GET', url: '/v1/push/config', headers: authHeaders(session) });
+    expect(config.json()).toMatchObject({ configured: false, vapid_public_key: null });
+    const sub = await app.inject({
+      method: 'POST',
+      url: '/v1/push/subscriptions',
+      headers,
+      payload: {
+        endpoint: 'https://push.example.test/device-1',
+        keys: { p256dh: 'B'.repeat(40), auth: 'a'.repeat(20) },
+        user_agent: 'vitest',
+      },
+    });
+    expect(sub.statusCode).toBe(503);
+    expect(sub.json().error.code).toBe('push_unconfigured');
+    const stored = await db.query('SELECT 1 FROM push_subscriptions');
+    expect(stored.rows.length).toBe(0);
+  });
+
+  it('stage7 push: configured server stores, lists (host only), unsubscribes; activity history is own-only', async () => {
+    const vapidEnv = loadEnv({
+      NODE_ENV: 'test',
+      DATABASE_URL: testDbUrl!,
+      SESSION_SECRET: 's'.repeat(32),
+      CSRF_SECRET: 'c'.repeat(32),
+      ENCRYPTION_KEY_HEX: 'b'.repeat(64),
+      WEB_ORIGIN: 'http://localhost:5173',
+      VAPID_PUBLIC_KEY: 'B'.repeat(80),
+      VAPID_PRIVATE_KEY: 'x'.repeat(40),
+      VAPID_SUBJECT: 'mailto:radar-test@localhost',
+    } as NodeJS.ProcessEnv);
+    const app2 = buildApp(db, vapidEnv, { rateLimit: { authMax: 1000, generalMax: 5000 } });
+    await app2.ready();
+    try {
+      const { session } = await register('stage7-push@example.com');
+      // Register created the session on `app`; cookies are stateless, so the
+      // same session works against app2 (shared db + secrets).
+      const headers = await mutHeaders(session);
+      const config = await app2.inject({ method: 'GET', url: '/v1/push/config', headers: authHeaders(session) });
+      expect(config.json().configured).toBe(true);
+      expect(config.json().vapid_public_key).toBe('B'.repeat(80));
+
+      const payload = {
+        endpoint: 'https://fcm.googleapis.com/fcm/send/device-token-123',
+        keys: { p256dh: 'B'.repeat(80), auth: 'a'.repeat(22) },
+        user_agent: 'vitest-browser',
+      };
+      const created = await app2.inject({ method: 'POST', url: '/v1/push/subscriptions', headers, payload });
+      expect(created.statusCode).toBe(201);
+      const again = await app2.inject({ method: 'POST', url: '/v1/push/subscriptions', headers, payload });
+      expect(again.statusCode).toBe(201);
+      expect(again.json().id).toBe(created.json().id); // upsert, no duplicate
+
+      const list = await app2.inject({ method: 'GET', url: '/v1/push/subscriptions', headers: authHeaders(session) });
+      expect(list.json().items.length).toBe(1);
+      expect(list.json().items[0].endpoint_host).toBe('fcm.googleapis.com');
+      expect(JSON.stringify(list.json())).not.toContain('device-token-123'); // full endpoint never exposed
+
+      const other = await register('stage7-push-other@example.com');
+      const otherList = await app2.inject({
+        method: 'GET',
+        url: '/v1/push/subscriptions',
+        headers: authHeaders(other.session),
+      });
+      expect(otherList.json().items).toEqual([]);
+
+      const unsub = await app2.inject({
+        method: 'POST',
+        url: '/v1/push/unsubscribe',
+        headers,
+        payload: { endpoint: payload.endpoint },
+      });
+      expect(unsub.statusCode).toBe(204);
+      const after = await app2.inject({ method: 'GET', url: '/v1/push/subscriptions', headers: authHeaders(session) });
+      expect(after.json().items).toEqual([]);
+
+      // Historia: own audit activity is visible, other users' is not.
+      const activity = await app2.inject({ method: 'GET', url: '/v1/users/me/activity', headers: authHeaders(session) });
+      const actions = activity.json().items.map((i: { action: string }) => i.action) as string[];
+      expect(actions).toContain('push.subscription_upsert');
+      const otherActivity = await app2.inject({
+        method: 'GET',
+        url: '/v1/users/me/activity',
+        headers: authHeaders(other.session),
+      });
+      const otherActions = otherActivity.json().items.map((i: { action: string }) => i.action) as string[];
+      expect(otherActions).not.toContain('push.subscription_upsert');
+    } finally {
+      await app2.close();
+    }
+  });
 });

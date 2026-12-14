@@ -29,6 +29,9 @@ import {
   benchmarkRunSchema,
   modelPolicyUpsertSchema,
   modelTestRunSchema,
+  pushSubscriptionDtoSchema,
+  pushSubscriptionSchema,
+  pushUnsubscribeSchema,
   organizationSchema,
   registerSchema,
   replayMissionSchema,
@@ -113,6 +116,29 @@ export function buildOpenApiSpec(): Record<string, unknown> {
       },
       '/security/sessions/{id}': {
         delete: { summary: 'Revoke a session', parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }], responses: { '204': { description: 'Revoked' } } },
+      },
+      '/users/me/activity': {
+        get: { summary: 'Own audit-log activity history (Stage 7 Historia)', parameters: orgHeader, responses: { '200': { description: 'List' } } },
+      },
+      '/push/config': {
+        get: {
+          summary: 'Web Push configuration state (honest push_unconfigured without VAPID keys)',
+          responses: { '200': { description: 'Config state + VAPID public key when configured' } },
+        },
+      },
+      '/push/subscriptions': {
+        get: { summary: 'List own push subscriptions (endpoint host only)', responses: { '200': json(z.object({ items: z.array(pushSubscriptionDtoSchema) })) } },
+        post: {
+          summary: 'Subscribe this browser/device to Web Push (503 push_unconfigured without VAPID keys)',
+          requestBody: json(pushSubscriptionSchema),
+          responses: { '201': { description: 'Subscribed' }, '503': { description: 'push_unconfigured' } },
+        },
+      },
+      '/push/subscriptions/{id}': {
+        delete: { summary: 'Remove a push subscription', parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }], responses: { '204': { description: 'Removed' } } },
+      },
+      '/push/unsubscribe': {
+        post: { summary: 'Unsubscribe by endpoint (used by the settings toggle)', requestBody: json(pushUnsubscribeSchema), responses: { '204': { description: 'Unsubscribed' } } },
       },
       '/projects': {
         get: { summary: 'List projects', parameters: orgHeader, responses: { '200': { description: 'List' } } },

@@ -328,4 +328,16 @@ check('stage6 usage carries forecast flagged insufficient_data on a fresh org', 
 r = await call('GET', '/v1/budgets', undefined, { 'x-organization-id': orgId });
 check('stage6 budgets endpoint lists per-level budgets', r.status === 200 && Array.isArray(r.json.items), JSON.stringify(r.json).slice(0, 200));
 
+// ---- Stage 7: Web Push endpoints + user activity (no VAPID in smoke env) ----
+r = await call('GET', '/v1/push/config', undefined, { 'x-organization-id': orgId });
+check('stage7 push config honestly reports unconfigured without VAPID keys', r.status === 200 && r.json.configured === false && r.json.vapid_public_key === null, JSON.stringify(r.json).slice(0, 200));
+r = await call('POST', '/v1/push/subscriptions', { endpoint: 'https://push.example.test/sub/abc', keys: { p256dh: 'BAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA', auth: 'AAAAAAAAAAAAAAAAAAAAAA' } }, { 'x-organization-id': orgId });
+check('stage7 push subscribe without VAPID returns 503 push_unconfigured (nothing stored, nothing faked)', r.status === 503 && r.json.error && r.json.error.code === 'push_unconfigured', JSON.stringify(r.json).slice(0, 200));
+r = await call('GET', '/v1/push/subscriptions', undefined, { 'x-organization-id': orgId });
+check('stage7 push subscriptions list is empty', r.status === 200 && Array.isArray(r.json.items) && r.json.items.length === 0, JSON.stringify(r.json).slice(0, 200));
+r = await call('POST', '/v1/push/unsubscribe', { endpoint: 'https://push.example.test/sub/abc' }, { 'x-organization-id': orgId });
+check('stage7 push unsubscribe of unknown endpoint is a no-op success (204)', r.status === 204, String(r.status));
+r = await call('GET', '/v1/users/me/activity', undefined, { 'x-organization-id': orgId });
+check('stage7 user activity returns own audit entries', r.status === 200 && Array.isArray(r.json.items) && r.json.items.length > 0, JSON.stringify(r.json).slice(0, 200));
+
 console.log(`\nE2E SMOKE PASSED: ${steps} steps`);

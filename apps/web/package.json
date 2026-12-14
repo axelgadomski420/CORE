@@ -1,1 +1,32 @@
-{"dependencies":{"@radar/i18n":"workspace:*","@radar/ui":"workspace:*","react":"latest","react-dom":"latest"},"devDependencies":{"@types/react":"latest","@types/react-dom":"latest","@vitejs/plugin-react":"latest","typescript":"latest","vite":"latest","vite-plugin-pwa":"latest"},"name":"@radar/web","private":true,"scripts":{"build":"tsc -p tsconfig.json && vite build","dev":"vite","lint":"tsc -p tsconfig.json --noEmit","preview":"vite preview","typecheck":"tsc -p tsconfig.json --noEmit"},"type":"module","version":"0.1.0"}
+{
+  "dependencies": {
+    "@radar/i18n": "workspace:*",
+    "@radar/ui": "workspace:*",
+    "react": "latest",
+    "react-dom": "latest"
+  },
+  "devDependencies": {
+    "@types/react": "latest",
+    "@types/react-dom": "latest",
+    "@vitejs/plugin-react": "latest",
+    "axe-core": "^4.14.1",
+    "jsdom": "^31.3.0",
+    "typescript": "latest",
+    "vite": "latest",
+    "vite-plugin-pwa": "latest",
+    "vitest": "^5.1.2",
+    "workbox-window": "^7.4.1"
+  },
+  "name": "@radar/web",
+  "private": true,
+  "scripts": {
+    "build": "tsc -p tsconfig.json && vite build",
+    "dev": "vite",
+    "lint": "tsc -p tsconfig.json --noEmit",
+    "preview": "vite preview",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run"
+  },
+  "type": "module",
+  "version": "0.1.0"
+}

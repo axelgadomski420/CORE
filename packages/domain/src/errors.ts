@@ -9,6 +9,7 @@ export const ERROR_CODES = [
   'budget_exceeded',
   'provider_unavailable',
   'provider_not_configured',
+  'push_unconfigured',
   'approval_required',
   'kill_switch_active',
   'internal_error',

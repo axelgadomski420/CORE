@@ -10,14 +10,9 @@ import {
   SearchField,
   Skeleton,
 } from '@radar/ui';
-import {
-  api,
-  type ExecutedSearchDto,
-  type MissionDto,
-  type ProviderRegistryDto,
-  type SearchRecordDto,
-  type WorkflowTemplateDto,
-} from '../api.js';
+import { api, type ExecutedSearchDto, type MissionDto, type ProviderRegistryDto, type SearchRecordDto } from '../api.js';
+import { cachedApi, formatCacheTime } from '../cachedApi.js';
+import { enqueue, readQueue } from '../offlineQueue.js';
 
 interface ModuleShortcut {
   id: string;
@@ -50,28 +45,22 @@ export function HomePage(props: {
   const [providers, setProviders] = useState<ProviderRegistryDto[] | null>(null);
   const [executed, setExecuted] = useState<ExecutedSearchDto | null>(null);
   const [searching, setSearching] = useState(false);
-  const [templates, setTemplates] = useState<WorkflowTemplateDto[]>([]);
-  const [templateKey, setTemplateKey] = useState<string>('');
   const [health, setHealth] = useState<string | null>(null);
-  const [queuedOffline, setQueuedOffline] = useState<string[]>(() => {
-    try {
-      return JSON.parse(localStorage.getItem('radar-offline-queue') ?? '[]') as string[];
-    } catch {
-      return [];
-    }
-  });
+  const [cachedAt, setCachedAt] = useState<string | null>(null);
+  const [queueCount, setQueueCount] = useState(() => readQueue().filter((q) => q.kind === 'search').length);
 
   const load = useCallback(async () => {
     try {
       const [s, m, p, h] = await Promise.all([
-        api<{ items: SearchRecordDto[] }>('/v1/searches?limit=5'),
-        api<{ items: MissionDto[] }>('/v1/missions?limit=5'),
-        api<{ items: ProviderRegistryDto[] }>('/v1/providers'),
+        cachedApi<{ items: SearchRecordDto[] }>('searches', '/v1/searches?limit=5'),
+        cachedApi<{ items: MissionDto[] }>('missions', '/v1/missions?limit=5'),
+        cachedApi<{ items: ProviderRegistryDto[] }>('providers', '/v1/providers'),
         fetch('/v1/health', { credentials: 'include' }).then((r) => r.json() as Promise<{ status: string }>),
       ]);
-      setSearches(s.items);
-      setMissions(m.items);
-      setProviders(p.items);
+      setSearches(s.data.items);
+      setMissions(m.data.items);
+      setProviders(p.data.items);
+      setCachedAt(s.cachedAt ?? m.cachedAt ?? p.cachedAt);
       setHealth(h.status);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
@@ -82,25 +71,18 @@ export function HomePage(props: {
     void load();
   }, [load]);
 
+  // The offline queue (searches AND missions) is flushed globally by App
+  // on reconnect (offlineQueue.flushQueue); here we only refresh the
+  // visible count and reload lists shortly after coming back online.
   useEffect(() => {
-    void api<{ items: WorkflowTemplateDto[] }>('/v1/templates')
-      .then((r) => setTemplates(r.items))
-      .catch(() => setTemplates([]));
-  }, []);
-
-  // Flush the offline queue when connectivity returns (foreground sync, ADR-7).
-  useEffect(() => {
-    if (!props.online || queuedOffline.length === 0) return;
-    const pending = [...queuedOffline];
-    setQueuedOffline([]);
-    localStorage.setItem('radar-offline-queue', '[]');
-    void (async () => {
-      for (const q of pending) {
-        await api('/v1/search', { method: 'POST', body: JSON.stringify({ query: q }) }).catch(() => undefined);
-      }
-      await load();
-    })();
-  }, [props.online, queuedOffline, load]);
+    setQueueCount(readQueue().filter((q) => q.kind === 'search').length);
+    if (!props.online) return;
+    const timer = setTimeout(() => {
+      setQueueCount(readQueue().filter((q) => q.kind === 'search').length);
+      void load();
+    }, 1500);
+    return () => clearTimeout(timer);
+  }, [props.online, load]);
 
   async function submitSearch() {
     const value = query.trim();
@@ -108,9 +90,8 @@ export function HomePage(props: {
     setError(null);
     setNotice(null);
     if (!props.online) {
-      const next = [...queuedOffline, value];
-      setQueuedOffline(next);
-      localStorage.setItem('radar-offline-queue', JSON.stringify(next));
+      enqueue({ kind: 'search', payload: { query: value } });
+      setQueueCount(readQueue().filter((q) => q.kind === 'search').length);
       setQuery('');
       setNotice(locale === 'pl' ? 'Offline: zapytanie zapisane w kolejce lokalnej, wyślemy po powrocie sieci.' : 'Offline: query queued locally, will send when back online.');
       return;
@@ -131,34 +112,15 @@ export function HomePage(props: {
     }
   }
 
-  async function createMission() {
-    const value = query.trim();
-    if (!value) return;
-    setError(null);
-    try {
-      const mission = await api<MissionDto>('/v1/missions', {
-        method: 'POST',
-        headers: { 'Idempotency-Key': `web-${Date.now()}-${Math.random().toString(36).slice(2, 10)}` },
-        body: JSON.stringify({ goal: value, ...(templateKey ? { template_key: templateKey } : {}) }),
-      });
-      setNotice(mission.notice ?? null);
-      setQuery('');
-      await load();
-      props.onNavigate('missions');
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-    }
-  }
-
   const modules: ModuleShortcut[] = [
     { id: 'search', label: 'RADAR SEARCH', available: true },
-    { id: 'missions', label: 'NEXUS / Misje', available: true, action: () => props.onNavigate('missions') },
+    { id: 'missions', label: 'NEXUS / Misje', available: true, action: () => props.onNavigate('workflow') },
     { id: 'agents', label: 'NEXUS / Agenci, modele, budżety', available: true, action: () => props.onNavigate('agents') },
     { id: 'knowledge', label: 'RADAR KNOWLEDGE', available: true, action: () => props.onNavigate('knowledge') },
     { id: 'watch', label: 'RADAR WATCH', available: true, action: () => props.onNavigate('watch') },
-    { id: 'social', label: 'RADAR SOCIAL', available: false, phase: 6 },
-    { id: 'onion', label: 'RADAR ONION', available: false, phase: 6 },
-    { id: 'security', label: 'Control Center', available: true, action: () => props.onNavigate('security') },
+    { id: 'social', label: 'RADAR SOCIAL', available: false, phase: 9 },
+    { id: 'onion', label: 'RADAR ONION', available: false, phase: 10 },
+    { id: 'security', label: 'Control Center', available: true, action: () => props.onNavigate('settings') },
   ];
 
   return (
@@ -174,20 +136,9 @@ export function HomePage(props: {
           submitLabel={t(locale, 'home.searchSubmit')}
         />
         <div style={{ marginTop: 12, display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'center' }}>
-          <Button variant="secondary" onClick={() => void createMission()} disabled={!query.trim()}>
-            {t(locale, 'home.createMission')}
+          <Button variant="secondary" onClick={() => props.onNavigate('new')}>
+            {t(locale, 'home.createMission')} — {locale === 'pl' ? 'sekcja „Nowe zadanie”' : '"New task" section'}
           </Button>
-          <label style={{ fontSize: 13, color: 'var(--radar-muted)' }}>
-            {locale === 'pl' ? 'Szablon workflow (opcjonalnie):' : 'Workflow template (optional):'}{' '}
-            <select value={templateKey} onChange={(e) => setTemplateKey(e.target.value)} aria-label="Workflow template">
-              <option value="">{locale === 'pl' ? '— plan regułowy —' : '— rule-based plan —'}</option>
-              {templates.map((tpl) => (
-                <option key={`${tpl.key}@${tpl.version}`} value={tpl.key}>
-                  {tpl.name} (v{tpl.version})
-                </option>
-              ))}
-            </select>
-          </label>
         </div>
         {notice ? (
           <p role="status" style={{ color: 'var(--radar-muted)' }}>
@@ -195,9 +146,9 @@ export function HomePage(props: {
           </p>
         ) : null}
         {error ? <ErrorState title={t(locale, 'common.error')} body={error} retry={() => void load()} /> : null}
-        {queuedOffline.length > 0 ? (
+        {queueCount > 0 ? (
           <p style={{ color: 'var(--radar-warning)' }}>
-            {locale === 'pl' ? `W kolejce offline: ${queuedOffline.length}` : `Offline queue: ${queuedOffline.length}`}
+            {locale === 'pl' ? `W kolejce offline: ${queueCount}` : `Offline queue: ${queueCount}`}
           </p>
         ) : null}
       </Card>
@@ -297,6 +248,11 @@ export function HomePage(props: {
         </div>
       </Card>
 
+      {cachedAt ? (
+        <p role="status" style={{ color: 'var(--radar-warning)', margin: 0 }}>
+          {locale === 'pl' ? `Dane offline z ${formatCacheTime(cachedAt)}` : `Offline data from ${formatCacheTime(cachedAt)}`}
+        </p>
+      ) : null}
       <div style={{ display: 'grid', gap: 20, gridTemplateColumns: 'repeat(auto-fit,minmax(280px,1fr))' }}>
         <Card>
           <h2 style={{ marginTop: 0, fontSize: 16 }}>{t(locale, 'home.recentSearches')}</h2>

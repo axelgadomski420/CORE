@@ -457,6 +457,32 @@ export const watchSchema = z.object({
 });
 export type WatchDto = z.infer<typeof watchSchema>;
 
+// ---------- Web Push (Stage 7 PWA) ----------
+/** Browser PushSubscription JSON (W3C Push API): endpoint + ECDH keys. */
+export const pushSubscriptionSchema = z.object({
+  endpoint: z.string().url().max(2048),
+  keys: z.object({
+    p256dh: z.string().min(16).max(256),
+    auth: z.string().min(8).max(128),
+  }),
+  user_agent: z.string().max(512).optional(),
+});
+export type PushSubscriptionInput = z.infer<typeof pushSubscriptionSchema>;
+
+export const pushUnsubscribeSchema = z.object({
+  endpoint: z.string().url().max(2048),
+});
+export type PushUnsubscribeInput = z.infer<typeof pushUnsubscribeSchema>;
+
+export const pushSubscriptionDtoSchema = z.object({
+  id: z.string().uuid(),
+  endpoint_host: z.string(),
+  user_agent: z.string(),
+  created_at: z.string(),
+  updated_at: z.string(),
+});
+export type PushSubscriptionDto = z.infer<typeof pushSubscriptionDtoSchema>;
+
 // ---------- Projects (foundation) ----------
 export const createProjectSchema = z.object({
   name: z.string().min(1).max(160),

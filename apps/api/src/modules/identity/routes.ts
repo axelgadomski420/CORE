@@ -173,6 +173,33 @@ export function registerIdentityRoutes(app: FastifyInstance, db: Db, env: Env): 
     return userDto(db, req.auth!.userId);
   });
 
+  /**
+   * Own activity history (Stage 7 "Historia"): the caller's rows from the
+   * append-only audit log. Audit metadata is secret-free by construction
+   * (see audit.ts), and only the caller's own entries are returned.
+   */
+  app.get('/v1/users/me/activity', { preHandler: requireAuth(db) }, async (req) => {
+    const q = req.query as { limit?: string };
+    const limit = Math.min(100, Math.max(1, Number(q.limit ?? 50) || 50));
+    const rows = await db.query(
+      `SELECT id, organization_id, actor_type, action, entity_type, entity_id, metadata, created_at
+         FROM audit_logs WHERE user_id = $1 ORDER BY created_at DESC, id DESC LIMIT $2`,
+      [req.auth!.userId, limit],
+    );
+    return {
+      items: rows.rows.map((r) => ({
+        id: r.id as string,
+        organization_id: r.organization_id as string | null,
+        actor_type: r.actor_type as string,
+        action: r.action as string,
+        entity_type: r.entity_type as string,
+        entity_id: r.entity_id as string | null,
+        metadata: r.metadata as Record<string, unknown>,
+        created_at: (r.created_at as Date).toISOString(),
+      })),
+    };
+  });
+
   // ---------- Organizations ----------
   app.get('/v1/organizations', { preHandler: requireAuth(db) }, async (req) => {
     const rows = await db.query(

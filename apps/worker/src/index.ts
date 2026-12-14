@@ -6,6 +6,10 @@ import { enqueueDueWatches } from './watch.js';
 const envSchema = z.object({
   DATABASE_URL: z.string().min(1, 'DATABASE_URL is required'),
   WORKER_POLL_MS: z.coerce.number().int().min(100).max(60_000).default(1000),
+  // Web Push (Stage 7): without VAPID keys delivery is skipped (unconfigured).
+  VAPID_PUBLIC_KEY: z.string().min(16).optional(),
+  VAPID_PRIVATE_KEY: z.string().min(16).optional(),
+  VAPID_SUBJECT: z.string().min(3).max(256).optional(),
 });
 const parsed = envSchema.safeParse(process.env);
 if (!parsed.success) {

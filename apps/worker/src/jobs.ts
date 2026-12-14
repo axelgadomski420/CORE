@@ -1,7 +1,17 @@
 import type pg from 'pg';
 import { runMission, type SqlExecutor } from '@radar/agents';
 import { makeProviderStepExecutor } from './providerSteps.js';
+import { loadPushConfig, notifyMissionTerminal, notifyPendingApprovals, notifyWatchAlert } from './push.js';
 import { runWatchCheck } from './watch.js';
+
+/** Push is best-effort: delivery problems must never fail a job. */
+async function safeNotify(fn: () => Promise<unknown>): Promise<void> {
+  try {
+    await fn();
+  } catch (e) {
+    console.error('push notify error:', e instanceof Error ? e.message : e);
+  }
+}
 
 /**
  * PostgreSQL job queue foundation (ADR-2): claim with FOR UPDATE SKIP LOCKED,
@@ -39,12 +49,20 @@ export const handlers: Record<string, JobHandler> = {
     const result = await runMission(db as unknown as SqlExecutor, missionId, {
       executeProviderStep: makeProviderStepExecutor(db),
     });
+    // Stage 7 Web Push: terminal state + newly pending approvals notify the
+    // mission owner (generic payload only; claim markers prevent repeats).
+    const pushConfig = loadPushConfig();
+    await safeNotify(() => notifyMissionTerminal(db, pushConfig, missionId));
+    await safeNotify(() => notifyPendingApprovals(db, pushConfig, missionId));
     return { ...result };
   },
   'watch.check': async (db, job) => {
     const watchId = job.payload.watch_id as string | undefined;
     if (!watchId) throw new Error('watch.check job without watch_id');
     const result = await runWatchCheck(db, watchId);
+    if (result.alert_id) {
+      await safeNotify(() => notifyWatchAlert(db, loadPushConfig(), result.alert_id!));
+    }
     return { ...result };
   },
   'mission.skeleton': async (db, job) => {

@@ -10,6 +10,7 @@ import { registerLearningRoutes } from './modules/learning/routes.js';
 import { registerMissionRoutes } from './modules/missions/routes.js';
 import { registerNexusRoutes } from './modules/nexus/routes.js';
 import { registerProjectRoutes } from './modules/projects/routes.js';
+import { registerPushRoutes } from './modules/push/routes.js';
 import { registerSearchRoutes } from './modules/searches/routes.js';
 import { registerSystemRoutes } from './modules/system/routes.js';
 import { newRequestId, registerCsrf, registerRateLimit, registerSecurityHeaders } from './plugins/security.js';
@@ -70,6 +71,7 @@ export function buildApp(db: Db, env: Env, opts: { rateLimit?: { authMax: number
   registerNexusRoutes(app, db, env);
   registerLearningRoutes(app, db);
   registerIntelligenceRoutes(app, db, env);
+  registerPushRoutes(app, db, env);
 
   return app;
 }
