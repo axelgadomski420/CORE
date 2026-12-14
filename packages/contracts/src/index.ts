@@ -483,6 +483,127 @@ export const pushSubscriptionDtoSchema = z.object({
 });
 export type PushSubscriptionDto = z.infer<typeof pushSubscriptionDtoSchema>;
 
+// ---------- Integrations (Stage 8): apps, API keys, webhooks, events ----------
+
+/**
+ * API key scopes: per resource, read/write split. This list is the WHOLE
+ * grantable universe — sensitive surfaces (organization settings, model
+ * policies, budgets, approvals, key management itself) have no scope at
+ * all, so no API key can ever reach them (enforced in the API middleware:
+ * keys are confined to /v1/integration/*).
+ */
+export const API_SCOPES = [
+  'missions:read',
+  'missions:write',
+  'agents:read',
+  'search:read',
+  'search:write',
+  'knowledge:read',
+  'watch:read',
+  'watch:write',
+  'usage:read',
+  'events:read',
+  'audit:read',
+] as const;
+export type ApiScope = (typeof API_SCOPES)[number];
+
+export const WEBHOOK_EVENT_TYPES = [
+  'mission.completed',
+  'mission.failed',
+  'approval.required',
+  'watch.alert',
+] as const;
+export type WebhookEventType = (typeof WEBHOOK_EVENT_TYPES)[number];
+
+export const createIntegrationAppSchema = z.object({
+  name: z.string().min(1).max(160),
+  description: z.string().max(2000).default(''),
+});
+export type CreateIntegrationAppInput = z.infer<typeof createIntegrationAppSchema>;
+
+export const integrationAppSchema = z.object({
+  id: z.string().uuid(),
+  organization_id: z.string().uuid(),
+  name: z.string(),
+  description: z.string(),
+  status: z.enum(['active', 'disabled']),
+  created_at: z.string(),
+});
+export type IntegrationAppDto = z.infer<typeof integrationAppSchema>;
+
+export const createApiKeySchema = z.object({
+  name: z.string().min(1).max(160),
+  scopes: z.array(z.enum(API_SCOPES)).min(1).max(API_SCOPES.length),
+  expires_at: z.string().datetime().nullable().optional(),
+  rate_limit_per_minute: z.number().int().min(1).max(100_000).optional(),
+});
+export type CreateApiKeyInput = z.infer<typeof createApiKeySchema>;
+
+export const apiKeySchema = z.object({
+  id: z.string().uuid(),
+  app_id: z.string().uuid(),
+  name: z.string(),
+  key_prefix: z.string(),
+  scopes: z.array(z.string()),
+  rate_limit_per_minute: z.number().int(),
+  expires_at: z.string().nullable(),
+  revoked_at: z.string().nullable(),
+  last_used_at: z.string().nullable(),
+  usage_count: z.number(),
+  created_at: z.string(),
+});
+export type ApiKeyDto = z.infer<typeof apiKeySchema>;
+
+/** Creation response: the ONLY place the raw secret ever appears. */
+export const apiKeyCreatedSchema = apiKeySchema.extend({ key: z.string() });
+export type ApiKeyCreatedDto = z.infer<typeof apiKeyCreatedSchema>;
+
+export const createWebhookSchema = z.object({
+  name: z.string().min(1).max(160),
+  url: z.string().url().max(2048),
+  event_types: z.array(z.enum(WEBHOOK_EVENT_TYPES)).min(1).max(WEBHOOK_EVENT_TYPES.length),
+});
+export type CreateWebhookInput = z.infer<typeof createWebhookSchema>;
+
+export const webhookSchema = z.object({
+  id: z.string().uuid(),
+  app_id: z.string().uuid(),
+  name: z.string(),
+  url: z.string(),
+  event_types: z.array(z.string()),
+  status: z.enum(['active', 'paused']),
+  created_at: z.string(),
+});
+export type WebhookDto = z.infer<typeof webhookSchema>;
+
+/** Creation response: includes the signing secret exactly once. */
+export const webhookCreatedSchema = webhookSchema.extend({ secret: z.string() });
+export type WebhookCreatedDto = z.infer<typeof webhookCreatedSchema>;
+
+export const webhookDeliverySchema = z.object({
+  id: z.string().uuid(),
+  webhook_id: z.string().uuid(),
+  event_id: z.string().uuid(),
+  event_type: z.string(),
+  status: z.enum(['pending', 'delivered', 'failed', 'dead']),
+  attempts: z.number().int(),
+  last_status_code: z.number().int().nullable(),
+  last_error: z.string().nullable(),
+  delivered_at: z.string().nullable(),
+  created_at: z.string(),
+});
+export type WebhookDeliveryDto = z.infer<typeof webhookDeliverySchema>;
+
+export const integrationEventSchema = z.object({
+  id: z.string().uuid(),
+  event_type: z.enum(WEBHOOK_EVENT_TYPES),
+  entity_type: z.string(),
+  entity_id: z.string().uuid().nullable(),
+  payload: z.record(z.string(), z.unknown()),
+  created_at: z.string(),
+});
+export type IntegrationEventDto = z.infer<typeof integrationEventSchema>;
+
 // ---------- Projects (foundation) ----------
 export const createProjectSchema = z.object({
   name: z.string().min(1).max(160),

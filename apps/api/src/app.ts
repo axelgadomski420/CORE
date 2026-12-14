@@ -6,6 +6,8 @@ import type { Env } from './config.js';
 import type { Db } from './db/pool.js';
 import { registerIdentityRoutes } from './modules/identity/routes.js';
 import { registerIntelligenceRoutes } from './modules/intelligence/routes.js';
+import { registerIntegrationRoutes } from './modules/integrations/routes.js';
+import { registerApiKeyGuard } from './modules/integrations/service.js';
 import { registerLearningRoutes } from './modules/learning/routes.js';
 import { registerMissionRoutes } from './modules/missions/routes.js';
 import { registerNexusRoutes } from './modules/nexus/routes.js';
@@ -57,11 +59,16 @@ export function buildApp(db: Db, env: Env, opts: { rateLimit?: { authMax: number
       reply.header('Access-Control-Allow-Origin', origin);
       reply.header('Access-Control-Allow-Credentials', 'true');
       reply.header('Vary', 'Origin');
-      reply.header('Access-Control-Allow-Headers', 'Content-Type, X-CSRF-Token, X-Organization-Id, Idempotency-Key');
+      reply.header('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-CSRF-Token, X-Organization-Id, Idempotency-Key');
       reply.header('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
     }
     if (req.method === 'OPTIONS') return reply.status(204).send();
   });
+
+  // Stage 8 fence: API-key requests are confined to /v1/integration/*
+  // BEFORE any other module registers its routes (Fastify applies hooks
+  // only to routes registered afterwards in the same context).
+  registerApiKeyGuard(app);
 
   registerSystemRoutes(app, db);
   registerIdentityRoutes(app, db, env);
@@ -72,6 +79,7 @@ export function buildApp(db: Db, env: Env, opts: { rateLimit?: { authMax: number
   registerLearningRoutes(app, db);
   registerIntelligenceRoutes(app, db, env);
   registerPushRoutes(app, db, env);
+  registerIntegrationRoutes(app, db, env);
 
   return app;
 }

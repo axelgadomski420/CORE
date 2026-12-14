@@ -12,6 +12,8 @@ export const ERROR_CODES = [
   'push_unconfigured',
   'approval_required',
   'kill_switch_active',
+  'insufficient_scope',
+  'api_key_surface_forbidden',
   'internal_error',
 ] as const;
 

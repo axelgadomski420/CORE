@@ -34,3 +34,29 @@ export function recoveryCodeHash(code: string): string {
 export function newId(): string {
   return randomUUID();
 }
+
+// ---------- API keys (Stage 8 integrations) ----------
+
+/**
+ * Integration API key: raw value is shown ONCE at creation; only its
+ * SHA-256 hash and a non-secret lookup prefix are stored. Format:
+ * `rdr_<8 hex id>.<32-byte base64url secret>` — the prefix identifies the
+ * key row without revealing any secret material.
+ */
+export function generateApiKey(): { raw: string; prefix: string; hash: string } {
+  const idPart = randomBytes(4).toString('hex');
+  const secret = randomBytes(32).toString('base64url');
+  const raw = `rdr_${idPart}.${secret}`;
+  return { raw, prefix: `rdr_${idPart}`, hash: hashToken(raw) };
+}
+
+export function apiKeyPrefix(raw: string): string | null {
+  const match = /^rdr_([0-9a-f]{8})\./.exec(raw);
+  return match ? `rdr_${match[1]}` : null;
+}
+
+/** Webhook signing secret: shown once at webhook creation, stored only
+ * AES-256-GCM encrypted (the worker must recover it to sign deliveries). */
+export function generateWebhookSecret(): string {
+  return `whsec_${randomBytes(24).toString('base64url')}`;
+}

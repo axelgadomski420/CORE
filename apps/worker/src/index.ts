@@ -10,6 +10,9 @@ const envSchema = z.object({
   VAPID_PUBLIC_KEY: z.string().min(16).optional(),
   VAPID_PRIVATE_KEY: z.string().min(16).optional(),
   VAPID_SUBJECT: z.string().min(3).max(256).optional(),
+  // Webhooks (Stage 8): decrypts per-webhook signing secrets at delivery
+  // time. Without it, deliveries fail honestly with a named error.
+  ENCRYPTION_KEY_HEX: z.string().regex(/^[0-9a-fA-F]{64}$/).optional(),
 });
 const parsed = envSchema.safeParse(process.env);
 if (!parsed.success) {

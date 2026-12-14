@@ -344,4 +344,47 @@ check('stage7 push unsubscribe of unknown endpoint is a no-op success (204)', r.
 r = await call('GET', '/v1/users/me/activity', undefined, { 'x-organization-id': orgId });
 check('stage7 user activity returns own audit entries', r.status === 200 && Array.isArray(r.json.items) && r.json.items.length > 0, JSON.stringify(r.json).slice(0, 200));
 
+// ---- Stage 8: integration apps, API keys, webhooks ----
+async function keyCall(method, path, rawKey, body, extraHeaders = {}) {
+  const res = await fetch(`${base}${path}`, {
+    method,
+    headers: { authorization: `Bearer ${rawKey}`, ...(body !== undefined ? { 'content-type': 'application/json' } : {}), ...extraHeaders },
+    body: body !== undefined ? JSON.stringify(body) : undefined,
+  });
+  const text = await res.text();
+  let json = null;
+  try { json = JSON.parse(text); } catch { /* empty body */ }
+  return { status: res.status, json };
+}
+r = await call('POST', '/v1/integrations/apps', { name: 'Smoke Client', description: 'e2e' }, { 'x-organization-id': orgId });
+check('stage8 integration app created (201)', r.status === 201 && r.json.status === 'active', JSON.stringify(r.json).slice(0, 200));
+const smokeAppId = r.json.id;
+r = await call('POST', `/v1/integrations/apps/${smokeAppId}/keys`, { name: 'smoke key', scopes: ['missions:read', 'missions:write', 'events:read', 'agents:read'] }, { 'x-organization-id': orgId });
+check('stage8 API key created with the secret shown once', r.status === 201 && typeof r.json.key === 'string' && r.json.key.startsWith(`${r.json.key_prefix}.`), JSON.stringify(r.json).slice(0, 200));
+const smokeKey = r.json.key;
+const smokeKeyId = r.json.id;
+r = await call('GET', `/v1/integrations/apps/${smokeAppId}/keys`, undefined, { 'x-organization-id': orgId });
+check('stage8 key list shows prefix/status but never the secret', r.status === 200 && r.json.items.length === 1 && !JSON.stringify(r.json).includes(smokeKey.split('.')[1]), JSON.stringify(r.json).slice(0, 200));
+let kr = await keyCall('GET', '/v1/integration/missions', smokeKey);
+check('stage8 key authenticates on the integration surface (200)', kr.status === 200 && Array.isArray(kr.json.items), JSON.stringify(kr.json).slice(0, 200));
+kr = await keyCall('POST', '/v1/integration/missions', smokeKey, { goal: 'Zbadaj polski rynek karmy dla kotów' }, { 'idempotency-key': 'smoke-stage8-1' });
+check('stage8 key creates a draft mission (rule-based plan, approval stays with users)', kr.status === 201 && kr.json.status === 'draft', JSON.stringify(kr.json).slice(0, 300));
+kr = await keyCall('GET', '/v1/integration/usage', smokeKey);
+check('stage8 missing scope returns 403 insufficient_scope', kr.status === 403 && kr.json.error.code === 'insufficient_scope' && kr.json.error.details.required_scope === 'usage:read', JSON.stringify(kr.json).slice(0, 200));
+kr = await keyCall('GET', '/v1/budgets', smokeKey);
+check('stage8 API key is fenced out of sensitive surfaces (budgets)', kr.status === 403 && kr.json.error.code === 'api_key_surface_forbidden', JSON.stringify(kr.json).slice(0, 200));
+kr = await keyCall('GET', '/v1/integration/agents', smokeKey);
+check('stage8 agents surface is read-only contracts (200)', kr.status === 200 && kr.json.items.length > 0 && kr.json.items.every((a) => a.pyramid_tier), JSON.stringify(kr.json).slice(0, 200));
+kr = await keyCall('GET', '/v1/integration/events', smokeKey);
+check('stage8 events surface lists mission.completed emitted by the worker for the finished smoke missions', kr.status === 200 && kr.json.items.some((e) => e.event_type === 'mission.completed'), JSON.stringify(kr.json).slice(0, 300));
+r = await call('POST', `/v1/integrations/apps/${smokeAppId}/webhooks`, { name: 'smoke hook', url: 'https://example.com/smoke-hook', event_types: ['mission.completed', 'watch.alert'] }, { 'x-organization-id': orgId });
+check('stage8 webhook created with the signing secret shown once', r.status === 201 && typeof r.json.secret === 'string' && r.json.secret.startsWith('whsec_'), JSON.stringify(r.json).slice(0, 200));
+const smokeHookId = r.json.id;
+r = await call('GET', `/v1/integrations/webhooks/${smokeHookId}/deliveries`, undefined, { 'x-organization-id': orgId });
+check('stage8 webhook deliveries endpoint responds (fan-out covers only events emitted after the subscription exists, so this fresh hook may legitimately have none yet; delivery mechanics are proven in worker integration tests)', r.status === 200 && Array.isArray(r.json.items), JSON.stringify(r.json).slice(0, 200));
+r = await call('POST', `/v1/integrations/keys/${smokeKeyId}/revoke`, {}, { 'x-organization-id': orgId });
+check('stage8 key revoked (200, revoked_at set)', r.status === 200 && r.json.revoked_at !== null, JSON.stringify(r.json).slice(0, 200));
+kr = await keyCall('GET', '/v1/integration/missions', smokeKey);
+check('stage8 revoked key is rejected immediately (401)', kr.status === 401, JSON.stringify(kr.json).slice(0, 200));
+
 console.log(`\nE2E SMOKE PASSED: ${steps} steps`);

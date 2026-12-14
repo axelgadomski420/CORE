@@ -1870,4 +1870,181 @@ describeDb('API integration (real PostgreSQL)', () => {
       await app2.close();
     }
   });
+
+  // ================= Stage 8: INTEGRATION READY =================
+  describe('Stage 8 integration API', () => {
+    async function orgOf(session: string): Promise<string> {
+      const orgs = await app.inject({ method: 'GET', url: '/v1/organizations', headers: authHeaders(session) });
+      return orgs.json().items[0].id as string;
+    }
+    const keyHeaders = (raw: string) => ({ authorization: `Bearer ${raw}` });
+
+    async function createAppWithKey(
+      session: string,
+      orgId: string,
+      scopes: string[],
+      keyOpts: Record<string, unknown> = {},
+    ): Promise<{ appId: string; keyId: string; rawKey: string; prefix: string }> {
+      const headers = await mutHeaders(session, { 'x-organization-id': orgId });
+      const appRes = await app.inject({ method: 'POST', url: '/v1/integrations/apps', headers, payload: { name: 'Client App', description: '' } });
+      expect(appRes.statusCode).toBe(201);
+      const appId = appRes.json().id as string;
+      const keyRes = await app.inject({
+        method: 'POST',
+        url: `/v1/integrations/apps/${appId}/keys`,
+        headers,
+        payload: { name: 'main key', scopes, ...keyOpts },
+      });
+      expect(keyRes.statusCode).toBe(201);
+      const body = keyRes.json();
+      return { appId, keyId: body.id, rawKey: body.key, prefix: body.key_prefix };
+    }
+
+    it('key lifecycle: create (secret once) -> use -> scope 403 -> sensitive surfaces fenced -> revoke 401', async () => {
+      const owner = await register('int-owner@example.com');
+      const orgId = await orgOf(owner.session);
+      const { appId, keyId, rawKey, prefix } = await createAppWithKey(owner.session, orgId, ['missions:read', 'agents:read']);
+
+      expect(rawKey.startsWith(`${prefix}.`)).toBe(true);
+      const stored = await db.query<{ key_hash: string }>('SELECT key_hash FROM api_keys WHERE id = $1', [keyId]);
+      expect(stored.rows[0]!.key_hash).not.toContain(rawKey);
+      expect(stored.rows[0]!.key_hash).toMatch(/^[0-9a-f]{64}$/);
+      const headers = await mutHeaders(owner.session, { 'x-organization-id': orgId });
+      const list = await app.inject({ method: 'GET', url: `/v1/integrations/apps/${appId}/keys`, headers });
+      expect(JSON.stringify(list.json())).not.toContain(rawKey.split('.')[1]);
+
+      const missions = await app.inject({ method: 'GET', url: '/v1/integration/missions', headers: keyHeaders(rawKey) });
+      expect(missions.statusCode).toBe(200);
+      expect(missions.json().items).toEqual([]);
+      const agents = await app.inject({ method: 'GET', url: '/v1/integration/agents', headers: keyHeaders(rawKey) });
+      expect(agents.statusCode).toBe(200);
+      expect(agents.json().items.length).toBeGreaterThan(0);
+
+      const usage = await app.inject({ method: 'GET', url: '/v1/integration/usage', headers: keyHeaders(rawKey) });
+      expect(usage.statusCode).toBe(403);
+      expect(usage.json().error.code).toBe('insufficient_scope');
+      expect(usage.json().error.details.required_scope).toBe('usage:read');
+
+      for (const url of ['/v1/users/me', '/v1/integrations/apps', '/v1/organizations', '/v1/budgets', '/v1/usage', '/v1/model-policies', '/v1/approvals']) {
+        const fenced = await app.inject({ method: 'GET', url, headers: keyHeaders(rawKey) });
+        expect(fenced.statusCode, url).toBe(403);
+        expect(fenced.json().error.code, url).toBe('api_key_surface_forbidden');
+      }
+
+      const usageRow = await db.query<{ usage_count: string; last_used_at: Date | null }>(
+        'SELECT usage_count, last_used_at FROM api_keys WHERE id = $1',
+        [keyId],
+      );
+      expect(Number(usageRow.rows[0]!.usage_count)).toBeGreaterThan(0);
+      expect(usageRow.rows[0]!.last_used_at).not.toBeNull();
+
+      const revoke = await app.inject({ method: 'POST', url: `/v1/integrations/keys/${keyId}/revoke`, headers, payload: {} });
+      expect(revoke.statusCode).toBe(200);
+      const after = await app.inject({ method: 'GET', url: '/v1/integration/missions', headers: keyHeaders(rawKey) });
+      expect(after.statusCode).toBe(401);
+    });
+
+    it('cross-tenant: a key of organization A sees nothing of organization B', async () => {
+      const a = await register('int-a@example.com');
+      const b = await register('int-b@example.com');
+      const orgA = await orgOf(a.session);
+      const orgB = await orgOf(b.session);
+      const keyA = await createAppWithKey(a.session, orgA, ['missions:read', 'missions:write', 'events:read', 'audit:read']);
+      const keyB = await createAppWithKey(b.session, orgB, ['missions:read', 'events:read', 'audit:read']);
+
+      const created = await app.inject({
+        method: 'POST',
+        url: '/v1/integration/missions',
+        headers: { ...keyHeaders(keyA.rawKey), 'idempotency-key': 'cross-tenant-1' },
+        payload: { goal: 'Zbadaj rynek karmy dla kotów w Polsce' },
+      });
+      expect(created.statusCode).toBe(201);
+      expect(created.json().status).toBe('draft');
+      const missionId = created.json().id as string;
+
+      const replay = await app.inject({
+        method: 'POST',
+        url: '/v1/integration/missions',
+        headers: { ...keyHeaders(keyA.rawKey), 'idempotency-key': 'cross-tenant-1' },
+        payload: { goal: 'Zbadaj rynek karmy dla kotów w Polsce' },
+      });
+      expect(replay.statusCode).toBe(201);
+      expect(replay.json().id).toBe(missionId);
+      const count = await db.query<{ n: string }>('SELECT COUNT(*) AS n FROM missions WHERE organization_id = $1', [orgA]);
+      expect(Number(count.rows[0]!.n)).toBe(1);
+
+      const listB = await app.inject({ method: 'GET', url: '/v1/integration/missions', headers: keyHeaders(keyB.rawKey) });
+      expect(listB.json().items).toEqual([]);
+      const getB = await app.inject({ method: 'GET', url: `/v1/integration/missions/${missionId}`, headers: keyHeaders(keyB.rawKey) });
+      expect(getB.statusCode).toBe(404);
+      const auditB = await app.inject({ method: 'GET', url: '/v1/integration/audit', headers: keyHeaders(keyB.rawKey) });
+      expect((auditB.json().items as Array<{ action: string }>).map((i) => i.action)).not.toContain('mission.create');
+      const auditA = await app.inject({ method: 'GET', url: '/v1/integration/audit', headers: keyHeaders(keyA.rawKey) });
+      expect((auditA.json().items as Array<{ action: string }>).map((i) => i.action)).toContain('mission.create');
+
+      const tasks = await app.inject({ method: 'GET', url: `/v1/integration/missions/${missionId}/tasks`, headers: keyHeaders(keyA.rawKey) });
+      expect(tasks.statusCode).toBe(200);
+      expect(tasks.json().items.length).toBeGreaterThan(0);
+      const verification = await app.inject({ method: 'GET', url: `/v1/integration/missions/${missionId}/verification`, headers: keyHeaders(keyA.rawKey) });
+      expect(verification.statusCode).toBe(200);
+      expect(verification.json().claims).toEqual([]);
+    });
+
+    it('per-key rate limit, expiry and disabled app are enforced', async () => {
+      const owner = await register('int-limits@example.com');
+      const orgId = await orgOf(owner.session);
+      const limited = await createAppWithKey(owner.session, orgId, ['missions:read'], { rate_limit_per_minute: 2 });
+      expect((await app.inject({ method: 'GET', url: '/v1/integration/missions', headers: keyHeaders(limited.rawKey) })).statusCode).toBe(200);
+      expect((await app.inject({ method: 'GET', url: '/v1/integration/missions', headers: keyHeaders(limited.rawKey) })).statusCode).toBe(200);
+      const third = await app.inject({ method: 'GET', url: '/v1/integration/missions', headers: keyHeaders(limited.rawKey) });
+      expect(third.statusCode).toBe(429);
+
+      const expired = await createAppWithKey(owner.session, orgId, ['missions:read'], { expires_at: new Date(Date.now() - 60_000).toISOString() });
+      const expiredRes = await app.inject({ method: 'GET', url: '/v1/integration/missions', headers: keyHeaders(expired.rawKey) });
+      expect(expiredRes.statusCode).toBe(401);
+
+      const headers = await mutHeaders(owner.session, { 'x-organization-id': orgId });
+      const disable = await app.inject({ method: 'POST', url: `/v1/integrations/apps/${limited.appId}/disable`, headers, payload: {} });
+      expect(disable.statusCode).toBe(200);
+      const disabledRes = await app.inject({ method: 'GET', url: '/v1/integration/missions', headers: keyHeaders(limited.rawKey) });
+      expect(disabledRes.statusCode).toBe(401);
+    });
+
+    it('webhook management: secret shown once, never listed; deliveries endpoint responds', async () => {
+      const owner = await register('int-hooks@example.com');
+      const orgId = await orgOf(owner.session);
+      const { appId } = await createAppWithKey(owner.session, orgId, ['events:read']);
+      const headers = await mutHeaders(owner.session, { 'x-organization-id': orgId });
+      const created = await app.inject({
+        method: 'POST',
+        url: `/v1/integrations/apps/${appId}/webhooks`,
+        headers,
+        payload: { name: 'receiver', url: 'https://example.com/hook', event_types: ['mission.completed'] },
+      });
+      expect(created.statusCode).toBe(201);
+      expect(created.json().secret).toMatch(/^whsec_/);
+      const webhookId = created.json().id as string;
+      const list = await app.inject({ method: 'GET', url: `/v1/integrations/apps/${appId}/webhooks`, headers });
+      expect(JSON.stringify(list.json())).not.toContain('whsec_');
+      expect(JSON.stringify(list.json())).not.toContain('secret_ciphertext');
+      const deliveries = await app.inject({ method: 'GET', url: `/v1/integrations/webhooks/${webhookId}/deliveries`, headers });
+      expect(deliveries.statusCode).toBe(200);
+      expect(deliveries.json().items).toEqual([]);
+      const spec = await app.inject({ method: 'GET', url: '/v1/openapi.json' });
+      expect(spec.json().paths['/integration/missions']).toBeDefined();
+      expect(spec.json().paths['/integrations/apps/{appId}/keys']).toBeDefined();
+    });
+
+    it('malformed and unknown keys are rejected with 401', async () => {
+      const bad = await app.inject({ method: 'GET', url: '/v1/integration/missions', headers: keyHeaders('not-a-key') });
+      expect(bad.statusCode).toBe(401);
+      const unknown = await app.inject({
+        method: 'GET',
+        url: '/v1/integration/missions',
+        headers: keyHeaders('rdr_00000000.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA'),
+      });
+      expect(unknown.statusCode).toBe(401);
+    });
+  });
 });
+

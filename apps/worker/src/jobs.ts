@@ -3,6 +3,7 @@ import { runMission, type SqlExecutor } from '@radar/agents';
 import { makeProviderStepExecutor } from './providerSteps.js';
 import { loadPushConfig, notifyMissionTerminal, notifyPendingApprovals, notifyWatchAlert } from './push.js';
 import { runWatchCheck } from './watch.js';
+import { deliverWebhook, emitIntegrationEvent, emitMissionIntegrationEvents } from './webhooks.js';
 
 /** Push is best-effort: delivery problems must never fail a job. */
 async function safeNotify(fn: () => Promise<unknown>): Promise<void> {
@@ -54,7 +55,30 @@ export const handlers: Record<string, JobHandler> = {
     const pushConfig = loadPushConfig();
     await safeNotify(() => notifyMissionTerminal(db, pushConfig, missionId));
     await safeNotify(() => notifyPendingApprovals(db, pushConfig, missionId));
+    // Stage 8: publish integration events (terminal state + pending
+    // approvals) for webhook subscribers and the events surface.
+    // Emission is dedupe-protected and best-effort: it must never fail
+    // the mission job itself.
+    if (job.organization_id) {
+      try {
+        await emitMissionIntegrationEvents(db, job.organization_id, missionId);
+      } catch (e) {
+        console.error('integration event emission failed:', e instanceof Error ? e.message : e);
+      }
+    }
     return { ...result };
+  },
+  'webhook.deliver': async (db, job) => {
+    const deliveryId = job.payload.delivery_id as string | undefined;
+    const webhookId = job.payload.webhook_id as string | undefined;
+    if (!deliveryId || !webhookId) throw new Error('webhook.deliver job without delivery_id/webhook_id');
+    await deliverWebhook(db, {
+      deliveryId,
+      webhookId,
+      attempts: job.attempts,
+      maxAttempts: job.max_attempts,
+    });
+    return { delivered: true };
   },
   'watch.check': async (db, job) => {
     const watchId = job.payload.watch_id as string | undefined;
@@ -62,6 +86,21 @@ export const handlers: Record<string, JobHandler> = {
     const result = await runWatchCheck(db, watchId);
     if (result.alert_id) {
       await safeNotify(() => notifyWatchAlert(db, loadPushConfig(), result.alert_id!));
+      // Stage 8: watch.alert integration event for webhook subscribers.
+      if (job.organization_id) {
+        try {
+          await emitIntegrationEvent(db, {
+            organizationId: job.organization_id,
+            eventType: 'watch.alert',
+            entityType: 'watch_alert',
+            entityId: result.alert_id,
+            dedupeKey: `watch-alert:${result.alert_id}`,
+            payload: { watch_id: watchId, alert_id: result.alert_id },
+          });
+        } catch (e) {
+          console.error('watch.alert emission failed:', e instanceof Error ? e.message : e);
+        }
+      }
     }
     return { ...result };
   },

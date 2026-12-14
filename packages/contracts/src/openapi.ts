@@ -2,6 +2,14 @@ import { z } from 'zod';
 import {
   acceptInviteSchema,
   agentContractSchema,
+  apiKeyCreatedSchema,
+  apiKeySchema,
+  createApiKeySchema,
+  createIntegrationAppSchema,
+  createWebhookSchema,
+  integrationAppSchema,
+  webhookCreatedSchema,
+  webhookSchema,
   autonomySettingsSchema,
   createAttemptSchema,
   createFailureSchema,
@@ -436,6 +444,83 @@ export function buildOpenApiSpec(): Record<string, unknown> {
       },
       '/learning/metrics': {
         get: { summary: 'Learning evaluation: solution success, recurrence, agent/model effectiveness, false hypotheses, regression failure rate, template effectiveness (missions + user feedback). Computed only from recorded data; small samples flagged insufficient_data', parameters: orgHeader, responses: { '200': { description: 'Metrics' } } },
+      },
+      // ---- Stage 8 INTEGRATION READY ----
+      // Management surface (session cookie auth, org role admin for writes).
+      // API keys can NEVER call these paths — keys are confined to
+      // /integration/* by the API-key fence.
+      '/integrations/apps': {
+        get: { summary: 'Stage 8: integration apps of the organization (with key/webhook counts)', parameters: orgHeader, responses: { '200': { description: 'App list' } } },
+        post: { summary: 'Stage 8: create an integration app', parameters: orgHeader, requestBody: json(createIntegrationAppSchema), responses: { '201': json(integrationAppSchema) } },
+      },
+      '/integrations/apps/{id}/disable': {
+        post: { summary: 'Stage 8: disable an integration app (its keys stop working immediately)', parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }], responses: { '200': json(integrationAppSchema) } },
+      },
+      '/integrations/apps/{id}/enable': {
+        post: { summary: 'Stage 8: re-enable an integration app', parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }], responses: { '200': json(integrationAppSchema) } },
+      },
+      '/integrations/apps/{appId}/keys': {
+        get: { summary: 'Stage 8: API keys of an app (prefix, scopes, usage — never the secret)', parameters: [{ name: 'appId', in: 'path', required: true, schema: { type: 'string' } }, ...orgHeader], responses: { '200': { description: 'Key list' } } },
+        post: { summary: 'Stage 8: create an API key — the raw secret is returned exactly once in this response', parameters: [{ name: 'appId', in: 'path', required: true, schema: { type: 'string' } }, ...orgHeader], requestBody: json(createApiKeySchema), responses: { '201': json(apiKeyCreatedSchema) } },
+      },
+      '/integrations/keys/{keyId}/revoke': {
+        post: { summary: 'Stage 8: revoke an API key (effective immediately)', parameters: [{ name: 'keyId', in: 'path', required: true, schema: { type: 'string' } }], responses: { '200': json(apiKeySchema) } },
+      },
+      '/integrations/apps/{appId}/webhooks': {
+        get: { summary: 'Stage 8: webhook subscriptions of an app', parameters: [{ name: 'appId', in: 'path', required: true, schema: { type: 'string' } }, ...orgHeader], responses: { '200': { description: 'Webhook list' } } },
+        post: { summary: 'Stage 8: create a webhook subscription — the signing secret is returned exactly once', parameters: [{ name: 'appId', in: 'path', required: true, schema: { type: 'string' } }, ...orgHeader], requestBody: json(createWebhookSchema), responses: { '201': json(webhookCreatedSchema) } },
+      },
+      '/integrations/webhooks/{id}/pause': {
+        post: { summary: 'Stage 8: pause a webhook subscription', parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }], responses: { '200': json(webhookSchema) } },
+      },
+      '/integrations/webhooks/{id}/resume': {
+        post: { summary: 'Stage 8: resume a webhook subscription', parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }], responses: { '200': json(webhookSchema) } },
+      },
+      '/integrations/webhooks/{id}': {
+        delete: { summary: 'Stage 8: delete a webhook subscription (deliveries are deleted with it)', parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }], responses: { '204': { description: 'Deleted' } } },
+      },
+      '/integrations/webhooks/{id}/deliveries': {
+        get: { summary: 'Stage 8: recent delivery statuses of a webhook (pending/delivered/failed/dead, attempts, last status code)', parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }, ...orgHeader], responses: { '200': { description: 'Delivery list' } } },
+      },
+      // Integration API (Bearer API key auth; scope per endpoint; keys are
+      // pinned to their own organization — there is no org selector).
+      '/integration/missions': {
+        get: { summary: 'Integration API (scope missions:read): missions of the key organization, cursor-paginated', responses: { '200': { description: 'Mission page' }, '403': { description: 'insufficient_scope' } } },
+        post: { summary: 'Integration API (scope missions:write): create a draft mission with the deterministic rule-based plan; approval/start stay with RADAR users', parameters: idem, requestBody: json(createMissionSchema), responses: { '201': { description: 'Draft mission created' }, '403': { description: 'insufficient_scope' } } },
+      },
+      '/integration/missions/{id}': {
+        get: { summary: 'Integration API (scope missions:read): mission with its tasks', parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }], responses: { '200': { description: 'Mission' } } },
+      },
+      '/integration/missions/{id}/tasks': {
+        get: { summary: 'Integration API (scope missions:read): Task surface — mission steps, read-only', parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }], responses: { '200': { description: 'Task list' } } },
+      },
+      '/integration/missions/{id}/verification': {
+        get: { summary: 'Integration API (scope missions:read): Verification surface — mission claims with citations and report outcome, read-only', parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }], responses: { '200': { description: 'Verification view' } } },
+      },
+      '/integration/agents': {
+        get: { summary: 'Integration API (scope agents:read): agent contracts, read-only', responses: { '200': { description: 'Agent contracts' } } },
+      },
+      '/integration/search': {
+        post: { summary: 'Integration API (scope search:write): execute a real search over configured providers', requestBody: json(executeSearchSchema), responses: { '201': { description: 'Search executed' } } },
+      },
+      '/integration/search/{id}': {
+        get: { summary: 'Integration API (scope search:read): a search with ranked results', parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }], responses: { '200': { description: 'Search detail' } } },
+      },
+      '/integration/knowledge/entities': {
+        get: { summary: 'Integration API (scope knowledge:read): knowledge entities of the key organization only', responses: { '200': { description: 'Entity list' } } },
+      },
+      '/integration/watch': {
+        get: { summary: 'Integration API (scope watch:read): watches of the key organization', responses: { '200': { description: 'Watch list' } } },
+        post: { summary: 'Integration API (scope watch:write): create a watch', requestBody: json(createWatchSchema), responses: { '201': { description: 'Watch created' } } },
+      },
+      '/integration/usage': {
+        get: { summary: 'Integration API (scope usage:read): current-month model-call totals and mission cost totals (budgets are NOT exposed to API keys)', responses: { '200': { description: 'Usage totals' } } },
+      },
+      '/integration/events': {
+        get: { summary: 'Integration API (scope events:read): integration events of the key organization, cursor-paginated', responses: { '200': { description: 'Event page' } } },
+      },
+      '/integration/audit': {
+        get: { summary: 'Integration API (scope audit:read): audit entries of the key organization only', responses: { '200': { description: 'Audit page' } } },
       },
     },
   };

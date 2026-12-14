@@ -74,7 +74,7 @@ Brak Redis, brak Qdrant, brak Cloudflare w runtime (patrz §6a).
 | G11 | Pamięć warstwowa i Failure Memory nie istnieją | tylko pamięć misji (raport) + strategie planowania | Projekt §7.3–7.4; implementacja = Etap 4 (learning) i Etap 5 (knowledge) |
 | G12 | Provenance twierdzeń i weryfikacja źródeł nie istnieją | VERIFY/CRITIC = szkielety deterministyczne, raporty bez cytowań | Etap 5; do tego czasu raporty mają `citations: []` i status `unverified` — uczciwie |
 | G13 | Monitoring (WATCH) nie istnieje | kontrakt `planned` | Etap 5 wg promptu (Intelligence) / Faza 6 blueprintu |
-| G14 | Brak SDK/webhooków pod przyszłą wtyczkę | API REST + OpenAPI | Projekt §7.6; implementacja = Etap 8 |
+| G14 | Brak SDK/webhooków pod przyszłą wtyczkę | API REST + OpenAPI | ZAMKNIĘTE w Etapie 8 (§7.6): klucze API + scopes, powierzchnie /v1/integration/*, webhooki HMAC, SDK packages/sdk |
 | G15 | SSE na pollingu 400 ms; lint = typecheck (brak ESLint); compose niezweryfikowany; RLS odłożone; `ci.yml` tylko lokalnie (brak Workflows permission w integracji GitHub) | znane z Faz 2–3 | Bez zmian w Etapie 3; pozycje hardeningu (§8) |
 
 ### 4. Analiza SALDO (tylko odczyt; `~/workspace/saldo`, docs + `src/domain`)
@@ -291,6 +291,52 @@ Każda aplikacja kliencka: własna organizacja/przestrzeń danych i uprawnienia;
 brak automatycznego dostępu do całej pamięci RADAR — udostępnianie wyłącznie
 przez zakresy (scopes) zatwierdzone przez właściciela danych.
 
+**Etap 8 ZREALIZOWANY** (lokalnie, bez pushu; szczegóły: `docs/INTEGRATION.md`):
+
+- Migracja 0009: `integration_apps`, `api_keys` (tylko hash SHA-256 +
+  prefiks, jak tokeny sesji), `integration_events` (dedupe_key UNIQUE),
+  `webhooks` (sekret tylko jako ciphertext AES-256-GCM), `webhook_deliveries`
+  (UNIQUE(webhook, event) — dokładnie jedna dostawa per subskrypcja);
+  izolacja tenantowa composite FK jak w reszcie schematu.
+- Powierzchnie integracyjne `/v1/integration/*` (Bearer = klucz API,
+  osobna ścieżka od sesji): Workflow (lista + tworzenie misji-szkicu z
+  planem deterministycznym i wymaganym Idempotency-Key; approval/start
+  zostają przy użytkowniku), Task, Verification, Agent (tylko odczyt),
+  Search, Knowledge (tylko własna organizacja), Watch, Usage (sumy bez
+  budżetów), Event (kursor), Audit (tylko własna organizacja). Scopes per
+  zasób (read/write rozdzielnie); brak scope = 403 `insufficient_scope`.
+- Ogrodzenie middleware: klucz API poza `/v1/integration/*` = 403
+  `api_key_surface_forbidden` — powierzchnie wrażliwe (ustawienia org,
+  polityki modeli, budżety, approvale, zarządzanie kluczami) nie mają
+  żadnego scope i są dla kluczy nieosiągalne; udowodnione testem.
+  Cross-tenant: klucz org A nie widzi danych org B (lista pusta, cudzy
+  identyfikator = 404). Revoke/wygaśnięcie/wyłączenie aplikacji działają
+  natychmiast (401); rate limit per klucz; audyt użycia (last_used_at,
+  usage_count).
+- Webhooki wychodzące: emisja w workerze (mission.completed/failed,
+  approval.required, watch.alert), dostawa jobem `webhook.deliver` na
+  istniejącej kolejce PG (retry z backoffem kolejki, dead-letter po 5
+  próbach), podpis HMAC-SHA256 (`X-Radar-Signature`, timestamp, delivery
+  id), SSRF jak web-fetch Etapu 5 (blokada IP prywatnych po resolve,
+  brak podążania za redirectami), statusy dostaw w API. Test z lokalnym
+  serwerem HTTP: podpis się weryfikuje, 500 → retry, po limicie
+  dead-letter, dokładnie jedna dostawa per subskrypcja.
+- SDK `packages/sdk`: klient TS bez zależności runtime (fetch +
+  WebCrypto), powierzchnie powyżej, paginacja kursorowa, błędy typowane
+  `RadarApiError`, helper weryfikacji podpisu webhooka, README/przykłady
+  w INTEGRATION.md, testy jednostkowe na mock fetch. Bez publikacji npm.
+- UI: sekcja Integracje — zarządzanie aplikacjami/kluczami (scopes,
+  sekret raz z ostrzeżeniem, prefiks/status/ostatnie użycie, revoke)
+  i webhookami (subskrypcje, statusy dostaw). Bez nowych sekcji nawigacji.
+
+Świadomie NIE zrobiono w Etapie 8: osobna wtyczka/produkt uniwersalny
+(nie istnieje — są tylko kontrakty), OAuth dla aplikacji (tylko klucze
+API; w kodzie nie ma wzorca OAuth dla aplikacji), bezpośrednia integracja
+z SALDO lub jakimkolwiek produktem (RADAR od niczego nie zależy; brak
+wspólnej bazy), dostęp kluczy do approvali/startu misji/budżetów/polityk
+(z założenia, nie z przeoczenia), wzbogacanie planu modelem na ścieżce
+klucza API (plan pozostaje rule_based).
+
 ### 7.7 Łącznik Muse — piramida agentów z nauką na błędach (wdrożone po Etapie 7)
 
 Adapter `meta-muse` (Meta Model API, kontrakt §6b) + piramida tierów
@@ -338,8 +384,9 @@ podstawowy) → Etap 6 MODEL ROUTER (rejestr polityk per model, benchmarki,
 budżety zaawansowane) → Etap 7 PWA (sekcje: Dashboard, Deep Search,
 Monitoring, Workflow, Agenci, Baza wiedzy, Raporty, Źródła, Historia,
 Uczenie, Integracje, Koszty AI, Ustawienia) → Etap 8 INTEGRATION READY
-(SDK, webhooki) → Etap 9 QA I PRODUKCJA (pełne testy, hash-chain audytu,
-RLS, OTEL, weryfikacja compose, decyzje właściciela D1–D12 z blueprintu).
+(SDK, webhooki — ZREALIZOWANY, patrz §7.6) → Etap 9 QA I PRODUKCJA
+(pełne testy, hash-chain audytu, RLS, OTEL, weryfikacja compose,
+decyzje właściciela D1–D12 z blueprintu).
 Każda migracja bazy: wersjonowana, addytywna, z testem na żywej bazie.
 
 ---

@@ -52,7 +52,7 @@ for i in $(seq 1 30); do
   sleep 1
 done
 # Phase 3: the worker executes missions over the real queue during smoke.
-DATABASE_URL="$TEST_DATABASE_URL" WORKER_POLL_MS=300 node apps/worker/dist/index.js >/tmp/radar-worker.log 2>&1 &
+ENCRYPTION_KEY_HEX=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb DATABASE_URL="$TEST_DATABASE_URL" WORKER_POLL_MS=300 node apps/worker/dist/index.js >/tmp/radar-worker.log 2>&1 &
 WORKER_PID=$!
 sleep 1
 pnpm test:e2e
