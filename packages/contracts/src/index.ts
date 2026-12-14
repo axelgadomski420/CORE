@@ -225,7 +225,7 @@ export const decideApprovalSchema = z.object({
 export type DecideApprovalInput = z.infer<typeof decideApprovalSchema>;
 
 export const upsertBudgetSchema = z.object({
-  scope: z.enum(['org', 'user', 'mission', 'agent']),
+  scope: z.enum(['org', 'user', 'mission', 'agent', 'model']),
   scope_ref: z.string().max(200).optional(),
   period: z.enum(['monthly', 'mission', 'total']).default('monthly'),
   limit_amount: z.string().regex(/^\d+(\.\d{1,4})?$/, 'decimal string expected'),
@@ -361,10 +361,33 @@ export type FailureProposalInput = z.infer<typeof failureProposalSchema>;
 export const modelTestRunSchema = z.object({
   prompt: z.string().min(1).max(4000),
   purpose: z.string().min(1).max(80).default('arena_test'),
-  data_class: z.enum(['public', 'user', 'confidential']).default('public'),
+  data_class: z.enum(['public', 'internal', 'user', 'confidential']).default('public'),
   requires_json: z.boolean().default(false),
 });
 export type ModelTestRunInput = z.infer<typeof modelTestRunSchema>;
+
+// ---------- Stage 6: per-model data policies + benchmarks ----------
+
+/** Operator decision on one exact model (Stage 6). Only admin/owner may
+ * write; every write is audited. Defaults in the database are pending:
+ * a model without an approved policy receives public data only. */
+export const modelPolicyUpsertSchema = z.object({
+  provider: z.string().min(1).max(80),
+  model_ref: z.string().min(1).max(300),
+  decision: z.enum(['approved', 'denied', 'pending']),
+  max_data_class: z.enum(['public', 'internal', 'confidential']).default('internal'),
+  dpa_verified: z.boolean().default(false),
+  dpa_note: z.string().max(1000).default(''),
+  allowed_stages: z.array(z.enum(['free', 'validation', 'critic', 'premium'])).min(1).default(['free', 'validation', 'critic', 'premium']),
+  active: z.boolean().default(true),
+});
+export type ModelPolicyUpsertInput = z.infer<typeof modelPolicyUpsertSchema>;
+
+export const benchmarkRunSchema = z.object({
+  task_keys: z.array(z.string().min(1).max(80)).max(10).optional(),
+  max_models: z.number().int().min(1).max(50).default(20),
+});
+export type BenchmarkRunInput = z.infer<typeof benchmarkRunSchema>;
 
 // ---------- Intelligence (Stage 5): search execution, knowledge, WATCH ----------
 export const executeSearchSchema = z.object({

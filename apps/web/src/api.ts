@@ -313,7 +313,8 @@ export interface BudgetDto {
   limit_amount: string;
   currency: string;
   hard_stop: boolean;
-  spent?: string;
+  spent?: string | null;
+  utilization_pct?: number | null;
 }
 
 export interface UsageDto {
@@ -323,6 +324,57 @@ export interface UsageDto {
   org_month_model_spend: string;
   budgets: BudgetDto[];
   router_configured: boolean;
+  by_model?: { key: string; calls: number; cost_amount: string }[];
+  by_agent?: { key: string; calls: number; cost_amount: string }[];
+  by_mission?: { key: string; calls: number; cost_amount: string }[];
+  by_mode?: { key: string; calls: number; cost_amount: string }[];
+  forecast?: { projected_month_cost: string; daily_average: string; sample_days: number; insufficient_data: boolean; note: string };
+}
+
+export interface ModelPolicyDto {
+  id: string;
+  provider: string;
+  model_ref: string;
+  max_data_class: string;
+  decision: string;
+  dpa_verified: boolean;
+  dpa_note: string;
+  allowed_stages: string[];
+  active: boolean;
+}
+
+export interface ModelStatItemDto {
+  provider: string;
+  modelRef: string;
+  score: number | null;
+  sufficient: boolean;
+  insufficient_data: boolean;
+  sampleSize: number;
+  excluded_reason?: string;
+  stats: {
+    calls: number;
+    succeeded: number;
+    failed: number;
+    success_rate: number | null;
+    p50_latency_ms: number | null;
+    p95_latency_ms: number | null;
+    avg_cost: number | null;
+    errors_by_code: Record<string, number>;
+  } | null;
+  catalog: { contextWindow: number | null; free: boolean } | null;
+}
+
+export interface BenchmarkDto {
+  id: string;
+  provider: string;
+  model_ref: string;
+  task_key: string;
+  success: boolean;
+  schema_valid: boolean;
+  latency_ms: number;
+  cost_amount: string;
+  error_code: string | null;
+  created_at: string;
 }
 
 export interface ProposalDto {

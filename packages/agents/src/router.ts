@@ -17,7 +17,9 @@
  *   ProviderNotConfiguredError and missions run in no-AI mode.
  */
 
-export type DataClass = 'public' | 'user' | 'confidential';
+/** 'user' is the historical name of the internal data class (Stage 6
+ * policies normalize both to 'internal'; see policies.ts). */
+export type DataClass = 'public' | 'internal' | 'user' | 'confidential';
 export type StrategyStage = 'free' | 'validation' | 'critic' | 'premium';
 
 /**
@@ -83,7 +85,7 @@ export interface LedgerEntry {
   stage: StrategyStage;
   /** Router cost mode in effect for this entry (Core Engine). */
   mode?: RouterMode;
-  status: 'succeeded' | 'failed' | 'blocked_budget' | 'not_configured';
+  status: 'succeeded' | 'failed' | 'blocked_budget' | 'blocked_policy' | 'not_configured';
   tokensIn: number;
   tokensOut: number;
   costAmount: number;
@@ -340,6 +342,19 @@ export interface RouterOptions {
   /** Called BEFORE any potentially paid call with the cost estimate.
    * Throw BudgetExceededError to block. The router never bypasses it. */
   budgetGuard?: (estimate: { provider: string; model: string; costAmount: number; stage: StrategyStage }) => Promise<void> | void;
+  /** Per-model data-policy check (Stage 6), called BEFORE any call.
+   * Return { allowed: false, reason } to block the model for this data
+   * class/stage; the block is written to the ledger as blocked_policy. */
+  policyCheck?: (
+    model: ModelInfo,
+    dataClass: DataClass,
+    stage: StrategyStage,
+  ) => Promise<{ allowed: boolean; reason?: string } | boolean> | { allowed: boolean; reason?: string } | boolean;
+  /** Ledger-derived model scores (Stage 6, scoring.ts). When present,
+   * models with a sufficient score rank ahead of unscored models inside
+   * the pool a strategy stage already allows — FREE-FIRST stays primary:
+   * scoring never promotes a paid model into the free stage. */
+  modelScores?: Map<string, { score: number | null; sufficient: boolean }>;
   /** Metadata-only ledger (no prompt content). */
   ledger?: (entry: LedgerEntry) => Promise<void> | void;
 }
@@ -428,6 +443,25 @@ export class ModelRouter {
     else this.catalogCache.clear();
   }
 
+  /** Apply ledger-score ordering inside an already stage-filtered pool:
+   * sufficiently scored models first (best score first), the stage's own
+   * ordering preserved otherwise (stable). */
+  private applyScores(pool: ModelInfo[]): ModelInfo[] {
+    const scores = this.opts.modelScores;
+    if (!scores || scores.size === 0) return pool;
+    return pool
+      .map((m, i) => ({ m, i, s: scores.get(`${m.provider}/${m.id}`) }))
+      .sort((a, b) => {
+        const aOk = a.s?.sufficient && a.s.score !== null;
+        const bOk = b.s?.sufficient && b.s.score !== null;
+        if (aOk && bOk) return (b.s!.score as number) - (a.s!.score as number) || a.i - b.i;
+        if (aOk) return -1;
+        if (bOk) return 1;
+        return a.i - b.i;
+      })
+      .map((x) => x.m);
+  }
+
   /** Candidate models for a stage, cheapest first, capability-filtered. */
   private candidates(models: ModelInfo[], req: ChatRequest, stage: StrategyStage): ModelInfo[] {
     const dataClass = req.dataClass ?? 'public';
@@ -444,22 +478,66 @@ export class ModelRouter {
     // from the confirmed-free pool (validation/critic then re-run on free
     // models instead of silently spending money).
     if (this.mode === 'ZERO_COST') {
-      return fitting.filter((m) => m.free).sort(byCost);
+      return this.applyScores(fitting.filter((m) => m.free).sort(byCost));
     }
     switch (stage) {
       case 'free':
-        return fitting.filter((m) => m.free).sort(byCost);
+        return this.applyScores(fitting.filter((m) => m.free).sort(byCost));
       case 'validation':
         // Retry the task on the cheapest model that is not free (stricter
         // tier) — or, when no paid model exists, the free pool again with
         // the validation requirement already enforced by the caller.
-        return fitting.filter((m) => !m.free).sort(byCost);
+        return this.applyScores(fitting.filter((m) => !m.free).sort(byCost));
       case 'critic':
-        return fitting.filter((m) => !m.free).sort(byCost);
+        return this.applyScores(fitting.filter((m) => !m.free).sort(byCost));
       case 'premium':
         // Most capable = largest context window among non-free models.
-        return fitting.filter((m) => !m.free).sort((a, b) => (b.contextWindow ?? 0) - (a.contextWindow ?? 0));
+        return this.applyScores(fitting.filter((m) => !m.free).sort((a, b) => (b.contextWindow ?? 0) - (a.contextWindow ?? 0)));
     }
+  }
+
+  /** The paid gate shared by chat() and benchmarkCall(): returns a block
+   * reason or null. A paid model is never called in ZERO_COST mode, never
+   * with a paid budget of 0, and never past the owner-approved cap. */
+  private paidBlockReason(model: ModelInfo, estimate: number): string | null {
+    if (model.free) return null;
+    if (this.mode === 'ZERO_COST') return 'paid models are disabled in ZERO_COST mode';
+    if (this.paidBudgetUsd <= 0) return 'paid budget is 0 USD: paid models are blocked until the owner sets a paid budget';
+    if (this.paidSpentUsd + estimate > this.paidBudgetUsd) {
+      return `paid budget would be exceeded: spent ${this.paidSpentUsd.toFixed(6)} + estimate ${estimate.toFixed(6)} > cap ${this.paidBudgetUsd}`;
+    }
+    return null;
+  }
+
+  /** Per-model data-policy gate shared by chat() and benchmarkCall().
+   * Ledgers a blocked_policy entry and returns the denial reason, or
+   * null when the model may receive this data class at this stage. */
+  private async policyBlockReason(
+    model: ModelInfo,
+    req: ChatRequest,
+    stage: StrategyStage,
+    ledger: (entry: LedgerEntry) => Promise<void>,
+  ): Promise<string | null> {
+    if (!this.opts.policyCheck) return null;
+    const verdict = await this.opts.policyCheck(model, req.dataClass ?? 'public', stage);
+    const allowed = typeof verdict === 'boolean' ? verdict : verdict.allowed;
+    if (allowed) return null;
+    const reason = (typeof verdict === 'object' && verdict.reason) || 'model policy denies this data class';
+    const adapter = this.opts.adapters.find((a) => a.id === model.provider);
+    await ledger({
+      provider: adapter?.id ?? model.provider,
+      model: model.id,
+      purpose: req.purpose,
+      stage,
+      status: 'blocked_policy',
+      tokensIn: 0,
+      tokensOut: 0,
+      costAmount: 0,
+      latencyMs: 0,
+      errorCode: 'data_policy',
+      selectionReason: reason,
+    });
+    return reason;
   }
 
   private async callWithRetry(adapter: ModelProviderAdapter, model: ModelInfo, req: ChatRequest): Promise<Omit<ChatResult, 'stage' | 'selectionReason'>> {
@@ -514,6 +592,7 @@ export class ModelRouter {
     const maxTokensOut = req.maxTokens ?? 1024;
     let lastValidationFailure: string | null = null;
     let attemptedAny = false;
+    let policyDeniedReason: string | null = null;
 
     for (const stage of STAGE_ORDER) {
       const pool = this.candidates(models, req, stage);
@@ -528,20 +607,20 @@ export class ModelRouter {
         if (!adapter || !adapter.configured) continue;
         const breaker = this.breakers.get(adapter.id)!;
         if (!breaker.canPass()) continue;
+        // Per-model data-policy gate (Stage 6): a denied model is skipped
+        // (ledger: blocked_policy); another candidate may still serve.
+        const policyReason = await this.policyBlockReason(model, req, stage, ledger);
+        if (policyReason) {
+          policyDeniedReason = policyReason;
+          continue;
+        }
         const estimate = estimateCost(model, tokensInEstimate, maxTokensOut);
         // Paid gate (backend-enforced, every mode): a paid model is never
         // called when the owner-approved paid budget is 0, and never past
         // the cap. ZERO_COST already filters paid models out of the pool;
         // this is the second, independent barrier.
         if (!model.free) {
-          const paidBlock =
-            this.mode === 'ZERO_COST'
-              ? 'paid models are disabled in ZERO_COST mode'
-              : this.paidBudgetUsd <= 0
-                ? 'paid budget is 0 USD: paid models are blocked until the owner sets a paid budget'
-                : this.paidSpentUsd + estimate > this.paidBudgetUsd
-                  ? `paid budget would be exceeded: spent ${this.paidSpentUsd.toFixed(6)} + estimate ${estimate.toFixed(6)} > cap ${this.paidBudgetUsd}`
-                  : null;
+          const paidBlock = this.paidBlockReason(model, estimate);
           if (paidBlock) {
             await ledger({
               provider: adapter.id,
@@ -575,7 +654,10 @@ export class ModelRouter {
           });
           throw e instanceof BudgetExceededError ? e : new BudgetExceededError(e instanceof Error ? e.message : 'budget exceeded');
         }
-        const reason = `stage=${stage}; cheapest fitting model for purpose=${req.purpose} (data_class=${req.dataClass ?? 'public'})`;
+        const scoreInfo = this.opts.modelScores?.get(`${model.provider}/${model.id}`);
+        const reason =
+          `stage=${stage}; cheapest fitting model for purpose=${req.purpose} (data_class=${req.dataClass ?? 'public'})` +
+          (scoreInfo?.sufficient && scoreInfo.score !== null ? `; ledger_score=${scoreInfo.score.toFixed(3)}` : '; ledger_score=insufficient_data');
         attemptedAny = true;
         try {
           const result = await this.callWithRetry(adapter, model, req);
@@ -631,11 +713,113 @@ export class ModelRouter {
       }
     }
 
+    if (!attemptedAny && policyDeniedReason) {
+      throw new DataPolicyError(policyDeniedReason);
+    }
     if ((req.dataClass ?? 'public') === 'confidential' && models.every((m) => m.free)) {
       throw new DataPolicyError('Confidential data cannot be sent to free models (no verified DPA); configure a paid/BYOK provider or a local model.');
     }
     throw new ProviderUnavailableError(
       lastValidationFailure ? `No model produced a valid result: ${lastValidationFailure}` : 'No model available for this request',
     );
+  }
+
+  /** Circuit-breaker state of one provider (health surface for the arena). */
+  breakerState(providerId: string): 'closed' | 'open' | 'half_open' {
+    return this.breakers.get(providerId)?.state ?? 'closed';
+  }
+
+  /**
+   * Benchmark a SPECIFIC model (Stage 6): a single attempt under exactly
+   * the same gates as chat() — adapter configured, circuit breaker,
+   * per-model data policy, the paid gate and the caller's budget guard.
+   * A benchmark never bypasses any of them: a blocked model throws before
+   * the adapter is called. The result is priced from the catalog and
+   * written to the ledger with the request's purpose.
+   */
+  async benchmarkCall(model: ModelInfo, req: ChatRequest): Promise<Omit<ChatResult, 'selectionReason'> & { stage: StrategyStage }> {
+    const ledger = async (entry: LedgerEntry): Promise<void> => {
+      await this.opts.ledger?.({ ...entry, mode: this.mode });
+    };
+    const stage: StrategyStage = model.free ? 'free' : 'premium';
+    const adapter = this.opts.adapters.find((a) => a.id === model.provider);
+    if (!adapter || !adapter.configured) throw new ProviderNotConfiguredError(model.provider);
+    const breaker = this.breakers.get(adapter.id)!;
+    if (!breaker.canPass()) throw new ProviderUnavailableError(`circuit breaker open for provider ${adapter.id}`);
+    const policyReason = await this.policyBlockReason(model, req, stage, ledger);
+    if (policyReason) throw new DataPolicyError(policyReason);
+    const tokensInEstimate = estimateTokens(req.messages.map((m) => m.content).join(' '));
+    const estimate = estimateCost(model, tokensInEstimate, req.maxTokens ?? 1024);
+    const paidBlock = this.paidBlockReason(model, estimate);
+    if (paidBlock) {
+      await ledger({
+        provider: adapter.id,
+        model: model.id,
+        purpose: req.purpose,
+        stage,
+        status: 'blocked_budget',
+        tokensIn: 0,
+        tokensOut: 0,
+        costAmount: 0,
+        latencyMs: 0,
+        errorCode: this.paidBudgetUsd <= 0 && this.mode !== 'ZERO_COST' ? 'paid_budget_zero' : 'paid_budget_exceeded',
+      });
+      throw new BudgetExceededError(paidBlock);
+    }
+    try {
+      await this.opts.budgetGuard?.({ provider: adapter.id, model: model.id, costAmount: estimate, stage });
+    } catch (e) {
+      await ledger({
+        provider: adapter.id,
+        model: model.id,
+        purpose: req.purpose,
+        stage,
+        status: 'blocked_budget',
+        tokensIn: 0,
+        tokensOut: 0,
+        costAmount: 0,
+        latencyMs: 0,
+        errorCode: 'budget_exceeded',
+      });
+      throw e instanceof BudgetExceededError ? e : new BudgetExceededError(e instanceof Error ? e.message : 'budget exceeded');
+    }
+    try {
+      const raw = await adapter.chat(model.id, req, this.timeoutMs);
+      const priced = {
+        ...raw,
+        costAmount: raw.tokensIn * model.promptPricePerToken + raw.tokensOut * model.completionPricePerToken,
+      };
+      breaker.recordSuccess();
+      await ledger({
+        provider: adapter.id,
+        model: model.id,
+        purpose: req.purpose,
+        stage,
+        status: 'succeeded',
+        tokensIn: priced.tokensIn,
+        tokensOut: priced.tokensOut,
+        costAmount: priced.costAmount,
+        latencyMs: priced.latencyMs,
+        selectionReason: `benchmark direct call (stage=${stage})`,
+      });
+      if (!model.free) this.paidSpentUsd += priced.costAmount;
+      return { ...priced, stage };
+    } catch (e) {
+      if (e instanceof ProviderNotConfiguredError) throw e;
+      breaker.recordFailure();
+      await ledger({
+        provider: adapter.id,
+        model: model.id,
+        purpose: req.purpose,
+        stage,
+        status: 'failed',
+        tokensIn: 0,
+        tokensOut: 0,
+        costAmount: 0,
+        latencyMs: 0,
+        errorCode: e instanceof ProviderUnavailableError ? 'provider_unavailable' : e instanceof Error && e.name === 'AbortError' ? 'timeout' : 'provider_error',
+      });
+      throw e;
+    }
   }
 }

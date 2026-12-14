@@ -26,6 +26,8 @@ import {
   missionFeedbackSchema,
   missionPlanSchema,
   missionSchema,
+  benchmarkRunSchema,
+  modelPolicyUpsertSchema,
   modelTestRunSchema,
   organizationSchema,
   registerSchema,
@@ -262,7 +264,36 @@ export function buildOpenApiSpec(): Record<string, unknown> {
         post: {
           summary: 'Run one routing test request through the model router (only when a provider is configured; otherwise provider_not_configured)',
           requestBody: json(modelTestRunSchema),
-          responses: { '200': { description: 'Router result with stage and selection reason' }, '400': { description: 'provider_not_configured' }, '402': { description: 'budget_exceeded' } },
+          responses: { '200': { description: 'Router result with stage and selection reason' }, '400': { description: 'provider_not_configured' }, '402': { description: 'budget_exceeded' }, '403': { description: 'data policy: no approved model policy for this data class' } },
+        },
+      },
+      '/model-policies': {
+        get: { summary: 'Per-model data policies of the organization (Stage 6). A catalog model without a policy row is unregistered and receives public data only', responses: { '200': { description: 'Policy list with the default rule explained' } } },
+        put: {
+          summary: 'Create or update the operator decision for one exact model (admin/owner, audited): decision, max data class, DPA basis, allowed stages',
+          requestBody: json(modelPolicyUpsertSchema),
+          responses: { '200': { description: 'Policy' } },
+        },
+      },
+      '/models/stats': {
+        get: { summary: 'Per-model ledger statistics (calls, success rate, p50/p95 latency, average cost, error classes), catalog parameters, ledger-derived scores with insufficient_data below 10 calls, and provider circuit-breaker health (Stage 6)', responses: { '200': { description: 'Model statistics and scores' } } },
+      },
+      '/model-benchmarks': {
+        get: { summary: 'Recorded benchmark results (Stage 6). Empty until benchmarks actually ran against a configured adapter — results are never fabricated', responses: { '200': { description: 'Benchmark results and task fixtures' } } },
+      },
+      '/model-benchmarks/run': {
+        post: {
+          summary: 'Run the benchmark fixtures against every catalog model (admin). Without a configured adapter returns no_configured_models and records zero results; paid/policy/budget gates apply to benchmark calls exactly as to chat calls',
+          requestBody: json(benchmarkRunSchema),
+          responses: { '200': { description: 'Run summary with per-model results and skipped (gate-blocked) count' } },
+        },
+      },
+      '/budgets': {
+        get: { summary: 'Budgets at every level (org/user/mission/agent/model) with ledger spend and utilization (Stage 6)', responses: { '200': { description: 'Budget list with spend' } } },
+        put: {
+          summary: 'Create or update a budget at any level (admin). Agents can never raise a budget; this endpoint is user-only.',
+          requestBody: json(upsertBudgetSchema),
+          responses: { '200': { description: 'Budget' } },
         },
       },
       '/approvals': {

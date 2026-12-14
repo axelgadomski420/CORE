@@ -314,4 +314,18 @@ check('stage5 watch paused', r.status === 200 && r.json.status === 'paused');
 r = await call('POST', `/v1/watch/${smokeWatchId}/resume`, {}, { 'x-organization-id': orgId });
 check('stage5 watch resumed', r.status === 200 && r.json.status === 'active');
 
+// ---- Stage 6: model policies, stats, benchmarks, budgets ----
+r = await call('GET', '/v1/model-policies', undefined, { 'x-organization-id': orgId });
+check('stage6 model policies list is empty by default (no approved policies seeded)', r.status === 200 && r.json.items.length === 0, JSON.stringify(r.json).slice(0, 200));
+r = await call('GET', '/v1/models/stats', undefined, { 'x-organization-id': orgId });
+check('stage6 model stats endpoint works (no configured models in smoke env)', r.status === 200 && Array.isArray(r.json.items), JSON.stringify(r.json).slice(0, 200));
+r = await call('POST', '/v1/model-benchmarks/run', {}, { 'x-organization-id': orgId });
+check('stage6 benchmark run without API keys returns no_configured_models and zero results', r.status === 200 && r.json.status === 'no_configured_models' && r.json.results_created === 0, JSON.stringify(r.json).slice(0, 200));
+r = await call('GET', '/v1/model-benchmarks', undefined, { 'x-organization-id': orgId });
+check('stage6 benchmark list stays empty (no fabricated results)', r.status === 200 && r.json.items.length === 0, JSON.stringify(r.json).slice(0, 200));
+r = await call('GET', '/v1/usage', undefined, { 'x-organization-id': orgId });
+check('stage6 usage carries forecast flagged insufficient_data on a fresh org', r.status === 200 && r.json.forecast && r.json.forecast.insufficient_data === true && Array.isArray(r.json.by_model), JSON.stringify(r.json).slice(0, 200));
+r = await call('GET', '/v1/budgets', undefined, { 'x-organization-id': orgId });
+check('stage6 budgets endpoint lists per-level budgets', r.status === 200 && Array.isArray(r.json.items), JSON.stringify(r.json).slice(0, 200));
+
 console.log(`\nE2E SMOKE PASSED: ${steps} steps`);

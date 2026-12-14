@@ -1,14 +1,20 @@
 import {
   BudgetExceededError,
   ModelRouter,
+  computeModelStats,
   createMetaMuseAdapter,
   createOpenAiAdapter,
   createOpenRouterAdapter,
+  evaluateModelPolicy,
   getOrgSettings,
   insertModelCall,
   planningStrategyConfigSchema,
+  rankModels,
   DEFAULT_STRATEGY_CONFIG,
   type LedgerEntry,
+  type ModelInfo,
+  type ModelPolicy,
+  type ModelStats,
   type PlanningStrategyConfig,
   type RouterMode,
 } from '@radar/agents';
@@ -46,7 +52,66 @@ export async function orgMonthModelSpend(db: Db, organizationId: string): Promis
   return Number(rows.rows[0]?.total ?? 0);
 }
 
-export function makeBudgetGuard(db: Db, organizationId: string, missionId?: string | null) {
+export interface BudgetRow {
+  id: string;
+  scope: string;
+  scope_ref: string;
+  period: string;
+  limit_amount: string;
+  currency: string;
+  hard_stop: boolean;
+}
+
+/**
+ * Spend recorded in the ledger for one budget row, or null when the row
+ * does not apply to the given call context (Stage 6: budgets are the
+ * single budget_limits table — org / user / mission / agent / model; the
+ * lowest applicable limit wins because EVERY applicable row is checked).
+ * `user` budgets are not enforceable in the guard (model_calls carries no
+ * user id) and are reported in usage only.
+ */
+export async function budgetSpendFor(
+  db: Db,
+  organizationId: string,
+  budget: Pick<BudgetRow, 'scope' | 'scope_ref' | 'period'>,
+  ctx: { missionId?: string | null; agentId?: string | null; provider?: string; model?: string },
+): Promise<number | null> {
+  const month = budget.period === 'monthly' ? `AND created_at >= date_trunc('month', now())` : '';
+  const sum = async (where: string, params: unknown[]): Promise<number> => {
+    const rows = await db.query<{ total: string }>(
+      `SELECT COALESCE(SUM(cost_amount),0) AS total FROM model_calls
+        WHERE organization_id = $1 AND status = 'succeeded' ${month} ${where}`,
+      [organizationId, ...params],
+    );
+    return Number(rows.rows[0]?.total ?? 0);
+  };
+  switch (budget.scope) {
+    case 'org':
+      return sum('', []);
+    case 'mission': {
+      const missionId = budget.scope_ref || ctx.missionId || null;
+      if (!missionId || (ctx.missionId && missionId !== ctx.missionId)) return null;
+      return sum('AND mission_id = $2', [missionId]);
+    }
+    case 'agent': {
+      const agentId = budget.scope_ref || ctx.agentId || null;
+      if (!agentId || (ctx.agentId && agentId !== ctx.agentId)) return null;
+      return sum('AND agent_id = $2', [agentId]);
+    }
+    case 'model': {
+      const ref = budget.scope_ref;
+      if (!ref.includes('/')) return null;
+      const [provider, ...rest] = ref.split('/');
+      const modelRef = rest.join('/');
+      if (ctx.provider && (provider !== ctx.provider || modelRef !== ctx.model)) return null;
+      return sum('AND provider = $2 AND model_ref = $3', [provider, modelRef]);
+    }
+    default:
+      return null;
+  }
+}
+
+export function makeBudgetGuard(db: Db, organizationId: string, missionId?: string | null, agentId?: string | null) {
   return async (estimate: { provider: string; model: string; costAmount: number; stage: string }): Promise<void> => {
     if (missionId) {
       const rows = await db.query<{ budget_amount: string | null; cost_spent: string }>(
@@ -63,21 +128,153 @@ export function makeBudgetGuard(db: Db, organizationId: string, missionId?: stri
         }
       }
     }
-    const budgets = await db.query<{ limit_amount: string; hard_stop: boolean }>(
-      `SELECT limit_amount, hard_stop FROM budgets
-        WHERE organization_id = $1 AND scope = 'org' AND period IN ('monthly','total') ORDER BY period ASC LIMIT 1`,
+    const budgets = await db.query<BudgetRow>(
+      `SELECT id, scope, scope_ref, period, limit_amount, currency, hard_stop FROM budgets
+        WHERE organization_id = $1 AND hard_stop = true`,
       [organizationId],
     );
-    const budget = budgets.rows[0];
-    if (budget && budget.hard_stop) {
-      const spent = await orgMonthModelSpend(db, organizationId);
+    for (const budget of budgets.rows) {
+      const spent = await budgetSpendFor(db, organizationId, budget, {
+        missionId,
+        agentId,
+        provider: estimate.provider,
+        model: estimate.model,
+      });
+      if (spent === null) continue;
       if (spent + estimate.costAmount > Number(budget.limit_amount)) {
         throw new BudgetExceededError(
-          `Organization model budget would be exceeded: spent ${spent.toFixed(6)} + estimate ${estimate.costAmount.toFixed(6)} > limit ${budget.limit_amount}`,
+          `Budget exceeded at ${budget.scope} level (${budget.scope_ref || 'organization'}): spent ${spent.toFixed(6)} + estimate ${estimate.costAmount.toFixed(6)} > limit ${budget.limit_amount}`,
         );
       }
     }
   };
+}
+
+export const BUDGET_ALERT_THRESHOLDS = [70, 90, 100] as const;
+
+/**
+ * Threshold alerts (70/90/100%) for budget utilization, reusing the
+ * Stage 5 alerts table with dedupe: one alert per budget, period and
+ * threshold — re-checking never duplicates. Best-effort by design: it is
+ * called after a ledger write and must never break the call itself.
+ */
+export async function maybeEmitBudgetAlerts(db: Db, organizationId: string): Promise<number> {
+  let created = 0;
+  const budgets = await db.query<BudgetRow & { created_at: Date }>(
+    `SELECT id, scope, scope_ref, period, limit_amount, currency, hard_stop, created_at FROM budgets WHERE organization_id = $1`,
+    [organizationId],
+  );
+  const monthKey = new Date().toISOString().slice(0, 7);
+  for (const budget of budgets.rows) {
+    const limit = Number(budget.limit_amount);
+    if (!(limit > 0)) continue;
+    const spent = await budgetSpendFor(db, organizationId, budget, {});
+    if (spent === null) continue;
+    const utilization = (spent / limit) * 100;
+    const periodKey = budget.period === 'monthly' ? monthKey : budget.period === 'mission' ? `mission:${budget.scope_ref}` : 'total';
+    for (const threshold of BUDGET_ALERT_THRESHOLDS) {
+      if (utilization < threshold) continue;
+      const dedupeKey = `budget:${budget.id}:${periodKey}:${threshold}`;
+      const inserted = await db.query(
+        `INSERT INTO alerts (watch_id, organization_id, change_type, classification, diff, dedupe_key)
+         SELECT NULL, $1, 'budget_threshold', 'budget', $2::jsonb, $3
+          WHERE NOT EXISTS (SELECT 1 FROM alerts WHERE organization_id = $1 AND dedupe_key = $3 AND watch_id IS NULL)
+         RETURNING id`,
+        [
+          organizationId,
+          JSON.stringify({
+            budget_id: budget.id,
+            scope: budget.scope,
+            scope_ref: budget.scope_ref,
+            period: budget.period,
+            threshold_pct: threshold,
+            utilization_pct: Math.round(utilization * 10) / 10,
+            spent: String(spent),
+            limit_amount: budget.limit_amount,
+            currency: budget.currency,
+          }),
+          dedupeKey,
+        ],
+      );
+      created += inserted.rows.length;
+    }
+  }
+  return created;
+}
+
+/** Per-model data-policy check backed by the model_policies register
+ * (Stage 6). Policies are cached per router instance; a model with no
+ * approved policy may receive public data only. */
+export function makePolicyCheck(db: Db, organizationId: string) {
+  const cache = new Map<string, ModelPolicy | null>();
+  return async (
+    model: ModelInfo,
+    dataClass: 'public' | 'internal' | 'user' | 'confidential',
+    stage: 'free' | 'validation' | 'critic' | 'premium',
+  ): Promise<{ allowed: boolean; reason?: string }> => {
+    const key = `${model.provider}/${model.id}`;
+    if (!cache.has(key)) {
+      const rows = await db.query<{
+        decision: ModelPolicy['decision'];
+        max_data_class: ModelPolicy['maxDataClass'];
+        dpa_verified: boolean;
+        allowed_stages: string[];
+        active: boolean;
+      }>(
+        `SELECT decision, max_data_class, dpa_verified, allowed_stages, active FROM model_policies
+          WHERE organization_id = $1 AND provider = $2 AND model_ref = $3`,
+        [organizationId, model.provider, model.id],
+      );
+      const row = rows.rows[0];
+      cache.set(
+        key,
+        row
+          ? {
+              provider: model.provider,
+              modelRef: model.id,
+              decision: row.decision,
+              maxDataClass: row.max_data_class,
+              dpaVerified: row.dpa_verified,
+              allowedStages: row.allowed_stages as ModelPolicy['allowedStages'],
+              active: row.active,
+            }
+          : null,
+      );
+    }
+    const verdict = evaluateModelPolicy(cache.get(key) ?? null, model, dataClass, stage);
+    return verdict.allowed ? { allowed: true } : { allowed: false, reason: verdict.reason ?? 'data policy' };
+  };
+}
+
+/** Ledger statistics for the organization (Stage 6 scoring input). */
+export async function loadModelStats(db: Db, organizationId: string): Promise<Map<string, ModelStats>> {
+  const rows = await db.query<{ provider: string; model_ref: string | null; status: string; latency_ms: number; cost_amount: string; error_code: string | null }>(
+    `SELECT provider, model_ref, status, latency_ms, cost_amount, error_code FROM model_calls
+      WHERE organization_id = $1 ORDER BY created_at DESC LIMIT 5000`,
+    [organizationId],
+  );
+  return computeModelStats(
+    rows.rows.map((r) => ({
+      provider: r.provider,
+      modelRef: r.model_ref,
+      status: r.status,
+      latencyMs: r.latency_ms,
+      costAmount: Number(r.cost_amount),
+      errorCode: r.error_code,
+    })),
+  );
+}
+
+/** Scores for the router: ranking computed from the ledger against the
+ * live catalog (insufficient samples stay scoreless). */
+export async function loadModelScores(
+  db: Db,
+  organizationId: string,
+  models: ModelInfo[],
+): Promise<Map<string, { score: number | null; sufficient: boolean }>> {
+  const stats = await loadModelStats(db, organizationId);
+  const ranked = rankModels(models, stats);
+  return new Map(ranked.map((r) => [`${r.provider}/${r.modelRef}`, { score: r.score, sufficient: r.sufficient }]));
 }
 
 export interface RouterSettings {
@@ -105,6 +302,7 @@ export function buildRouter(
   env: Env,
   ctx: { organizationId: string; missionId?: string | null; agentId?: string | null },
   routerSettings: RouterSettings = { mode: 'ZERO_COST', paidBudgetUsd: 0 },
+  opts: { modelScores?: Map<string, { score: number | null; sufficient: boolean }> } = {},
 ): ModelRouter {
   const ledger = async (entry: LedgerEntry): Promise<void> => {
     await insertModelCall(db, {
@@ -124,6 +322,14 @@ export function buildRouter(
       ...(entry.selectionReason ? { selectionReason: entry.selectionReason } : {}),
       routerMode: entry.mode ?? routerSettings.mode,
     });
+    if (entry.status === 'succeeded') {
+      // Budget threshold alerts (70/90/100%) — best effort, deduped.
+      try {
+        await maybeEmitBudgetAlerts(db, ctx.organizationId);
+      } catch {
+        /* alerts must never break a model call */
+      }
+    }
   };
   return new ModelRouter({
     adapters: [
@@ -142,7 +348,9 @@ export function buildRouter(
     mode: routerSettings.mode,
     paidBudgetUsd: routerSettings.paidBudgetUsd,
     catalogTtlMs: env.MODEL_CATALOG_TTL_MS,
-    budgetGuard: makeBudgetGuard(db, ctx.organizationId, ctx.missionId),
+    budgetGuard: makeBudgetGuard(db, ctx.organizationId, ctx.missionId, ctx.agentId),
+    policyCheck: makePolicyCheck(db, ctx.organizationId),
+    ...(opts.modelScores ? { modelScores: opts.modelScores } : {}),
     ledger,
   });
 }

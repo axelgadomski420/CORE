@@ -2,7 +2,7 @@ import { createServer, type Server } from 'node:http';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { FastifyInstance } from 'fastify';
 import { totpCode } from '@radar/domain';
-import { runMission } from '@radar/agents';
+import { insertModelCall, runMission } from '@radar/agents';
 import { buildApp } from './app.js';
 import { loadEnv } from './config.js';
 import { createPool, type Db } from './db/pool.js';
@@ -449,7 +449,9 @@ describeDb('API integration (real PostgreSQL)', () => {
     const headers = await mutHeaders(session);
     const arena = await app.inject({ method: 'GET', url: '/v1/model-arena', headers: authHeaders(session) });
     expect(arena.json().status).toBe('unconfigured');
-    expect(arena.json().benchmarks).toEqual([]);
+    // Stage 6: benchmarks is an honest summary object — zero results, no
+    // fabricated benchmark data, until a run happens on a configured adapter.
+    expect(arena.json().benchmarks).toEqual({ results_total: 0, succeeded: 0, last_run_at: null });
     const models = await app.inject({ method: 'GET', url: '/v1/models', headers: authHeaders(session) });
     expect(models.json().configured).toBe(false);
     const testRun = await app.inject({
@@ -588,6 +590,25 @@ describeDb('API integration (real PostgreSQL)', () => {
       const cookie = reg.cookies.find((c) => c.name === 'radar_session');
       const me = await app2.inject({ method: 'GET', url: '/v1/users/me', headers: { cookie: `radar_session=${cookie!.value}` } });
       const csrf = me.cookies.find((c) => c.name === 'radar_csrf');
+      // Stage 6: the mission goal is internal data — enrichment may only
+      // call the model after an operator approves its data policy.
+      const policy = await app2.inject({
+        method: 'PUT',
+        url: '/v1/model-policies',
+        headers: {
+          cookie: `radar_session=${cookie!.value}; radar_csrf=${csrf!.value}`,
+          'x-csrf-token': csrf!.value,
+        },
+        payload: {
+          provider: 'openrouter',
+          model_ref: 'vendor/free-model:free',
+          decision: 'approved',
+          max_data_class: 'internal',
+          dpa_verified: false,
+          dpa_note: 'Free model approved for internal data in the enrichment test scope.',
+        },
+      });
+      expect(policy.statusCode).toBe(200);
       const created = await app2.inject({
         method: 'POST',
         url: '/v1/missions',
@@ -613,6 +634,284 @@ describeDb('API integration (real PostgreSQL)', () => {
       await app2.close();
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
+  // ---------------- Stage 6: MODEL ROUTER expansion ----------------
+
+  /** Fake OpenAI-compatible provider for Stage 6: catalog with a free
+   * model (+ optionally a paid one) and per-benchmark-marker answers.
+   * A test double for the provider contract — not a real integration. */
+  async function stage6App(opts: { paidModel?: boolean } = {}) {
+    const chatHits: string[] = [];
+    const server: Server = createServer((req, res) => {
+      if (req.url === '/models') {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        const data = [
+          {
+            id: 'vendor/free-model:free',
+            context_length: 32000,
+            pricing: { prompt: '0', completion: '0' },
+            supported_parameters: ['response_format', 'tools'],
+            architecture: { modality: 'text' },
+          },
+          ...(opts.paidModel
+            ? [
+                {
+                  id: 'vendor/paid-model',
+                  context_length: 64000,
+                  pricing: { prompt: '0.001', completion: '0.002' },
+                  supported_parameters: ['response_format', 'tools'],
+                  architecture: { modality: 'text' },
+                },
+              ]
+            : []),
+        ];
+        res.end(JSON.stringify({ data }));
+        return;
+      }
+      if (req.url === '/chat/completions') {
+        let body = '';
+        req.on('data', (c) => (body += c));
+        req.on('end', () => {
+          const parsed = JSON.parse(body) as { model: string };
+          chatHits.push(parsed.model);
+          let content = JSON.stringify({ intent: 'company_research' });
+          if (body.includes('[BENCH:extraction]')) {
+            content = JSON.stringify({ name: 'PRZYKŁADOWA SPÓŁKA Z OGRANICZONĄ ODPOWIEDZIALNOŚCIĄ', nip: '5250001000', krs: '0000012345' });
+          } else if (body.includes('[BENCH:summary]')) {
+            content = JSON.stringify({ summary: 'Przychody spółki wzrosły o 12% rok do roku dzięki eksportowi na rynki UE.', citations: ['S1'] });
+          }
+          res.writeHead(200, { 'content-type': 'application/json' });
+          res.end(
+            JSON.stringify({
+              model: parsed.model,
+              choices: [{ message: { content } }],
+              usage: { prompt_tokens: 100, completion_tokens: 50 },
+            }),
+          );
+        });
+        return;
+      }
+      res.writeHead(404);
+      res.end('{}');
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const address = server.address();
+    const port = typeof address === 'object' && address ? address.port : 0;
+    const envX = loadEnv({
+      NODE_ENV: 'test',
+      DATABASE_URL: testDbUrl ?? 'postgres://invalid',
+      SESSION_SECRET: 's'.repeat(32),
+      CSRF_SECRET: 'c'.repeat(32),
+      ENCRYPTION_KEY_HEX: 'b'.repeat(64),
+      WEB_ORIGIN: 'http://localhost:5173',
+      OPENROUTER_API_KEY: 'test-key',
+      OPENROUTER_BASE_URL: `http://127.0.0.1:${port}`,
+    } as NodeJS.ProcessEnv);
+    const appX = buildApp(db, envX, { rateLimit: { authMax: 1000, generalMax: 5000 } });
+    await appX.ready();
+    return {
+      app: appX,
+      chatHits,
+      async close() {
+        await appX.close();
+        await new Promise<void>((resolve) => server.close(() => resolve()));
+      },
+      async registerUser(email: string) {
+        const reg = await appX.inject({
+          method: 'POST',
+          url: '/v1/auth/register',
+          payload: { email, password: 'long-enough-password', display_name: 'Stage6' },
+        });
+        expect(reg.statusCode).toBe(201);
+        const cookie = reg.cookies.find((c) => c.name === 'radar_session');
+        const me = await appX.inject({ method: 'GET', url: '/v1/users/me', headers: { cookie: `radar_session=${cookie!.value}` } });
+        const csrf = me.cookies.find((c) => c.name === 'radar_csrf');
+        const headers = {
+          cookie: `radar_session=${cookie!.value}; radar_csrf=${csrf!.value}`,
+          'x-csrf-token': csrf!.value,
+        };
+        const orgs = await appX.inject({ method: 'GET', url: '/v1/organizations', headers: { cookie: `radar_session=${cookie!.value}` } });
+        return { headers, orgId: orgs.json().items[0].id as string };
+      },
+    };
+  }
+
+  it('stage6 policies: internal data blocked without an approved policy, allowed after the operator decision (audited)', async () => {
+    const fx = await stage6App();
+    try {
+      const { headers, orgId } = await fx.registerUser('policy@example.com');
+      const blocked = await fx.app.inject({
+        method: 'POST',
+        url: '/v1/model-arena/test-run',
+        headers,
+        payload: { prompt: 'klasyfikuj', data_class: 'internal', requires_json: true },
+      });
+      expect(blocked.statusCode).toBe(403);
+      expect(fx.chatHits).toEqual([]);
+      const ledger = await db.query<{ status: string; error_code: string }>(
+        `SELECT status, error_code FROM model_calls WHERE organization_id = $1 AND status = 'blocked_policy'`,
+        [orgId],
+      );
+      expect(ledger.rows.length).toBeGreaterThan(0);
+      expect(ledger.rows[0]!.error_code).toBe('data_policy');
+
+      const put = await fx.app.inject({
+        method: 'PUT',
+        url: '/v1/model-policies',
+        headers,
+        payload: {
+          provider: 'openrouter',
+          model_ref: 'vendor/free-model:free',
+          decision: 'approved',
+          max_data_class: 'internal',
+          dpa_verified: false,
+          dpa_note: 'Approved for internal data in tests.',
+        },
+      });
+      expect(put.statusCode).toBe(200);
+      const audit = await db.query<{ action: string }>(
+        `SELECT action FROM audit_logs WHERE organization_id = $1 AND action = 'model_policy.decide'`,
+        [orgId],
+      );
+      expect(audit.rows.length).toBe(1);
+
+      const allowed = await fx.app.inject({
+        method: 'POST',
+        url: '/v1/model-arena/test-run',
+        headers,
+        payload: { prompt: 'klasyfikuj', data_class: 'internal', requires_json: true },
+      });
+      expect(allowed.statusCode).toBe(200);
+      expect(fx.chatHits).toEqual(['vendor/free-model:free']);
+
+      // Confidential stays blocked: free models never receive it, and the
+      // policy caps at internal.
+      const confidential = await fx.app.inject({
+        method: 'POST',
+        url: '/v1/model-arena/test-run',
+        headers,
+        payload: { prompt: 'klasyfikuj', data_class: 'confidential', requires_json: true },
+      });
+      expect(confidential.statusCode).toBe(403);
+      expect(fx.chatHits).toEqual(['vendor/free-model:free']);
+    } finally {
+      await fx.close();
+    }
+  });
+
+  it('stage6 budgets: per-agent and per-model limits block before the call; threshold alerts dedupe; stats/forecast flag insufficient data', async () => {
+    const fx = await stage6App();
+    try {
+      const { headers, orgId } = await fx.registerUser('budgets6@example.com');
+      const putBudget = (payload: Record<string, unknown>) =>
+        fx.app.inject({ method: 'PUT', url: '/v1/budgets', headers, payload });
+      expect((await putBudget({ scope: 'org', period: 'monthly', limit_amount: '1.00', currency: 'USD', hard_stop: true })).statusCode).toBe(200);
+      // Seed real ledger spend: 0.95 USD by PLANNER on the free model ref.
+      await insertModelCall(db, {
+        organizationId: orgId,
+        agentId: 'PLANNER',
+        provider: 'openrouter',
+        modelRef: 'vendor/free-model:free',
+        purpose: 'seed_spend',
+        stage: 'free',
+        status: 'succeeded',
+        tokensIn: 100,
+        tokensOut: 50,
+        costAmount: 0.95,
+        latencyMs: 120,
+      });
+      const ok = await fx.app.inject({
+        method: 'POST',
+        url: '/v1/model-arena/test-run',
+        headers,
+        payload: { prompt: 'klasyfikuj', data_class: 'public', requires_json: true },
+      });
+      expect(ok.statusCode).toBe(200);
+      // The succeeded call crossed 70% and 90% of the org budget: exactly
+      // one alert per threshold, even after another succeeded call.
+      const ok2 = await fx.app.inject({
+        method: 'POST',
+        url: '/v1/model-arena/test-run',
+        headers,
+        payload: { prompt: 'klasyfikuj ponownie', data_class: 'public', requires_json: true },
+      });
+      expect(ok2.statusCode).toBe(200);
+      const alerts = await db.query<{ diff: { threshold_pct: number } }>(
+        `SELECT diff FROM alerts WHERE organization_id = $1 AND change_type = 'budget_threshold' ORDER BY created_at`,
+        [orgId],
+      );
+      expect(alerts.rows.map((a) => a.diff.threshold_pct).sort()).toEqual([70, 90]);
+
+      // Per-agent limit: PLANNER already spent 0.95 > 0.50 limit.
+      expect((await putBudget({ scope: 'agent', scope_ref: 'PLANNER', period: 'monthly', limit_amount: '0.50', currency: 'USD', hard_stop: true })).statusCode).toBe(200);
+      const agentBlocked = await fx.app.inject({
+        method: 'POST',
+        url: '/v1/model-arena/test-run',
+        headers,
+        payload: { prompt: 'klasyfikuj', data_class: 'public', requires_json: true },
+      });
+      expect(agentBlocked.statusCode).toBe(402);
+      expect(agentBlocked.json().error.code).toBe('budget_exceeded');
+      expect(agentBlocked.json().error.message).toContain('agent');
+
+      // Raise the agent limit (user action), then a per-model limit blocks.
+      expect((await putBudget({ scope: 'agent', scope_ref: 'PLANNER', period: 'monthly', limit_amount: '5.00', currency: 'USD', hard_stop: true })).statusCode).toBe(200);
+      expect(
+        (await putBudget({ scope: 'model', scope_ref: 'openrouter/vendor/free-model:free', period: 'monthly', limit_amount: '0.50', currency: 'USD', hard_stop: true })).statusCode,
+      ).toBe(200);
+      const modelBlocked = await fx.app.inject({
+        method: 'POST',
+        url: '/v1/model-arena/test-run',
+        headers,
+        payload: { prompt: 'klasyfikuj', data_class: 'public', requires_json: true },
+      });
+      expect(modelBlocked.statusCode).toBe(402);
+      expect(modelBlocked.json().error.message).toContain('model');
+
+      const stats = await fx.app.inject({ method: 'GET', url: '/v1/models/stats', headers: { cookie: headers.cookie } });
+      expect(stats.statusCode).toBe(200);
+      const statItem = (stats.json().items as { modelRef: string; insufficient_data: boolean; stats: { calls: number } | null }[]).find(
+        (i) => i.modelRef === 'vendor/free-model:free',
+      );
+      expect(statItem).toBeDefined();
+      expect(statItem!.insufficient_data).toBe(true);
+      expect(statItem!.stats!.calls).toBeGreaterThanOrEqual(3);
+
+      const usage = await fx.app.inject({ method: 'GET', url: '/v1/usage', headers: { cookie: headers.cookie } });
+      expect(usage.statusCode).toBe(200);
+      expect(usage.json().forecast.insufficient_data).toBe(true);
+      expect((usage.json().by_model as { key: string }[]).some((r) => r.key === 'openrouter/vendor/free-model:free')).toBe(true);
+      expect((usage.json().by_agent as { key: string }[]).some((r) => r.key === 'PLANNER')).toBe(true);
+      expect((usage.json().by_mode as { key: string }[]).some((r) => r.key === 'ZERO_COST')).toBe(true);
+      const budgets = await fx.app.inject({ method: 'GET', url: '/v1/budgets', headers: { cookie: headers.cookie } });
+      expect((budgets.json().items as { scope: string }[]).map((b) => b.scope)).toEqual(expect.arrayContaining(['org', 'agent', 'model']));
+    } finally {
+      await fx.close();
+    }
+  });
+
+  it('stage6 benchmarks: run records real results for the free model and never calls the paid model behind the gate', async () => {
+    const fx = await stage6App({ paidModel: true });
+    try {
+      const { headers, orgId } = await fx.registerUser('bench6@example.com');
+      const run = await fx.app.inject({ method: 'POST', url: '/v1/model-benchmarks/run', headers, payload: {} });
+      expect(run.statusCode).toBe(200);
+      expect(run.json().status).toBe('completed');
+      expect(run.json().results_created).toBe(3);
+      expect(run.json().skipped_blocked).toBe(3);
+      expect(fx.chatHits).toEqual(['vendor/free-model:free', 'vendor/free-model:free', 'vendor/free-model:free']);
+      const rows = await db.query<{ model_ref: string; success: boolean; schema_valid: boolean }>(
+        `SELECT model_ref, success, schema_valid FROM model_benchmarks WHERE organization_id = $1 ORDER BY task_key`,
+        [orgId],
+      );
+      expect(rows.rows.length).toBe(3);
+      expect(rows.rows.every((r) => r.model_ref === 'vendor/free-model:free' && r.success && r.schema_valid)).toBe(true);
+      const list = await fx.app.inject({ method: 'GET', url: '/v1/model-benchmarks', headers: { cookie: headers.cookie } });
+      expect(list.json().items.length).toBe(3);
+    } finally {
+      await fx.close();
     }
   });
 

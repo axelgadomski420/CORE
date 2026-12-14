@@ -1,29 +1,43 @@
 import {
   autonomySettingsSchema,
+  benchmarkRunSchema,
   createProposalSchema,
   decideApprovalSchema,
   decideProposalSchema,
   killSwitchSchema,
+  modelPolicyUpsertSchema,
   modelTestRunSchema,
   upsertBudgetSchema,
 } from '@radar/contracts';
 import { err } from '@radar/domain';
 import {
+  BENCHMARK_TASKS,
   BudgetExceededError,
+  DataPolicyError,
   ProviderNotConfiguredError,
   agentRegistry,
   contractToDto,
+  evaluateBenchmarkOutput,
   getOrgSettings,
   planningStrategyConfigSchema,
+  rankModels,
   DEFAULT_STRATEGY_CONFIG,
   type PlanningStrategyConfig,
 } from '@radar/agents';
-import type { FastifyInstance } from 'fastify';
+import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { writeAudit } from '../../audit.js';
 import { requireAuth, resolveOrganization } from '../../auth.js';
 import type { Env } from '../../config.js';
 import { withTransaction, type Db } from '../../db/pool.js';
-import { buildRouter, getRouterSettings, orgMonthModelSpend } from '../../nexus.js';
+import {
+  budgetSpendFor,
+  buildRouter,
+  getRouterSettings,
+  loadModelScores,
+  loadModelStats,
+  orgMonthModelSpend,
+  type BudgetRow,
+} from '../../nexus.js';
 import { enqueueMissionRun } from '../missions/routes.js';
 
 export function registerNexusRoutes(app: FastifyInstance, db: Db, env: Env): void {
@@ -129,6 +143,22 @@ export function registerNexusRoutes(app: FastifyInstance, db: Db, env: Env): voi
       `SELECT COUNT(*) AS count, COALESCE(SUM(cost_amount),0) AS total FROM model_calls WHERE organization_id = $1`,
       [org.id],
     );
+    const bench = await db.query<{ count: string; succeeded: string; last_run: Date | null }>(
+      `SELECT COUNT(*) AS count, COALESCE(SUM(success::int),0) AS succeeded, MAX(created_at) AS last_run
+         FROM model_benchmarks WHERE organization_id = $1`,
+      [org.id],
+    );
+    const benchCount = Number(bench.rows[0]?.count ?? 0);
+    const policies = await db.query<{ decision: string; count: string }>(
+      `SELECT decision, COUNT(*) AS count FROM model_policies WHERE organization_id = $1 GROUP BY decision`,
+      [org.id],
+    );
+    const policySummary = { approved: 0, pending: 0, denied: 0, unregistered: 'all catalog models without a policy row' as const };
+    for (const row of policies.rows) {
+      if (row.decision === 'approved' || row.decision === 'pending' || row.decision === 'denied') {
+        policySummary[row.decision] = Number(row.count);
+      }
+    }
     return {
       status: router.configured ? 'configured' : 'unconfigured',
       router_mode: routerSettings.mode,
@@ -140,24 +170,40 @@ export function registerNexusRoutes(app: FastifyInstance, db: Db, env: Env): voi
       },
       strategy: ['free', 'validation', 'critic', 'premium'],
       strategy_description:
-        'FREE-FIRST -> VALIDATION -> CRITIC -> PREMIUM ESCALATION (MODEL_ROUTING §2). Confidential data never goes to free models.',
+        'FREE-FIRST -> VALIDATION -> CRITIC -> PREMIUM ESCALATION (MODEL_ROUTING §2). Confidential data never goes to free models. Stage 6: a model without an approved data policy receives public data only; ledger scores rank models inside the allowed stage pool.',
       providers: router.providerStatus(),
       model_calls_total: Number(calls.rows[0]?.count ?? 0),
       model_cost_total: calls.rows[0]?.total ?? '0',
-      benchmarks: [],
+      policies: policySummary,
+      benchmarks: {
+        results_total: benchCount,
+        succeeded: Number(bench.rows[0]?.succeeded ?? 0),
+        last_run_at: bench.rows[0]?.last_run ? bench.rows[0].last_run.toISOString() : null,
+      },
       benchmarks_note:
-        'No benchmark results exist yet. Benchmarks run only with a configured provider and a budget; results are never fabricated.',
+        benchCount > 0
+          ? 'Benchmark results below were recorded by actually running the benchmark tasks against a configured adapter (POST /v1/model-benchmarks/run).'
+          : 'No benchmark results exist. Benchmarks run only against a configured adapter (POST /v1/model-benchmarks/run returns no_configured_models without keys) and results are never fabricated.',
     };
   });
 
   app.post('/v1/model-arena/test-run', { preHandler: requireAuth(db) }, async (req) => {
     const org = await resolveOrganization(db, req, 'member');
     const body = modelTestRunSchema.parse(req.body);
-    const router = buildRouter(db, env, { organizationId: org.id, agentId: 'PLANNER' }, await getRouterSettings(db, org.id));
+    const settings = await getRouterSettings(db, org.id);
+    let router = buildRouter(db, env, { organizationId: org.id, agentId: 'PLANNER' }, settings);
     if (!router.configured) {
       throw err.providerNotConfigured(
         'Model router is unconfigured: set OPENROUTER_API_KEY or OPENAI_API_KEY (BYOK) to run model calls. Nothing was called and no cost was incurred.',
       );
+    }
+    // Stage 6: rank candidates with ledger-derived scores when available.
+    try {
+      const catalog = await router.catalog();
+      const scores = await loadModelScores(db, org.id, catalog);
+      router = buildRouter(db, env, { organizationId: org.id, agentId: 'PLANNER' }, settings, { modelScores: scores });
+    } catch {
+      /* catalog unavailable: the chat call below reports it honestly */
     }
     try {
       const result = await router.chat({
@@ -180,9 +226,242 @@ export function registerNexusRoutes(app: FastifyInstance, db: Db, env: Env): voi
       };
     } catch (e) {
       if (e instanceof BudgetExceededError) throw err.budgetExceeded(e.message);
+      if (e instanceof DataPolicyError) throw err.forbidden(e.message);
       if (e instanceof ProviderNotConfiguredError) throw err.providerNotConfigured(e.message);
       throw err.providerNotConfigured(e instanceof Error ? e.message : 'provider unavailable', undefined);
     }
+  });
+
+  // ---------------- Stage 6: model policies, stats, benchmarks ----------------
+  app.get('/v1/model-policies', { preHandler: requireAuth(db) }, async (req) => {
+    const org = await resolveOrganization(db, req, 'viewer');
+    const rows = await db.query(
+      `SELECT id, provider, model_ref, max_data_class, decision, dpa_verified, dpa_note, dpa_verified_at,
+              allowed_stages, active, decided_by, created_at, updated_at
+         FROM model_policies WHERE organization_id = $1 ORDER BY provider, model_ref`,
+      [org.id],
+    );
+    return {
+      items: rows.rows.map((p) => ({
+        ...p,
+        dpa_verified_at: p.dpa_verified_at ? (p.dpa_verified_at as Date).toISOString() : null,
+        created_at: (p.created_at as Date).toISOString(),
+        updated_at: (p.updated_at as Date).toISOString(),
+      })),
+      note: 'A catalog model without a policy row is unregistered: it may receive public data only. Internal data requires an approved policy; confidential additionally requires max_data_class=confidential and a verified DPA basis. Free models never receive confidential data.',
+    };
+  });
+
+  app.put('/v1/model-policies', { preHandler: requireAuth(db) }, async (req) => {
+    const org = await resolveOrganization(db, req, 'admin');
+    const body = modelPolicyUpsertSchema.parse(req.body);
+    const rows = await db.query(
+      `INSERT INTO model_policies (organization_id, provider, model_ref, max_data_class, decision, dpa_verified, dpa_note, dpa_verified_at, allowed_stages, active, decided_by, updated_at)
+       VALUES ($1,$2,$3,$4,$5,$6,$7, CASE WHEN $6 THEN now() ELSE NULL END, $8, $9, $10, now())
+       ON CONFLICT (organization_id, provider, model_ref)
+       DO UPDATE SET max_data_class = $4, decision = $5, dpa_verified = $6, dpa_note = $7,
+                     dpa_verified_at = CASE WHEN $6 THEN now() ELSE model_policies.dpa_verified_at END,
+                     allowed_stages = $8, active = $9, decided_by = $10, updated_at = now()
+       RETURNING id, provider, model_ref, max_data_class, decision, dpa_verified, dpa_note, allowed_stages, active, decided_by, updated_at`,
+      [
+        org.id,
+        body.provider,
+        body.model_ref,
+        body.max_data_class,
+        body.decision,
+        body.dpa_verified,
+        body.dpa_note,
+        body.allowed_stages,
+        body.active,
+        req.auth!.userId,
+      ],
+    );
+    const policy = rows.rows[0]!;
+    await writeAudit(db, {
+      organizationId: org.id,
+      userId: req.auth!.userId,
+      action: 'model_policy.decide',
+      entityType: 'model_policy',
+      entityId: policy.id as string,
+      metadata: {
+        provider: body.provider,
+        model_ref: body.model_ref,
+        decision: body.decision,
+        max_data_class: body.max_data_class,
+        dpa_verified: body.dpa_verified,
+        dpa_note: body.dpa_note,
+        set_by: 'user',
+      },
+    });
+    return policy;
+  });
+
+  app.get('/v1/models/stats', { preHandler: requireAuth(db) }, async (req) => {
+    const org = await resolveOrganization(db, req, 'viewer');
+    const router = buildRouter(db, env, { organizationId: org.id }, await getRouterSettings(db, org.id));
+    const stats = await loadModelStats(db, org.id);
+    let catalog: Awaited<ReturnType<typeof router.catalog>> = [];
+    let catalogStatus: 'ok' | 'unavailable' | 'unconfigured' = router.configured ? 'ok' : 'unconfigured';
+    if (router.configured) {
+      try {
+        catalog = await router.catalog();
+      } catch {
+        catalogStatus = 'unavailable';
+      }
+    }
+    const ranked = rankModels(catalog, stats);
+    const inCatalog = new Set(ranked.map((r) => `${r.provider}/${r.modelRef}`));
+    for (const [key, s] of stats) {
+      if (inCatalog.has(key)) continue;
+      ranked.push({
+        provider: s.provider,
+        modelRef: s.modelRef,
+        score: null,
+        sufficient: false,
+        sampleSize: s.calls,
+        components: { reliability: null, latency: null, cost: null },
+        stats: s,
+        catalog: null,
+      });
+    }
+    const items = ranked.map((r) => ({
+      ...r,
+      stats: r.stats
+        ? { ...r.stats, success_rate: r.stats.successRate, p50_latency_ms: r.stats.p50LatencyMs, p95_latency_ms: r.stats.p95LatencyMs, avg_cost: r.stats.avgCost, errors_by_code: r.stats.errorsByCode, last_error_code: r.stats.lastErrorCode }
+        : null,
+      insufficient_data: !r.sufficient,
+      ...(router.breakerState(r.provider) === 'open'
+        ? { excluded_reason: `circuit breaker open for provider ${r.provider} (this API process; state is process-local)` }
+        : {}),
+    }));
+    const providerHealth = router.providerStatus().map((p) => ({ ...p, breaker_state: router.breakerState(p.provider) }));
+    return {
+      catalog_status: catalogStatus,
+      min_sample: 10,
+      providers: providerHealth,
+      items,
+      note: 'Statistics and scores are computed only from recorded model_calls of this organization. Models below the sample threshold are insufficient_data and have no score. Circuit-breaker state is process-local to this API instance.',
+    };
+  });
+
+  app.get('/v1/model-benchmarks', { preHandler: requireAuth(db) }, async (req) => {
+    const org = await resolveOrganization(db, req, 'viewer');
+    const rows = await db.query(
+      `SELECT id, provider, model_ref, task_key, task_version, success, schema_valid, latency_ms,
+              tokens_in, tokens_out, cost_amount, error_code, detail, created_at
+         FROM model_benchmarks WHERE organization_id = $1 ORDER BY created_at DESC LIMIT 200`,
+      [org.id],
+    );
+    return {
+      items: rows.rows.map((b) => ({ ...b, created_at: (b.created_at as Date).toISOString() })),
+      tasks: BENCHMARK_TASKS.map((t) => ({ key: t.key, version: t.version, description: t.description })),
+      note:
+        rows.rows.length === 0
+          ? 'No benchmark results recorded. Run POST /v1/model-benchmarks/run with a configured provider; without keys it returns no_configured_models and records nothing.'
+          : 'Results recorded by running the benchmark tasks against configured adapters; every run passed the paid gate, budget guard and data policies.',
+    };
+  });
+
+  app.post('/v1/model-benchmarks/run', { preHandler: requireAuth(db) }, async (req) => {
+    const org = await resolveOrganization(db, req, 'admin');
+    const body = benchmarkRunSchema.parse(req.body);
+    const router = buildRouter(db, env, { organizationId: org.id, agentId: 'CRITIC' }, await getRouterSettings(db, org.id));
+    if (!router.configured) {
+      return {
+        status: 'no_configured_models',
+        results_created: 0,
+        skipped_blocked: 0,
+        note: 'No model adapter is configured (no API key): benchmarks were not run and zero results were recorded. Set OPENROUTER_API_KEY or OPENAI_API_KEY (BYOK) first.',
+      };
+    }
+    let catalog: Awaited<ReturnType<typeof router.catalog>>;
+    try {
+      catalog = await router.catalog();
+    } catch {
+      return { status: 'catalog_unavailable', results_created: 0, skipped_blocked: 0, note: 'The provider catalog could not be fetched; nothing was benchmarked.' };
+    }
+    const tasks = body.task_keys ? BENCHMARK_TASKS.filter((t) => body.task_keys!.includes(t.key)) : BENCHMARK_TASKS;
+    const results: Record<string, unknown>[] = [];
+    let skippedBlocked = 0;
+    for (const model of catalog.slice(0, body.max_models)) {
+      for (const task of tasks) {
+        try {
+          const call = await router.benchmarkCall(model, {
+            purpose: task.purpose,
+            dataClass: 'public',
+            requiresJson: true,
+            maxTokens: 512,
+            messages: task.messages,
+          });
+          const evaluation = evaluateBenchmarkOutput(task, call.text);
+          const inserted = await db.query(
+            `INSERT INTO model_benchmarks (organization_id, provider, model_ref, task_key, task_version, success, schema_valid, latency_ms, tokens_in, tokens_out, cost_amount, detail)
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING id, created_at`,
+            [
+              org.id,
+              model.provider,
+              model.id,
+              task.key,
+              task.version,
+              evaluation.success,
+              evaluation.schemaValid,
+              call.latencyMs,
+              call.tokensIn,
+              call.tokensOut,
+              call.costAmount,
+              JSON.stringify(evaluation.detail),
+            ],
+          );
+          results.push({
+            id: inserted.rows[0]!.id,
+            provider: model.provider,
+            model_ref: model.id,
+            task_key: task.key,
+            success: evaluation.success,
+            schema_valid: evaluation.schemaValid,
+            latency_ms: call.latencyMs,
+            cost_amount: call.costAmount,
+          });
+        } catch (e) {
+          if (e instanceof BudgetExceededError || e instanceof DataPolicyError || e instanceof ProviderNotConfiguredError) {
+            // A gate blocked this model: it was NOT benchmarked and no
+            // result row is fabricated for it.
+            skippedBlocked += 1;
+            continue;
+          }
+          const errorCode = e instanceof Error && e.name === 'AbortError' ? 'timeout' : 'provider_error';
+          const inserted = await db.query(
+            `INSERT INTO model_benchmarks (organization_id, provider, model_ref, task_key, task_version, success, schema_valid, error_code, detail)
+             VALUES ($1,$2,$3,$4,$5,false,false,$6,$7) RETURNING id`,
+            [org.id, model.provider, model.id, task.key, task.version, errorCode, JSON.stringify({ reason: e instanceof Error ? e.message : 'provider error' })],
+          );
+          results.push({
+            id: inserted.rows[0]!.id,
+            provider: model.provider,
+            model_ref: model.id,
+            task_key: task.key,
+            success: false,
+            schema_valid: false,
+            error_code: errorCode,
+          });
+        }
+      }
+    }
+    await writeAudit(db, {
+      organizationId: org.id,
+      userId: req.auth!.userId,
+      action: 'model_benchmark.run',
+      entityType: 'organization',
+      entityId: org.id,
+      metadata: { results_created: results.length, skipped_blocked: skippedBlocked, tasks: tasks.map((t) => t.key) },
+    });
+    return {
+      status: 'completed',
+      results_created: results.length,
+      skipped_blocked: skippedBlocked,
+      results,
+      note: 'Skipped models were blocked by the paid gate, a budget limit or a data policy before any call — they were not benchmarked and have no result rows.',
+    };
   });
 
   // ---------------- Approvals ----------------
@@ -271,6 +550,25 @@ export function registerNexusRoutes(app: FastifyInstance, db: Db, env: Env): voi
   });
 
   // ---------------- Usage / budgets ----------------
+  async function budgetsWithSpend(orgId: string) {
+    const rows = await db.query<BudgetRow & { created_at: Date; updated_at: Date }>(
+      `SELECT id, scope, scope_ref, period, limit_amount, currency, hard_stop, created_at, updated_at
+         FROM budgets WHERE organization_id = $1 ORDER BY scope, period`,
+      [orgId],
+    );
+    const items = [];
+    for (const b of rows.rows) {
+      const spent = await budgetSpendFor(db, orgId, b, {});
+      const limit = Number(b.limit_amount);
+      items.push({
+        ...b,
+        spent: spent === null ? null : String(spent),
+        utilization_pct: spent !== null && limit > 0 ? Math.round((spent / limit) * 1000) / 10 : null,
+      });
+    }
+    return items;
+  }
+
   app.get('/v1/usage', { preHandler: requireAuth(db) }, async (req) => {
     const org = await resolveOrganization(db, req, 'viewer');
     const totals = await db.query<{ count: string; cost: string; tokens_in: string; tokens_out: string }>(
@@ -279,15 +577,38 @@ export function registerNexusRoutes(app: FastifyInstance, db: Db, env: Env): voi
          FROM model_calls WHERE organization_id = $1 AND status = 'succeeded' AND created_at >= date_trunc('month', now())`,
       [org.id],
     );
-    const budgets = await db.query(
-      `SELECT id, scope, scope_ref, period, limit_amount, currency, hard_stop FROM budgets WHERE organization_id = $1 ORDER BY scope, period`,
-      [org.id],
-    );
     const missions = await db.query<{ total: string }>(
       `SELECT COALESCE(SUM(cost_spent),0) AS total FROM missions WHERE organization_id = $1`,
       [org.id],
     );
     const monthSpend = await orgMonthModelSpend(db, org.id);
+    const byDimension = async (column: string) => {
+      const rows = await db.query<{ key: string | null; calls: string; cost: string }>(
+        `SELECT ${column} AS key, COUNT(*) AS calls, COALESCE(SUM(cost_amount),0) AS cost
+           FROM model_calls
+          WHERE organization_id = $1 AND status = 'succeeded' AND created_at >= date_trunc('month', now())
+          GROUP BY ${column} ORDER BY cost DESC LIMIT 100`,
+        [org.id],
+      );
+      return rows.rows.map((r) => ({ key: r.key, calls: Number(r.calls), cost_amount: r.cost }));
+    };
+    // End-of-month forecast from the actual spend pace. With fewer than
+    // 7 distinct days of ledger data the projection is flagged
+    // insufficient_data instead of being presented as reliable.
+    const pace = await db.query<{ sample_days: string; total: string; days_elapsed: string; days_in_month: string }>(
+      `SELECT COUNT(DISTINCT date_trunc('day', created_at)) AS sample_days,
+              COALESCE(SUM(cost_amount),0) AS total,
+              EXTRACT(day FROM now()) AS days_elapsed,
+              EXTRACT(day FROM (date_trunc('month', now()) + interval '1 month - 1 day')) AS days_in_month
+         FROM model_calls
+        WHERE organization_id = $1 AND status = 'succeeded' AND created_at >= date_trunc('month', now())`,
+      [org.id],
+    );
+    const sampleDays = Number(pace.rows[0]?.sample_days ?? 0);
+    const monthTotal = Number(pace.rows[0]?.total ?? 0);
+    const daysElapsed = Number(pace.rows[0]?.days_elapsed ?? 1);
+    const daysInMonth = Number(pace.rows[0]?.days_in_month ?? 30);
+    const projected = daysElapsed > 0 ? (monthTotal / daysElapsed) * daysInMonth : monthTotal;
     return {
       period: 'current_month',
       model_calls: {
@@ -298,23 +619,34 @@ export function registerNexusRoutes(app: FastifyInstance, db: Db, env: Env): voi
       },
       missions_cost_total: missions.rows[0]?.total ?? '0',
       org_month_model_spend: String(monthSpend),
-      budgets: budgets.rows.map((b) => ({ ...b, spent: b.scope === 'org' ? String(monthSpend) : undefined })),
+      by_model: await byDimension(`provider || '/' || COALESCE(model_ref, '(none)')`),
+      by_agent: await byDimension(`COALESCE(agent_id, '(none)')`),
+      by_mission: await byDimension(`COALESCE(mission_id::text, '(none)')`),
+      by_mode: await byDimension('router_mode'),
+      forecast: {
+        projected_month_cost: String(Math.round(projected * 1_000_000) / 1_000_000),
+        daily_average: String(daysElapsed > 0 ? Math.round((monthTotal / daysElapsed) * 1_000_000) / 1_000_000 : 0),
+        sample_days: sampleDays,
+        insufficient_data: sampleDays < 7,
+        note:
+          sampleDays < 7
+            ? 'Forecast computed from the current spend pace, but fewer than 7 distinct days of ledger data exist — treat it as insufficient_data, not a reliable projection.'
+            : 'Forecast computed from the current spend pace (daily average x days in month).',
+      },
+      budgets: await budgetsWithSpend(org.id),
       router_configured: buildRouter(db, env, { organizationId: org.id }).configured,
       router_mode: (await getRouterSettings(db, org.id)).mode,
     };
   });
 
-  app.get('/v1/usage/budgets', { preHandler: requireAuth(db) }, async (req) => {
+  const listBudgets = async (req: FastifyRequest) => {
     const org = await resolveOrganization(db, req, 'viewer');
-    const rows = await db.query(
-      `SELECT id, scope, scope_ref, period, limit_amount, currency, hard_stop, created_at, updated_at
-         FROM budgets WHERE organization_id = $1 ORDER BY scope, period`,
-      [org.id],
-    );
-    return { items: rows.rows };
-  });
+    return { items: await budgetsWithSpend(org.id) };
+  };
+  app.get('/v1/usage/budgets', { preHandler: requireAuth(db) }, listBudgets);
+  app.get('/v1/budgets', { preHandler: requireAuth(db) }, listBudgets);
 
-  app.put('/v1/usage/budgets', { preHandler: requireAuth(db) }, async (req) => {
+  const putBudget = async (req: FastifyRequest) => {
     const org = await resolveOrganization(db, req, 'admin');
     const body = upsertBudgetSchema.parse(req.body);
     const rows = await db.query(
@@ -331,10 +663,12 @@ export function registerNexusRoutes(app: FastifyInstance, db: Db, env: Env): voi
       action: 'budget.upsert',
       entityType: 'budget',
       entityId: rows.rows[0]!.id as string,
-      metadata: { scope: body.scope, limit_amount: body.limit_amount, currency: body.currency, set_by: 'user' },
+      metadata: { scope: body.scope, scope_ref: body.scope_ref ?? '', limit_amount: body.limit_amount, currency: body.currency, set_by: 'user' },
     });
     return rows.rows[0];
-  });
+  };
+  app.put('/v1/usage/budgets', { preHandler: requireAuth(db) }, putBudget);
+  app.put('/v1/budgets', { preHandler: requireAuth(db) }, putBudget);
 
   // ---------------- Autonomy + kill switch ----------------
   app.get('/v1/security/autonomy', { preHandler: requireAuth(db) }, async (req) => {
