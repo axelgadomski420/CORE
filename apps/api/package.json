@@ -1,1 +1,32 @@
-{"dependencies":{"@fastify/cookie":"latest","@radar/contracts":"workspace:*","@radar/domain":"workspace:*","fastify":"latest","pg":"latest","zod":"latest"},"devDependencies":{"@types/node":"latest","@types/pg":"latest","tsx":"latest","typescript":"latest","vitest":"latest"},"main":"dist/index.js","name":"@radar/api","private":true,"scripts":{"build":"tsc -p tsconfig.json","db:migrate":"tsx src/db/migrate-cli.ts","dev":"tsx watch src/index.ts","lint":"tsc -p tsconfig.json --noEmit","start":"node dist/index.js","test":"vitest run","typecheck":"tsc -p tsconfig.json --noEmit"},"type":"module","version":"0.1.0"}
+{
+  "dependencies": {
+    "@fastify/cookie": "latest",
+    "@radar/agents": "workspace:*",
+    "@radar/contracts": "workspace:*",
+    "@radar/domain": "workspace:*",
+    "fastify": "latest",
+    "pg": "latest",
+    "zod": "latest"
+  },
+  "devDependencies": {
+    "@types/node": "latest",
+    "@types/pg": "latest",
+    "tsx": "latest",
+    "typescript": "latest",
+    "vitest": "latest"
+  },
+  "main": "dist/index.js",
+  "name": "@radar/api",
+  "private": true,
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "db:migrate": "tsx src/db/migrate-cli.ts",
+    "dev": "tsx watch src/index.ts",
+    "lint": "tsc -p tsconfig.json --noEmit",
+    "start": "node dist/index.js",
+    "test": "vitest run",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "type": "module",
+  "version": "0.1.0"
+}

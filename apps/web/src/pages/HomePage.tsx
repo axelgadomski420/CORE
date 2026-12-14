@@ -26,11 +26,12 @@ interface ModuleShortcut {
 }
 
 /**
- * RADAR HOME (ARCHITECTURE §6, DESIGN_SYSTEM §3) — Phase 2 scope:
+ * RADAR HOME (ARCHITECTURE §6, DESIGN_SYSTEM §3) — Phase 3 scope:
  * search field records the query via the API (search execution is Phase 4
- * and is labelled as such), module shortcuts mark unimplemented modules as
- * planned (never fake clicks), service status comes from /v1/health and
- * the provider registry.
+ * and is labelled as such), missions are created with a real rule-based
+ * NEXUS plan, module shortcuts mark unimplemented modules as planned
+ * (never fake clicks), service status comes from /v1/health and the
+ * provider registry.
  */
 export function HomePage(props: {
   locale: Locale;
@@ -136,6 +137,7 @@ export function HomePage(props: {
   const modules: ModuleShortcut[] = [
     { id: 'search', label: 'RADAR SEARCH', available: false, phase: 4 },
     { id: 'missions', label: 'NEXUS / Misje', available: true, action: () => props.onNavigate('missions') },
+    { id: 'agents', label: 'NEXUS / Agenci, modele, budżety', available: true, action: () => props.onNavigate('agents') },
     { id: 'knowledge', label: 'RADAR KNOWLEDGE', available: false, phase: 5 },
     { id: 'watch', label: 'RADAR WATCH', available: false, phase: 6 },
     { id: 'social', label: 'RADAR SOCIAL', available: false, phase: 6 },

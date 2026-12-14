@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { detectLocale, t, type Locale } from '@radar/i18n';
 import { Button, RadarIcon, Skeleton, ensureUiStyles } from '@radar/ui';
 import { api, getActiveOrganizationId, setActiveOrganizationId, type OrganizationDto, type UserDto } from './api.js';
+import { AgentsPage } from './pages/AgentsPage.js';
 import { AuthPage } from './pages/AuthPage.js';
 import { HomePage } from './pages/HomePage.js';
 import { MissionsPage } from './pages/MissionsPage.js';
@@ -9,7 +10,7 @@ import { SecurityPage } from './pages/SecurityPage.js';
 
 ensureUiStyles();
 
-type View = 'home' | 'missions' | 'security';
+type View = 'home' | 'missions' | 'agents' | 'security';
 
 export function App() {
   const [locale, setLocale] = useState<Locale>(() => detectLocale(navigator.language));
@@ -104,6 +105,9 @@ export function App() {
           <Button variant={view === 'missions' ? 'primary' : 'secondary'} onClick={() => setView('missions')}>
             {locale === 'pl' ? 'Misje' : 'Missions'}
           </Button>
+          <Button variant={view === 'agents' ? 'primary' : 'secondary'} onClick={() => setView('agents')}>
+            NEXUS
+          </Button>
           <Button variant={view === 'security' ? 'primary' : 'secondary'} onClick={() => setView('security')}>
             Control Center
           </Button>
@@ -153,6 +157,7 @@ export function App() {
       <main style={{ maxWidth: 1080, margin: '0 auto', padding: 16 }}>
         {view === 'home' ? <HomePage locale={locale} online={online} onNavigate={(v) => setView(v as View)} /> : null}
         {view === 'missions' ? <MissionsPage locale={locale} /> : null}
+        {view === 'agents' ? <AgentsPage locale={locale} /> : null}
         {view === 'security' ? <SecurityPage locale={locale} user={user} onUserChange={setUser} /> : null}
       </main>
     </div>

@@ -21,6 +21,14 @@ const envSchema = z.object({
     .default('false')
     .transform((v) => v === 'true'),
   SESSION_TTL_DAYS: z.coerce.number().int().min(1).max(90).default(30),
+  // Model providers (Phase 3, MODEL_ROUTING): both optional. Without a key
+  // the router is `unconfigured` and missions run in no-AI mode — the API
+  // must start and say so, never invent a key.
+  OPENROUTER_API_KEY: z.string().min(1).optional(),
+  OPENROUTER_BASE_URL: z.string().url().default('https://openrouter.ai/api/v1'),
+  OPENAI_API_KEY: z.string().min(1).optional(),
+  OPENAI_BASE_URL: z.string().url().default('https://api.openai.com/v1'),
+  MODEL_CATALOG_TTL_MS: z.coerce.number().int().min(0).max(3_600_000).default(300_000),
 });
 
 export type Env = z.infer<typeof envSchema>;

@@ -6,6 +6,7 @@ import type { Env } from './config.js';
 import type { Db } from './db/pool.js';
 import { registerIdentityRoutes } from './modules/identity/routes.js';
 import { registerMissionRoutes } from './modules/missions/routes.js';
+import { registerNexusRoutes } from './modules/nexus/routes.js';
 import { registerProjectRoutes } from './modules/projects/routes.js';
 import { registerSearchRoutes } from './modules/searches/routes.js';
 import { registerSystemRoutes } from './modules/system/routes.js';
@@ -63,7 +64,8 @@ export function buildApp(db: Db, env: Env, opts: { rateLimit?: { authMax: number
   registerIdentityRoutes(app, db, env);
   registerProjectRoutes(app, db);
   registerSearchRoutes(app, db);
-  registerMissionRoutes(app, db);
+  registerMissionRoutes(app, db, env);
+  registerNexusRoutes(app, db, env);
 
   return app;
 }

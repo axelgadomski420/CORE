@@ -130,4 +130,97 @@ r = await call('GET', '/v1/status/providers', undefined, { 'x-organization-id': 
 check('providers listed', r.status === 200 && r.json.items.length >= 10);
 check('no provider fakes connected status', r.json.items.every((p) => p.status === 'disabled' || p.status === 'manual_capture'));
 
+// 10. Phase 3: NEXUS agents registry
+r = await call('GET', '/v1/agents', undefined, { 'x-organization-id': orgId });
+check('agents registry lists 17 contracts', r.status === 200 && r.json.items.length === 17, JSON.stringify(r.json).slice(0, 200));
+check('agent statuses are honest', r.json.items.find((a) => a.id === 'PLANNER')?.runtime_status === 'active' && r.json.items.find((a) => a.id === 'SEARCH')?.runtime_status === 'skeleton');
+
+// 11. Phase 3: model arena is unconfigured without keys (no fake AI)
+r = await call('GET', '/v1/model-arena', undefined, { 'x-organization-id': orgId });
+check('model arena reports unconfigured', r.status === 200 && r.json.status === 'unconfigured', JSON.stringify(r.json));
+r = await call('POST', '/v1/model-arena/test-run', { prompt: 'hello' }, { 'x-organization-id': orgId });
+check('test-run refuses with provider_not_configured', r.status === 400 && r.json.error.code === 'provider_not_configured', JSON.stringify(r.json));
+
+// 12. Phase 3: full mission through the real worker, with an approval gate
+async function pollUntil(fn, timeoutMs = 30000) {
+  const started = Date.now();
+  for (;;) {
+    const value = await fn();
+    if (value) return value;
+    if (Date.now() - started > timeoutMs) return null;
+    await new Promise((res) => setTimeout(res, 500));
+  }
+}
+r = await call(
+  'POST',
+  '/v1/missions',
+  { goal: 'Przygotuj raport o rynku i wyślij go do zespołu', budget: { amount: '2.00', currency: 'USD' } },
+  { 'x-organization-id': orgId, 'idempotency-key': `e2e-nexus-${Date.now()}` },
+);
+check('nexus mission planned by rules', r.status === 201 && r.json.status === 'draft' && r.json.plan?.provenance === 'rule_based', JSON.stringify(r.json).slice(0, 300));
+const nexusMissionId = r.json.id;
+check('plan has an approval-gated external draft step', r.json.plan.steps.some((s) => s.kind === 'external_draft' && s.requires_approval === true));
+r = await call('POST', `/v1/missions/${nexusMissionId}/start`, {}, { 'x-organization-id': orgId });
+check('start before plan approval is refused', r.status === 409 && r.json.error.code === 'approval_required', JSON.stringify(r.json));
+r = await call('POST', `/v1/missions/${nexusMissionId}/approve-plan`, {}, { 'x-organization-id': orgId });
+check('plan approved -> planned', r.status === 200 && r.json.status === 'planned');
+r = await call('POST', `/v1/missions/${nexusMissionId}/start`, {}, { 'x-organization-id': orgId });
+check('mission started -> running', r.status === 200 && r.json.status === 'running', JSON.stringify(r.json));
+
+const approval = await pollUntil(async () => {
+  const res = await call('GET', '/v1/approvals?status=pending', undefined, { 'x-organization-id': orgId });
+  return res.json.items.find((a) => a.mission_id === nexusMissionId) ?? null;
+});
+check('worker stopped at the approval gate (awaiting approval)', Boolean(approval));
+r = await call('GET', `/v1/missions/${nexusMissionId}`, undefined, { 'x-organization-id': orgId });
+check('mission status is awaiting_approval', r.json.status === 'awaiting_approval', r.json.status);
+r = await call('POST', `/v1/approvals/${approval.id}/decide`, { decision: 'approved' }, { 'x-organization-id': orgId });
+check('approval decided', r.status === 200 && r.json.status === 'approved', JSON.stringify(r.json));
+
+const completed = await pollUntil(async () => {
+  const res = await call('GET', `/v1/missions/${nexusMissionId}`, undefined, { 'x-organization-id': orgId });
+  return res.json.status === 'completed' ? res.json : null;
+});
+check('mission completed by the worker', Boolean(completed), JSON.stringify(completed?.status));
+const searchTask = completed.tasks.find((task) => task.agent_id === 'SEARCH');
+check('provider step blocked with no_provider (not faked)', searchTask?.status === 'blocked' && searchTask?.blocked_reason === 'no_provider', JSON.stringify(searchTask));
+const draftTask = completed.tasks.find((task) => task.output?.draft === true);
+check('approved external step produced a draft that was NOT sent', draftTask?.output?.sent === false, JSON.stringify(draftTask));
+r = await call('GET', `/v1/missions/${nexusMissionId}/report`, undefined, { 'x-organization-id': orgId });
+check('report exists with partial outcome and zero citations', r.status === 200 && r.json.report.outcome === 'partial' && r.json.report.citations.length === 0, JSON.stringify(r.json).slice(0, 200));
+
+// 13. Phase 3: SSE events stream delivers a snapshot for the mission
+{
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 8000);
+  let sseText = '';
+  try {
+    const res = await fetch(`${base}/v1/missions/${nexusMissionId}/events`, {
+      headers: { cookie: cookieHeader(), 'x-organization-id': orgId },
+      signal: controller.signal,
+    });
+    sseText = await res.text();
+  } catch {
+    /* aborted after data or stream ended */
+  } finally {
+    clearTimeout(timer);
+  }
+  check('SSE stream delivered mission.status events', sseText.includes('event: mission.status'), sseText.slice(0, 120));
+}
+
+// 14. Phase 3: kill switch blocks mission start
+r = await call('POST', '/v1/security/kill-switch', { active: true }, { 'x-organization-id': orgId });
+check('kill switch on (owner)', r.status === 200 && r.json.kill_switch === true, JSON.stringify(r.json));
+r = await call('POST', '/v1/missions', { goal: 'Misja w czasie kill switcha' }, { 'x-organization-id': orgId, 'idempotency-key': `e2e-kill-${Date.now()}` });
+const killMissionId = r.json.id;
+await call('POST', `/v1/missions/${killMissionId}/approve-plan`, {}, { 'x-organization-id': orgId });
+r = await call('POST', `/v1/missions/${killMissionId}/start`, {}, { 'x-organization-id': orgId });
+check('start blocked by kill switch', r.status === 409 && r.json.error.code === 'kill_switch_active', JSON.stringify(r.json));
+r = await call('POST', '/v1/security/kill-switch', { active: false }, { 'x-organization-id': orgId });
+check('kill switch off', r.status === 200 && r.json.kill_switch === false);
+
+// 15. Phase 3: usage endpoint responds with budgets section
+r = await call('GET', '/v1/usage', undefined, { 'x-organization-id': orgId });
+check('usage responds (router unconfigured, zero fake costs)', r.status === 200 && r.json.router_configured === false && Array.isArray(r.json.budgets), JSON.stringify(r.json).slice(0, 200));
+
 console.log(`\nE2E SMOKE PASSED: ${steps} steps`);

@@ -74,6 +74,51 @@ export interface SearchRecordDto {
   notice: string;
 }
 
+export interface PlanStepDto {
+  key: string;
+  agent_id: string;
+  kind: 'local' | 'provider' | 'external_draft';
+  title: string;
+  requires_approval: boolean;
+}
+
+export interface MissionPlanDto {
+  version: 1;
+  intent: string;
+  intent_agent: string;
+  provenance: string;
+  strategy_version: number;
+  plan_approved: boolean;
+  cost_estimate: { amount: string; currency: string };
+  steps: PlanStepDto[];
+}
+
+export interface MissionTaskDto {
+  id: string;
+  agent_id: string;
+  status: string;
+  kind: string | null;
+  title: string | null;
+  requires_approval: boolean;
+  output: Record<string, unknown> | null;
+  error: string | null;
+  blocked_reason: string | null;
+}
+
+export interface MissionReportDto {
+  version: number;
+  outcome: string;
+  goal: string;
+  intent: string | null;
+  provenance: string;
+  steps: { agent_id: string; kind: string; status: string; blocked_reason: string | null }[];
+  critique: { warnings?: string[] } | null;
+  citations: unknown[];
+  cost: { spent: string; budget: string | null; currency: string };
+  notes: string[];
+  generated_at: string;
+}
+
 export interface MissionDto {
   id: string;
   goal: string;
@@ -82,8 +127,69 @@ export interface MissionDto {
   budget_amount: string | null;
   budget_currency: string | null;
   created_at: string;
+  started_at?: string | null;
   finished_at: string | null;
+  plan?: MissionPlanDto | null;
+  report?: MissionReportDto | null;
+  tasks?: MissionTaskDto[];
   notice?: string;
+}
+
+export interface AgentDto {
+  id: string;
+  version: string;
+  role: string;
+  description: string;
+  tools: string[];
+  permissions: string[];
+  timeout_ms: number;
+  max_iterations: number;
+  cost_limit: { amount: number; currency: string };
+  success_criteria: string[];
+  runtime_status: 'active' | 'skeleton' | 'planned';
+  provider_phase: number | null;
+  enabled: boolean;
+}
+
+export interface ApprovalDto {
+  id: string;
+  mission_id: string | null;
+  task_id: string | null;
+  action_type: string;
+  payload: Record<string, unknown>;
+  status: string;
+  created_at: string;
+}
+
+export interface BudgetDto {
+  id: string;
+  scope: string;
+  scope_ref: string;
+  period: string;
+  limit_amount: string;
+  currency: string;
+  hard_stop: boolean;
+  spent?: string;
+}
+
+export interface UsageDto {
+  period: string;
+  model_calls: { count: number; cost_amount: string; tokens_in: number; tokens_out: number };
+  missions_cost_total: string;
+  org_month_model_spend: string;
+  budgets: BudgetDto[];
+  router_configured: boolean;
+}
+
+export interface ProposalDto {
+  id: string;
+  name: string;
+  hypothesis: string;
+  config: Record<string, unknown>;
+  status: string;
+  risk: string;
+  proposed_by: string;
+  created_at: string;
 }
 
 export interface ProviderStatusDto {

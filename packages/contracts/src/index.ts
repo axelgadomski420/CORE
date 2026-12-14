@@ -126,8 +126,101 @@ export const missionSchema = z.object({
   autonomy_level: z.string(),
   cancel_requested_at: z.string().nullable(),
   created_at: z.string(),
+  started_at: z.string().nullable().optional(),
   finished_at: z.string().nullable(),
+  report: z.unknown().nullable().optional(),
 });
+
+// ---------- NEXUS (Phase 3): agents, plans, approvals, budgets, learning ----------
+export const planStepSchema = z.object({
+  key: z.string(),
+  agent_id: z.string(),
+  kind: z.enum(['local', 'provider', 'external_draft']),
+  title: z.string(),
+  requires_approval: z.boolean(),
+  input: z.record(z.string(), z.unknown()),
+});
+
+export const missionPlanSchema = z.object({
+  version: z.literal(1),
+  intent: z.string(),
+  intent_agent: z.string(),
+  matched_keywords: z.array(z.string()),
+  provenance: z.string(),
+  strategy_version: z.number().int(),
+  plan_approved: z.boolean(),
+  cost_estimate: z.object({ amount: z.string(), currency: z.string() }),
+  steps: z.array(planStepSchema),
+});
+
+export const agentContractSchema = z.object({
+  id: z.string(),
+  version: z.string(),
+  role: z.string(),
+  description: z.string(),
+  tools: z.array(z.string()),
+  permissions: z.array(z.string()),
+  timeout_ms: z.number(),
+  max_iterations: z.number(),
+  cost_limit: z.object({ amount: z.number(), currency: z.string() }),
+  success_criteria: z.array(z.string()),
+  runtime_status: z.enum(['active', 'skeleton', 'planned']),
+  provider_phase: z.number().nullable(),
+});
+
+export const decideApprovalSchema = z.object({
+  decision: z.enum(['approved', 'rejected']),
+  note: z.string().max(1000).optional(),
+});
+export type DecideApprovalInput = z.infer<typeof decideApprovalSchema>;
+
+export const upsertBudgetSchema = z.object({
+  scope: z.enum(['org', 'user', 'mission', 'agent']),
+  scope_ref: z.string().max(200).optional(),
+  period: z.enum(['monthly', 'mission', 'total']).default('monthly'),
+  limit_amount: z.string().regex(/^\d+(\.\d{1,4})?$/, 'decimal string expected'),
+  currency: z.enum(['USD', 'PLN', 'EUR']).default('USD'),
+  hard_stop: z.boolean().default(true),
+});
+export type UpsertBudgetInput = z.infer<typeof upsertBudgetSchema>;
+
+export const autonomySettingsSchema = z.object({
+  autonomy_level: z.number().int().min(0).max(5),
+});
+export type AutonomySettingsInput = z.infer<typeof autonomySettingsSchema>;
+
+export const killSwitchSchema = z.object({ active: z.boolean() });
+
+export const createProposalSchema = z.object({
+  name: z.string().min(3).max(200),
+  hypothesis: z.string().max(2000).default(''),
+  // A proposal may only tune the planning strategy config. Budgets,
+  // permissions and security policy are rejected by the schema (strict).
+  config: z
+    .object({
+      critic_enabled: z.boolean().optional(),
+      verify_enabled: z.boolean().optional(),
+      include_search_step: z.boolean().optional(),
+      max_provider_steps: z.number().int().min(0).max(10).optional(),
+    })
+    .strict(),
+  risk: z.string().max(2000).default(''),
+  rollback_plan: z.string().max(2000).default(''),
+});
+export type CreateProposalInput = z.infer<typeof createProposalSchema>;
+
+export const decideProposalSchema = z.object({
+  decision: z.enum(['approved', 'rejected']),
+  note: z.string().max(1000).optional(),
+});
+
+export const modelTestRunSchema = z.object({
+  prompt: z.string().min(1).max(4000),
+  purpose: z.string().min(1).max(80).default('arena_test'),
+  data_class: z.enum(['public', 'user', 'confidential']).default('public'),
+  requires_json: z.boolean().default(false),
+});
+export type ModelTestRunInput = z.infer<typeof modelTestRunSchema>;
 
 // ---------- Projects (foundation) ----------
 export const createProjectSchema = z.object({

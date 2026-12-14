@@ -10,6 +10,7 @@ export const ERROR_CODES = [
   'provider_unavailable',
   'provider_not_configured',
   'approval_required',
+  'kill_switch_active',
   'internal_error',
 ] as const;
 
@@ -36,4 +37,12 @@ export const err = {
   conflict: (message = 'Conflict', details?: Record<string, unknown>) =>
     new ApiError('conflict', message, 409, details),
   rateLimited: (message = 'Too many requests') => new ApiError('rate_limited', message, 429),
+  budgetExceeded: (message = 'Budget exceeded', details?: Record<string, unknown>) =>
+    new ApiError('budget_exceeded', message, 402, details),
+  providerNotConfigured: (message = 'Provider is not configured', details?: Record<string, unknown>) =>
+    new ApiError('provider_not_configured', message, 400, details),
+  approvalRequired: (message = 'Approval is required before this step can run', details?: Record<string, unknown>) =>
+    new ApiError('approval_required', message, 409, details),
+  killSwitchActive: (message = 'The kill switch is active: agent execution is stopped for this organization') =>
+    new ApiError('kill_switch_active', message, 409),
 };

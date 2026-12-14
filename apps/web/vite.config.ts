@@ -17,7 +17,7 @@ export default defineConfig({
       manifest: {
         name: 'RADAR — SEE EVERYTHING THAT MATTERS',
         short_name: 'RADAR',
-        description: 'RADAR — multi-source intelligence platform (Phase 2 Foundation)',
+        description: 'RADAR — multi-source intelligence platform (Phase 3 NEXUS)',
         lang: 'pl',
         theme_color: '#0a0a0e',
         background_color: '#0a0a0e',

@@ -18,7 +18,7 @@ let stopping = false;
 process.on('SIGINT', () => (stopping = true));
 process.on('SIGTERM', () => (stopping = true));
 
-console.log('RADAR worker started (Phase 2 foundation queue)');
+console.log('RADAR worker started (Phase 3 NEXUS queue: mission.run + foundation jobs)');
 await recoverExpiredLeases(db);
 while (!stopping) {
   let worked = false;

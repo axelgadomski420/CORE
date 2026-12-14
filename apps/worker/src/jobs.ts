@@ -1,12 +1,16 @@
 import type pg from 'pg';
+import { runMission, type SqlExecutor } from '@radar/agents';
 
 /**
  * PostgreSQL job queue foundation (ADR-2): claim with FOR UPDATE SKIP LOCKED,
  * lease + heartbeat, cooperative cancellation, bounded attempts with a
- * dead-letter state. Phase 2 registers only foundation handlers:
- *  - 'mission.skeleton': acknowledges a Phase 2 mission skeleton. It does
- *    NOT plan or execute the mission (NEXUS is Phase 3) — it records that
- *    the queue plumbing saw the job and finishes it.
+ * dead-letter state.
+ *  - 'mission.run' (Phase 3): executes/resumes a NEXUS mission via the
+ *    @radar/agents engine. Provider-dependent steps end blocked
+ *    (no_provider); the engine never fabricates results.
+ *  - 'mission.skeleton': Phase 2 legacy acknowledgement, kept so jobs
+ *    created before Phase 3 still drain honestly (it plans/executes
+ *    nothing).
  *  - 'maintenance.cleanup_sessions': deletes expired/revoked sessions
  *    older than 30 days (DATABASE.md §7 retention).
  *  - 'system.ping': internal liveness job used by tests.
@@ -27,6 +31,12 @@ export type JobHandler = (db: pg.Pool, job: JobRow) => Promise<Record<string, un
 
 export const handlers: Record<string, JobHandler> = {
   'system.ping': async () => ({ pong: true }),
+  'mission.run': async (db, job) => {
+    const missionId = job.mission_id ?? (job.payload.mission_id as string | undefined);
+    if (!missionId) throw new Error('mission.run job without mission_id');
+    const result = await runMission(db as unknown as SqlExecutor, missionId);
+    return { ...result };
+  },
   'mission.skeleton': async (db, job) => {
     // Honest no-op beyond bookkeeping: verify the mission still exists and
     // is a draft; never change its status in Phase 2.

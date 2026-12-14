@@ -7,9 +7,9 @@ export function registerSystemRoutes(app: FastifyInstance, db: Db): void {
   app.get('/v1/health', async () => {
     try {
       await db.query('SELECT 1');
-      return { status: 'ok', db: 'ok', phase: 2, services: { api: 'ok', worker: 'external-process' } };
+      return { status: 'ok', db: 'ok', phase: 3, services: { api: 'ok', worker: 'external-process' } };
     } catch {
-      return { status: 'degraded', db: 'unavailable', phase: 2 };
+      return { status: 'degraded', db: 'unavailable', phase: 3 };
     }
   });
 

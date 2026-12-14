@@ -15,6 +15,7 @@ export DATABASE_URL="$TEST_DATABASE_URL"
 
 cleanup() {
   if [ -n "${API_PID:-}" ]; then kill "$API_PID" 2>/dev/null || true; fi
+  if [ -n "${WORKER_PID:-}" ]; then kill "$WORKER_PID" 2>/dev/null || true; fi
   if [ -d "$PGDATA" ]; then su postgres -c "'$PGBIN/pg_ctl' -D '$PGDATA' stop -m fast" >/dev/null 2>&1 || "$PGBIN/pg_ctl" -D "$PGDATA" stop -m fast >/dev/null 2>&1 || true; fi
 }
 trap cleanup EXIT
@@ -48,5 +49,9 @@ for i in $(seq 1 30); do
   if curl -sf http://localhost:4000/v1/health >/dev/null; then break; fi
   sleep 1
 done
+# Phase 3: the worker executes missions over the real queue during smoke.
+DATABASE_URL="$TEST_DATABASE_URL" WORKER_POLL_MS=300 node apps/worker/dist/index.js >/tmp/radar-worker.log 2>&1 &
+WORKER_PID=$!
+sleep 1
 pnpm test:e2e
 echo "ALL LOCAL CHECKS PASSED"
