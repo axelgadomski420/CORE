@@ -106,6 +106,45 @@ export const FORBIDDEN_PERMISSIONS = [
 
 export type RuntimeStatus = 'active' | 'skeleton' | 'planned';
 
+/**
+ * Muse PYRAMID tiers (PIRAMIDA-MUSE.md): every agent contract belongs to
+ * exactly one pyramid tier, which decides which Meta Model API model may
+ * serve its model calls — cheap workers at the base, supervisors in the
+ * middle, the coordinator + CRITIC at the top. The tier is contract DATA
+ * (not a permission): it never widens an agent's tools or budget, and a
+ * tier escalation never bypasses the router's paid gate or data policies.
+ * - worker      -> muse-ember-1.1  (execution: search, extraction, dedupe)
+ * - supervisor  -> muse-spark-1.3  (verification, synthesis, analysis)
+ * - coordinator -> muse-wonder-1.0 (decomposition, CRITIC/RED TEAM, final calls)
+ */
+export type PyramidTier = 'worker' | 'supervisor' | 'coordinator';
+export const PYRAMID_TIERS: readonly PyramidTier[] = ['worker', 'supervisor', 'coordinator'];
+
+export const AGENT_PYRAMID_TIERS: Record<AgentId, PyramidTier> = {
+  ORCHESTRATOR: 'coordinator',
+  PLANNER: 'coordinator',
+  CRITIC: 'coordinator',
+  VERIFY: 'supervisor',
+  SOURCE: 'supervisor',
+  DEEP_RESEARCH: 'supervisor',
+  REPORT: 'supervisor',
+  MEMORY: 'supervisor',
+  LEARNING: 'supervisor',
+  SECURITY: 'supervisor',
+  SEARCH: 'worker',
+  WEB: 'worker',
+  SOCIAL: 'worker',
+  BUSINESS: 'worker',
+  MARKET: 'worker',
+  PRICE: 'worker',
+  DATA: 'worker',
+  DOCUMENTS: 'worker',
+  VISION: 'worker',
+  DUPLICATE: 'worker',
+  WATCH: 'worker',
+  MONITOR: 'worker',
+};
+
 export const agentStepInputSchema = z.object({
   goal: z.string().min(1).max(4000),
   context: z.record(z.string(), z.unknown()).default({}),
@@ -131,6 +170,8 @@ export interface AgentContract {
   maxIterations: number;
   costLimit: { amount: number; currency: 'USD' };
   successCriteria: string[];
+  /** Muse pyramid tier of this agent (see AGENT_PYRAMID_TIERS). */
+  pyramidTier: PyramidTier;
   /** Honest Phase 3 runtime status (ROADMAP §5): active = deterministic
    * local runtime exists; skeleton = local validation/reporting skeleton,
    * provider work blocked; planned = registered only, steps blocked. */
@@ -167,11 +208,16 @@ export function validateAgentContract(contract: AgentContract): void {
   if (contract.maxIterations < 1 || contract.maxIterations > 10) problems.push('maxIterations out of range (1..10)');
   if (contract.costLimit.amount < 0) problems.push('costLimit.amount must be >= 0');
   if (contract.successCriteria.length === 0) problems.push('successCriteria must not be empty');
+  if (!(PYRAMID_TIERS as readonly string[]).includes(contract.pyramidTier)) {
+    problems.push(`unknown pyramid tier '${contract.pyramidTier}'`);
+  } else if (AGENT_PYRAMID_TIERS[contract.id] && contract.pyramidTier !== AGENT_PYRAMID_TIERS[contract.id]) {
+    problems.push(`pyramid tier '${contract.pyramidTier}' does not match the pyramid mapping for ${contract.id} ('${AGENT_PYRAMID_TIERS[contract.id]}')`);
+  }
   if (problems.length > 0) throw new ContractValidationError(contract.id, problems);
 }
 
 function base(
-  partial: Omit<AgentContract, 'inputSchema' | 'outputSchema' | 'version' | 'timeoutMs' | 'maxIterations' | 'costLimit'> &
+  partial: Omit<AgentContract, 'inputSchema' | 'outputSchema' | 'version' | 'timeoutMs' | 'maxIterations' | 'costLimit' | 'pyramidTier'> &
     Partial<Pick<AgentContract, 'timeoutMs' | 'maxIterations' | 'costLimit'>>,
 ): AgentContract {
   return {
@@ -179,6 +225,7 @@ function base(
     timeoutMs: 120_000,
     maxIterations: 3,
     costLimit: { amount: 0.5, currency: 'USD' },
+    pyramidTier: AGENT_PYRAMID_TIERS[partial.id],
     inputSchema: agentStepInputSchema,
     outputSchema: agentStepOutputSchema,
     ...partial,
@@ -458,6 +505,7 @@ export function contractToDto(contract: AgentContract, runtimeStatusOverride?: R
     max_iterations: contract.maxIterations,
     cost_limit: contract.costLimit,
     success_criteria: contract.successCriteria,
+    pyramid_tier: contract.pyramidTier,
     runtime_status: runtimeStatusOverride ?? contract.runtimeStatus,
     provider_phase: contract.providerPhase,
   };

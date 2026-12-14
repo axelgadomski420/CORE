@@ -138,10 +138,14 @@ check('unconfigured keyed adapters are not connected', ['tavily', 'brave', 'exa'
 r = await call('GET', '/v1/agents', undefined, { 'x-organization-id': orgId });
 check('agents registry lists 22 contracts', r.status === 200 && r.json.items.length === 22, JSON.stringify(r.json).slice(0, 200));
 check('agent statuses are honest', r.json.items.find((a) => a.id === 'PLANNER')?.runtime_status === 'active' && r.json.items.find((a) => a.id === 'SEARCH')?.runtime_status === 'skeleton');
+check('agents carry Muse pyramid tiers', r.json.items.find((a) => a.id === 'PLANNER')?.pyramid_tier === 'coordinator' && r.json.items.find((a) => a.id === 'VERIFY')?.pyramid_tier === 'supervisor' && r.json.items.find((a) => a.id === 'SEARCH')?.pyramid_tier === 'worker', JSON.stringify(r.json.items.map((a) => [a.id, a.pyramid_tier])).slice(0, 200));
 
 // 11. Phase 3: model arena is unconfigured without keys (no fake AI)
 r = await call('GET', '/v1/model-arena', undefined, { 'x-organization-id': orgId });
 check('model arena reports unconfigured', r.status === 200 && r.json.status === 'unconfigured', JSON.stringify(r.json));
+check('meta-muse connector is verified_docs_unconfigured without a key', r.json.paid_adapter?.status === 'verified_docs_unconfigured' && r.json.paid_adapter?.pyramid?.worker === 'muse-ember-1.1' && r.json.paid_adapter?.pyramid?.coordinator === 'muse-wonder-1.0', JSON.stringify(r.json.paid_adapter).slice(0, 300));
+r = await call('GET', '/v1/models', undefined, { 'x-organization-id': orgId });
+check('models list shows meta-muse pyramid models as unavailable without a key', r.json.models?.find((m) => m.id === 'muse-ember-1.1')?.available === false && r.json.models?.find((m) => m.id === 'muse-ember-1.1')?.pyramid_tier === 'worker', JSON.stringify(r.json.models).slice(0, 300));
 r = await call('POST', '/v1/model-arena/test-run', { prompt: 'hello' }, { 'x-organization-id': orgId });
 check('test-run refuses with provider_not_configured', r.status === 400 && r.json.error.code === 'provider_not_configured', JSON.stringify(r.json));
 

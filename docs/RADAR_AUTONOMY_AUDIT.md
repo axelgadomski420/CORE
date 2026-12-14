@@ -137,16 +137,26 @@ pozwolą. Interfejs kolejki w workerze jest odseparowany od silnika
 więc adapter Cloudflare Queues może w przyszłości przyjmować joby i wołać ten
 sam silnik bez jego zmiany. Nie deklarujemy Queues/Workflows jako wdrożonych.
 
-**b) Meta Muse Model API (Ember/Spark/Wonder).** W środowisku nie ma
-zweryfikowanej publicznej dokumentacji tego API, klucza ani cennika —
-nie wymyślamy endpointów, nazw modeli jako wywoływalnych ani cen.
-Implementacja w Etapie 3: router ma **tryby** z promptu §7 oraz **slot
-adaptera płatnego `meta-muse` w stanie `unverified`/`unconfigured`**
-(`createMetaMuseAdapter` — `configured: false`, wywołania kończą się
-`provider_not_configured`). Domyślny budżet płatny = **0 USD**; w każdym
-trybie płatne wywołanie przy budżecie 0 jest blokowane po stronie backendu
-(ledger `blocked_budget`/`paid_budget_zero`). Odblokowanie wymaga konfiguracji
-zweryfikowanego dostawcy i osobnej decyzji właściciela (budżet > 0).
+**b) Meta Muse Model API (Ember/Spark/Wonder) — ZWERYFIKOWANE
+(aktualizacja: łącznik Muse / piramida, 2026-12-14).** Slot nie jest już
+`unverified`: dokumentacja i cennik zostały zweryfikowane w oficjalnym
+źródle Meta (dev.meta.ai, sprawdzone 2026-12-14) — base URL
+`https://api.meta.ai/v1`, auth Bearer (env `MODEL_API_KEY`, alias
+`META_MODEL_API_KEY`), endpoint Chat Completions (adapter współdzieli
+abstrakcję OpenAI-compatible), trzy modele Standard z cenami:
+`muse-ember-1.1` 0,07/0,002/0,35, `muse-spark-1.3` 1,25/0,15/4,25,
+`muse-wonder-1.0` 4,00/0,20/20,00 USD za 1M tokenów (in/cached/out).
+Adapter `meta-muse` jest kompletny (katalog = te trzy zweryfikowane
+modele, circuit breaker, ledger bez promptów); warianty `*-contributor`
+są zablokowane w kodzie (trenują na treści) i nigdy nie trafiają do
+katalogu ani wyboru. Pozostałe blokady są właścicielskie, nie techniczne:
+**brak klucza API i billingu** (bez klucza adapter jest uczciwie
+`unconfigured` i nigdy nie wywoływany), **brak decyzji DPA/polityk per
+model** (seed polityk pusty — jak reszta katalogu) oraz **budżet płatny
+0 USD** (wywołania Muse są płatne: blokada `blocked_budget`/
+`paid_budget_zero`, w trybie ZERO_COST modele niedostępne). Projekt:
+`~/workspace/proactivity/radar-muse-piramida-2026-12-14/PIRAMIDA-MUSE.md`;
+opis implementacji: §7.7.
 
 **c) Qdrant.** Odrzucony/odłożony: pgvector działa w obecnej skali (jeden
 tenantowy wolumen wiedzy, Etap 5 dopiero buduje Knowledge). Interfejs
@@ -263,7 +273,8 @@ płatny adapter awaryjny tylko w granicach zatwierdzonego budżetu),
 tylko po osobnej zgodzie — egzekwowane polem budżetu i trybu, nie UI).
 Budżet płatny: `organization_settings.paid_budget_usd`, domyślnie 0;
 egzekwowanie w backendzie routera (blokada przed wywołaniem + ledger z trybem).
-Płatny slot `meta-muse`: `unverified/unconfigured` do czasu weryfikacji (§6b).
+Płatny adapter `meta-muse`: kontrakt zweryfikowany (dev.meta.ai),
+`unconfigured` do czasu dodania klucza przez właściciela (§6b, §7.7).
 Przed dopuszczeniem płatnego modelu do danych `user`/`confidential` wymagany
 wpis w rejestrze zatwierdzeń polityki per model (S11) — Etap 6.
 
@@ -279,6 +290,44 @@ Authentication SDK (sesje/OAuth per aplikacja), Audit API.
 Każda aplikacja kliencka: własna organizacja/przestrzeń danych i uprawnienia;
 brak automatycznego dostępu do całej pamięci RADAR — udostępnianie wyłącznie
 przez zakresy (scopes) zatwierdzone przez właściciela danych.
+
+### 7.7 Łącznik Muse — piramida agentów z nauką na błędach (wdrożone po Etapie 7)
+
+Adapter `meta-muse` (Meta Model API, kontrakt §6b) + piramida tierów
+(`packages/agents/src/pyramid.ts`, dane w kontraktach agentów — bez migracji,
+tier jest daną kodu, nie bazy):
+
+| Tier | Model | Agenci |
+|---|---|---|
+| worker | `muse-ember-1.1` | SEARCH, WEB, SOCIAL, BUSINESS, MARKET, PRICE, DATA, DOCUMENTS, VISION, DUPLICATE, WATCH, MONITOR |
+| supervisor | `muse-spark-1.3` | VERIFY, SOURCE, DEEP_RESEARCH, REPORT, MEMORY, LEARNING, SECURITY |
+| coordinator | `muse-wonder-1.0` | ORCHESTRATOR, PLANNER, CRITIC |
+
+Reguły: (1) wywołanie jest obsługiwane modelem tieru agenta; (2) błąd /
+niska pewność eskaluje następną próbę o tier wyżej — eskalacja jest
+odnotowywana jako próba rozwiązania w Failure Memory i NIGDY nie omija
+paid gate, budżetów ani polityk per model (bramki stosują się ponownie);
+(3) producent ≠ weryfikator — wywołanie VERIFY/CRITIC nie może użyć
+modelu, który wyprodukował wynik, ani modelu z tieru ≤ tieru producenta;
+wynik z tieru coordinator nie ma w piramidzie uprawnionego weryfikatora
+modelowego (Wonder nie weryfikuje własnego raportu) — zostaje weryfikacja
+deterministyczna lub człowiek; (4) modele `*-contributor` zablokowane
+w kodzie globalnie (katalog, wybór, benchmark, bezpośredni chat adaptera).
+
+Sprzężenie z Failure Memory (Etap 4): porażka wywołania modelu (błąd
+providera, timeout, odrzucenie weryfikacji) trafia do Failure Memory
+z fingerprintem obejmującym provider/model/tier (wartości, nie tylko
+nazwy kluczy kontekstu), kontekst sanityzowany, bez treści promptów.
+Anty-powtórka działa też na błędy modeli: ten sam błąd modelu po
+≥2 nieskutecznych próbach blokuje kolejne wywołanie (ledger
+`blocked_policy`/`anti_repeat`) do czasu uzasadnienia retry przez
+użytkownika; wywołania SECURITY są zwolnione jak kroki SECURITY.
+Polityki per model (Etap 6): trzy modele Muse to osobne wpisy rejestru —
+seed pusty (brak zatwierdzonych), confidential wymaga approved + DPA.
+
+Stan uczciwy: bez klucza właściciela adapter jest `unconfigured` (Arena
+pokazuje `verified_docs_unconfigured`), testy przechodzą na fake
+adapterze HTTP; żadne płatne wywołanie nie zostało wykonane.
 
 ### 8. Plan migracji (kolejność etapów nowego promptu)
 
@@ -312,7 +361,9 @@ poniżej zakres rzeczowy:
    (`condition` → `skipped` z powodem w audycie).
 6. Priorytet misji end-to-end (API → rekord → kolejka).
 7. Router: tryby `ZERO_COST`/`EMERGENCY`/`AUTONOMOUS_BUDGET`, slot
-   `meta-muse` unverified, budżet płatny 0 domyślnie, ledger z trybem.
+   `meta-muse` unverified (stan historyczny Etapu 3 — kontrakt zweryfikowany
+   i adapter wdrożony później, patrz §6b i §7.7), budżet płatny 0 domyślnie,
+   ledger z trybem.
 8. Nowe kontrakty agentów: DATA, SOURCE, DUPLICATE, REPORT, MONITOR (22 łącznie);
    SOURCE/DUPLICATE/REPORT mają deterministyczne szkielety lokalne.
 9. Eventy workflow w `audit_logs` (korelacja = mission_id) + `GET /v1/engine/metrics`.

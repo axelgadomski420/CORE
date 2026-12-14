@@ -28,6 +28,13 @@ const envSchema = z.object({
   OPENROUTER_BASE_URL: z.string().url().default('https://openrouter.ai/api/v1'),
   OPENAI_API_KEY: z.string().min(1).optional(),
   OPENAI_BASE_URL: z.string().url().default('https://api.openai.com/v1'),
+  // Meta Model API (Muse pyramid, PIRAMIDA-MUSE.md): the provider's own
+  // env name is MODEL_API_KEY (dev.meta.ai); META_MODEL_API_KEY is accepted
+  // as an alias. Without a key the meta-muse adapter is `unconfigured` and
+  // never called; the models are paid, so the paid gate also applies.
+  MODEL_API_KEY: z.string().min(1).optional(),
+  META_MODEL_API_KEY: z.string().min(1).optional(),
+  MODEL_API_BASE_URL: z.string().url().default('https://api.meta.ai/v1'),
   MODEL_CATALOG_TTL_MS: z.coerce.number().int().min(0).max(3_600_000).default(300_000),
   // Search providers (Stage 5): all optional. Without keys the keyed
   // adapters report 'unconfigured' and are never called; keyless Polish

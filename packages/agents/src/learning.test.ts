@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest';
 import {
   ANTI_REPEAT_EXEMPT_AGENTS,
   failureFingerprint,
+  modelFailureFingerprint,
+  modelStepKey,
   normalizeErrorTemplate,
   sanitizeContext,
   strategyKeyFor,
@@ -74,6 +76,31 @@ describe('normalizeErrorTemplate + failureFingerprint', () => {
     expect(f).not.toContain('jan@example.com');
     expect(f).not.toContain('Sekretny');
     expect(f).not.toContain('hunter2');
+  });
+});
+
+describe('model failure fingerprints (Muse pyramid)', () => {
+  const base = {
+    provider: 'meta-muse',
+    model: 'muse-ember-1.1',
+    tier: 'worker',
+    errorClass: 'provider_unavailable',
+    errorMessage: 'meta-muse chat returned HTTP 503',
+  };
+
+  it('step key and fingerprint are deterministic and include provider/model/tier as values', () => {
+    expect(modelStepKey('meta-muse', 'muse-ember-1.1')).toBe('model:meta-muse/muse-ember-1.1');
+    const f1 = modelFailureFingerprint(base);
+    expect(modelFailureFingerprint(base)).toBe(f1);
+    expect(f1).toMatch(/^[0-9a-f]{64}$/);
+    // Same error on a different tier or model is a DIFFERENT failure.
+    expect(modelFailureFingerprint({ ...base, tier: 'supervisor' })).not.toBe(f1);
+    expect(modelFailureFingerprint({ ...base, model: 'muse-spark-1.3' })).not.toBe(f1);
+    expect(modelFailureFingerprint({ ...base, provider: 'openrouter' })).not.toBe(f1);
+    expect(modelFailureFingerprint({ ...base, errorClass: 'timeout' })).not.toBe(f1);
+    // Numbers in the message are normalized (same class, same fingerprint).
+    expect(modelFailureFingerprint({ ...base, errorMessage: 'meta-muse chat returned HTTP 503 after 1200 ms' })).not.toBe(f1);
+    expect(modelFailureFingerprint({ ...base, errorMessage: 'meta-muse chat returned HTTP 503' })).toBe(f1);
   });
 });
 

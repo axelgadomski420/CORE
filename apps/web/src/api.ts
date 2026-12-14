@@ -290,6 +290,7 @@ export interface AgentDto {
   max_iterations: number;
   cost_limit: { amount: number; currency: string };
   success_criteria: string[];
+  pyramid_tier: 'worker' | 'supervisor' | 'coordinator';
   runtime_status: 'active' | 'skeleton' | 'planned';
   provider_phase: number | null;
   enabled: boolean;

@@ -20,6 +20,23 @@ interface ArenaDto {
   benchmarks_note: string;
   benchmarks?: { results_total: number; succeeded: number; last_run_at: string | null };
   policies?: { approved: number; pending: number; denied: number };
+  paid_adapter?: {
+    provider: string;
+    status: string;
+    note: string;
+    pyramid?: Record<string, string>;
+    models?: { id: string; pyramid_tier: string | null }[];
+  };
+}
+
+/** Pyramid tier of a meta-muse model (client-side mirror of the verified
+ * contract; other providers' models have no pyramid tier). */
+function pyramidTierOf(provider: string, modelRef: string): string | null {
+  if (provider !== 'meta-muse') return null;
+  if (modelRef === 'muse-ember-1.1') return 'worker';
+  if (modelRef === 'muse-spark-1.3') return 'supervisor';
+  if (modelRef === 'muse-wonder-1.0') return 'coordinator';
+  return null;
 }
 
 interface AutonomyDto {
@@ -155,6 +172,15 @@ export function AgentsPage(props: { locale: Locale }) {
                 <div style={{ fontSize: 12, marginTop: 6 }}>
                   {pl ? 'Narzędzia' : 'Tools'}: {a.tools.join(', ') || '—'} · {pl ? 'limit kosztu kroku' : 'step cost limit'}: {a.cost_limit.amount} {a.cost_limit.currency} · timeout {a.timeout_ms} ms · max {a.max_iterations} iter.
                 </div>
+                <div style={{ fontSize: 12, marginTop: 4 }}>
+                  {pl ? 'Piramida Muse' : 'Muse pyramid'}: <strong>{a.pyramid_tier}</strong>
+                  {' · '}
+                  {a.pyramid_tier === 'worker'
+                    ? 'muse-ember-1.1'
+                    : a.pyramid_tier === 'supervisor'
+                      ? 'muse-spark-1.3'
+                      : 'muse-wonder-1.0'}
+                </div>
               </div>
             ))}
           </div>
@@ -178,6 +204,16 @@ export function AgentsPage(props: { locale: Locale }) {
             <p style={{ fontSize: 13, color: 'var(--radar-muted)' }}>
               {pl ? 'Strategia' : 'Strategy'}: {arena.strategy.join(' → ')} · {pl ? 'wywołań w ledgerze' : 'ledger calls'}: {arena.model_calls_total}
             </p>
+            {arena.paid_adapter ? (
+              <p style={{ fontSize: 13, color: 'var(--radar-muted)' }}>
+                Meta Model API (meta-muse): <strong>{arena.paid_adapter.status}</strong>
+                {arena.paid_adapter.models
+                  ? ` · ${arena.paid_adapter.models.map((m) => `${m.id} (${pl ? 'piramida' : 'pyramid'}: ${m.pyramid_tier ?? '—'})`).join(' · ')}`
+                  : ''}
+                <br />
+                {arena.paid_adapter.note}
+              </p>
+            ) : null}
             <p style={{ fontSize: 13, color: 'var(--radar-muted)' }}>{arena.benchmarks_note}</p>
             {arena.benchmarks ? (
               <p style={{ fontSize: 13 }}>
@@ -236,6 +272,9 @@ export function AgentsPage(props: { locale: Locale }) {
                     <tr key={`${s.provider}/${s.modelRef}`}>
                       <td style={{ padding: '4px 8px' }}>
                         {s.provider}/{s.modelRef}
+                        {pyramidTierOf(s.provider, s.modelRef ?? '')
+                          ? <div style={{ fontSize: 12 }}>{pl ? 'piramida Muse' : 'Muse pyramid'}: {pyramidTierOf(s.provider, s.modelRef ?? '')}</div>
+                          : null}
                         {s.excluded_reason ? <div style={{ color: 'var(--radar-warning)', fontSize: 12 }}>{s.excluded_reason}</div> : null}
                       </td>
                       <td style={{ padding: '4px 8px' }}>

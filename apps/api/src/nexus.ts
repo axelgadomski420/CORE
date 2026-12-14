@@ -1,6 +1,7 @@
 import {
   BudgetExceededError,
   ModelRouter,
+  checkModelAntiRepeat,
   computeModelStats,
   createMetaMuseAdapter,
   createOpenAiAdapter,
@@ -10,8 +11,10 @@ import {
   insertModelCall,
   planningStrategyConfigSchema,
   rankModels,
+  recordModelFailure,
   DEFAULT_STRATEGY_CONFIG,
   type LedgerEntry,
+  type ModelFailureInfo,
   type ModelInfo,
   type ModelPolicy,
   type ModelStats,
@@ -331,6 +334,43 @@ export function buildRouter(
       }
     }
   };
+  // Failure Memory wiring for model calls (Muse pyramid): every failed
+  // call is recorded (fingerprinted per provider/model/tier, sanitized,
+  // no prompt content), and Failure Memory is consulted BEFORE a call —
+  // a repeatedly failing model is blocked until a user justifies a retry.
+  const failureHook = async (info: ModelFailureInfo): Promise<void> => {
+    try {
+      await recordModelFailure(db, {
+        organizationId: ctx.organizationId,
+        agentId: info.agentId ?? ctx.agentId ?? undefined,
+        provider: info.provider,
+        model: info.model,
+        tier: info.tier,
+        errorClass: info.errorClass,
+        errorMessage: info.errorMessage,
+        missionId: ctx.missionId ?? null,
+        durationMs: info.latencyMs,
+        escalatedFromTier: info.escalatedFromTier ?? null,
+        escalatedToTier: info.escalatedToTier ?? null,
+      });
+    } catch {
+      /* Failure Memory must never break a model call */
+    }
+  };
+  const antiRepeatCheck = async (model: ModelInfo, req: { agentId?: string }) => {
+    try {
+      const verdict = await checkModelAntiRepeat(db, {
+        organizationId: ctx.organizationId,
+        agentId: req.agentId ?? ctx.agentId ?? undefined,
+        provider: model.provider,
+        model: model.id,
+      });
+      return verdict.blocked ? { blocked: true, reason: verdict.reason ?? 'anti_repeat' } : { blocked: false };
+    } catch {
+      return { blocked: false };
+    }
+  };
+  const metaApiKey = env.MODEL_API_KEY ?? env.META_MODEL_API_KEY;
   return new ModelRouter({
     adapters: [
       createOpenRouterAdapter({
@@ -341,15 +381,21 @@ export function buildRouter(
         ...(env.OPENAI_API_KEY ? { apiKey: env.OPENAI_API_KEY } : {}),
         baseUrl: env.OPENAI_BASE_URL,
       }),
-      // Paid fallback slot (Autonomy prompt §7): unverified/unconfigured —
-      // never queried (not configured), never called. See router.ts.
-      createMetaMuseAdapter(),
+      // Meta Model API (Muse pyramid): verified contract (dev.meta.ai) —
+      // three paid Standard models. Without MODEL_API_KEY the adapter is
+      // unconfigured: never queried, never called. See router.ts.
+      createMetaMuseAdapter({
+        ...(metaApiKey ? { apiKey: metaApiKey } : {}),
+        baseUrl: env.MODEL_API_BASE_URL,
+      }),
     ],
     mode: routerSettings.mode,
     paidBudgetUsd: routerSettings.paidBudgetUsd,
     catalogTtlMs: env.MODEL_CATALOG_TTL_MS,
     budgetGuard: makeBudgetGuard(db, ctx.organizationId, ctx.missionId, ctx.agentId),
     policyCheck: makePolicyCheck(db, ctx.organizationId),
+    failureHook,
+    antiRepeatCheck,
     ...(opts.modelScores ? { modelScores: opts.modelScores } : {}),
     ledger,
   });

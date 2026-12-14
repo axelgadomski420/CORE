@@ -17,6 +17,11 @@
  *   ProviderNotConfiguredError and missions run in no-AI mode.
  */
 
+import type { PyramidTier } from './contracts.js';
+import { escalateTier, isVerificationCandidate, pyramidTierForModel, tierEscalationNote, type ProducerRef } from './pyramid.js';
+
+export type { ProducerRef };
+
 /** 'user' is the historical name of the internal data class (Stage 6
  * policies normalize both to 'internal'; see policies.ts). */
 export type DataClass = 'public' | 'internal' | 'user' | 'confidential';
@@ -46,6 +51,10 @@ export interface ModelInfo {
   /** USD per token, as published by the provider catalog (strings parsed). */
   promptPricePerToken: number;
   completionPricePerToken: number;
+  /** USD per cached-input token when the provider publishes one
+   * (Meta Model API does); informational — cost is priced from
+   * prompt/completion prices, never from invented numbers. */
+  cachedPromptPricePerToken?: number;
   free: boolean;
   capabilities: { toolCalling: boolean; jsonSchema: boolean; multimodal: boolean };
 }
@@ -64,6 +73,18 @@ export interface ChatRequest {
   requiresTools?: boolean;
   /** Deterministic output validation (VALIDATION stage gate). */
   validate?: (text: string) => boolean;
+  /** Agent owning this call (ledger + Failure Memory attribution). */
+  agentId?: string;
+  /** Muse pyramid tier for this call (pyramid.ts): restricts the pool to
+   * the tier's model; on failure/low confidence the next attempt
+   * escalates one tier up, inside all the usual gates. */
+  pyramidTier?: PyramidTier;
+  /** Set for VERIFY/CRITIC calls: the model that produced the output
+   * being verified. Producer != verifier is enforced in candidate
+   * selection (the verifier must be a different model above the
+   * producer's tier). */
+  producer?: ProducerRef;
+  verification?: boolean;
 }
 
 export interface ChatResult {
@@ -177,6 +198,16 @@ function toModelInfo(provider: string, raw: RawModel): ModelInfo | null {
   };
 }
 
+/**
+ * Contributor-mode models (e.g. `muse-spark-1.3-contributor`) train on
+ * the content of prompts and responses. They are BLOCKED in RADAR —
+ * never selectable, never in any catalog the router returns — for every
+ * data class, not only confidential (PIRAMIDA-MUSE.md).
+ */
+export function isContributorModelId(modelId: string): boolean {
+  return modelId.toLowerCase().includes('contributor');
+}
+
 /** Shared OpenAI-compatible chat/completions adapter. */
 export class OpenAiCompatibleAdapter implements ModelProviderAdapter {
   constructor(
@@ -196,7 +227,9 @@ export class OpenAiCompatibleAdapter implements ModelProviderAdapter {
     const res = await this.fetchFn(`${this.baseUrl}/models`, { headers });
     if (res.status !== 200) throw new ProviderUnavailableError(`${this.id} /models returned HTTP ${res.status}`);
     const body = (await res.json()) as { data?: RawModel[] };
-    return (body.data ?? []).map((m) => toModelInfo(this.id, m)).filter((m): m is ModelInfo => m !== null);
+    return (body.data ?? [])
+      .map((m) => toModelInfo(this.id, m))
+      .filter((m): m is ModelInfo => m !== null && !isContributorModelId(m.id));
   }
 
   async chat(modelId: string, req: ChatRequest, timeoutMs: number): Promise<Omit<ChatResult, 'stage' | 'selectionReason'>> {
@@ -254,31 +287,100 @@ export function createOpenAiAdapter(opts: { apiKey?: string; baseUrl?: string; f
 }
 
 /**
- * Meta Muse Model API — PAID FALLBACK SLOT (Autonomy prompt §7).
+ * Meta Muse Model API — FULL CONNECTOR (PIRAMIDA-MUSE.md).
  *
- * UNVERIFIED / UNCONFIGURED: this environment has no verified public API
- * documentation, API key or pricing for a Meta Muse model API, so no
- * endpoint, model name or price is invented here. The slot exists so the
- * router's mode/budget machinery has a designated paid adapter; it is
- * never `configured`, its catalog is never queried, and every chat attempt
- * ends with provider_not_configured. Enabling it requires a verified
- * provider integration and a separate owner decision (paid budget > 0).
+ * VERIFIED CONTRACT (dev.meta.ai, checked 2026-12-14): base URL
+ * https://api.meta.ai/v1, Bearer API key (env MODEL_API_KEY; the API
+ * layer also accepts META_MODEL_API_KEY), OpenAI-compatible Chat
+ * Completions endpoint, and exactly three Standard models forming the
+ * agent pyramid, with published pay-as-you-go pricing:
+ * - muse-ember-1.1  (worker tier)      $0.07 in / $0.002 cached / $0.35 out per 1M
+ * - muse-spark-1.3  (supervisor tier)  $1.25 in / $0.15  cached / $4.25 out per 1M
+ * - muse-wonder-1.0 (coordinator tier) $4.00 in / $0.20  cached / $20.00 out per 1M
+ * These three IDs/prices are the verified provider contract itself — not
+ * a hardcoded foreign catalog; other providers' catalogs stay dynamic.
+ *
+ * All three models are PAID: the paid gate applies unchanged (blocked at
+ * paid budget 0, unavailable in ZERO_COST mode). Without a key the
+ * adapter is honestly `unconfigured`: the router never queries it and
+ * chat ends with provider_not_configured. Contributor variants are
+ * blocked in code (they train on content) — see isContributorModelId.
  */
-export const META_MUSE_VERIFICATION_STATUS = 'unverified' as const;
+export const META_MUSE_VERIFICATION_STATUS = 'verified_docs' as const;
+export const META_MUSE_API_BASE_URL = 'https://api.meta.ai/v1';
 
-export function createMetaMuseAdapter(): ModelProviderAdapter {
-  return {
-    id: 'meta-muse',
-    configured: false,
-    async listModels(): Promise<ModelInfo[]> {
-      throw new ProviderUnavailableError(
-        'meta-muse adapter is unverified: no verified public API documentation, key or pricing in this environment',
+const PER_MILLION = 1_000_000;
+
+export const META_MUSE_MODELS: ModelInfo[] = [
+  {
+    id: 'muse-ember-1.1',
+    provider: 'meta-muse',
+    name: 'Muse Ember 1.1',
+    promptPricePerToken: 0.07 / PER_MILLION,
+    cachedPromptPricePerToken: 0.002 / PER_MILLION,
+    completionPricePerToken: 0.35 / PER_MILLION,
+    free: false,
+    capabilities: { toolCalling: true, jsonSchema: true, multimodal: false },
+  },
+  {
+    id: 'muse-spark-1.3',
+    provider: 'meta-muse',
+    name: 'Muse Spark 1.3 (Standard)',
+    promptPricePerToken: 1.25 / PER_MILLION,
+    cachedPromptPricePerToken: 0.15 / PER_MILLION,
+    completionPricePerToken: 4.25 / PER_MILLION,
+    free: false,
+    capabilities: { toolCalling: true, jsonSchema: true, multimodal: false },
+  },
+  {
+    id: 'muse-wonder-1.0',
+    provider: 'meta-muse',
+    name: 'Muse Wonder 1.0',
+    contextWindow: 1_048_576,
+    promptPricePerToken: 4.0 / PER_MILLION,
+    cachedPromptPricePerToken: 0.2 / PER_MILLION,
+    completionPricePerToken: 20.0 / PER_MILLION,
+    free: false,
+    capabilities: { toolCalling: true, jsonSchema: true, multimodal: true },
+  },
+];
+
+export class MetaMuseAdapter implements ModelProviderAdapter {
+  readonly id = 'meta-muse';
+  private readonly inner: OpenAiCompatibleAdapter;
+
+  constructor(opts: { apiKey?: string; baseUrl?: string; fetchFn?: FetchFn } = {}) {
+    this.inner = new OpenAiCompatibleAdapter('meta-muse', opts.baseUrl ?? META_MUSE_API_BASE_URL, opts.apiKey, opts.fetchFn);
+  }
+
+  get configured(): boolean {
+    return this.inner.configured;
+  }
+
+  /** The verified static contract: exactly the three Standard pyramid
+   * models. Contributor variants are filtered out even if this list is
+   * ever extended from a live catalog. */
+  async listModels(): Promise<ModelInfo[]> {
+    return META_MUSE_MODELS.filter((m) => !isContributorModelId(m.id)).map((m) => ({ ...m, capabilities: { ...m.capabilities } }));
+  }
+
+  async chat(modelId: string, req: ChatRequest, timeoutMs: number): Promise<Omit<ChatResult, 'stage' | 'selectionReason'>> {
+    if (isContributorModelId(modelId)) {
+      throw new DataPolicyError(
+        `Contributor model '${modelId}' is blocked: contributor mode trains on prompt/response content and is never used in RADAR`,
       );
-    },
-    async chat(): Promise<never> {
-      throw new ProviderNotConfiguredError('meta-muse');
-    },
-  };
+    }
+    if (!META_MUSE_MODELS.some((m) => m.id === modelId)) {
+      throw new ProviderUnavailableError(`meta-muse model '${modelId}' is not part of the verified Meta Model API contract`);
+    }
+    // Delegates to the shared Chat Completions adapter: without a key it
+    // throws ProviderNotConfiguredError before any network call.
+    return this.inner.chat(modelId, req, timeoutMs);
+  }
+}
+
+export function createMetaMuseAdapter(opts: { apiKey?: string; baseUrl?: string; fetchFn?: FetchFn } = {}): MetaMuseAdapter {
+  return new MetaMuseAdapter(opts);
 }
 
 export function estimateTokens(text: string): number {
@@ -323,8 +425,43 @@ export class CircuitBreaker {
   }
 }
 
+/** A failed model call, reported to the Failure Memory hook (metadata
+ * only — never prompt content). errorClass is stable for fingerprinting:
+ * provider errors, timeouts and verification rejections are distinct
+ * failure classes in Failure Memory. */
+export interface ModelFailureInfo {
+  provider: string;
+  model: string;
+  /** Pyramid tier of the failed model (null for non-pyramid models). */
+  tier: PyramidTier | null;
+  stage: StrategyStage;
+  errorClass: 'provider_unavailable' | 'provider_error' | 'timeout' | 'validation_rejected';
+  errorMessage: string;
+  purpose: string;
+  agentId?: string;
+  latencyMs: number;
+  /** Tier-escalation attempt recorded with this failure, when the router
+   * escalated (or will escalate) the retry one tier up. */
+  escalatedFromTier?: PyramidTier | null;
+  escalatedToTier?: PyramidTier | null;
+}
+
 export interface RouterOptions {
   adapters: ModelProviderAdapter[];
+  /** Failure Memory hook (Learning Engine): called for every failed
+   * model call (provider error, timeout, validation rejection). The API
+   * layer wires it to recordModelFailure; a throwing hook never breaks
+   * the call path. */
+  failureHook?: (info: ModelFailureInfo) => Promise<void> | void;
+  /** Failure Memory anti-repeat check, consulted BEFORE a model call:
+   * return blocked when this model already failed repeatedly in
+   * comparable conditions without a retry justification. A blocked model
+   * is skipped (ledger: blocked_policy / anti_repeat); the check never
+   * bypasses the paid gate or data policies — it only adds a block. */
+  antiRepeatCheck?: (
+    model: ModelInfo,
+    req: ChatRequest,
+  ) => Promise<{ blocked: boolean; reason?: string } | boolean> | { blocked: boolean; reason?: string } | boolean;
   /** Cost mode (default ZERO_COST). See RouterMode docs. */
   mode?: RouterMode;
   /** Owner-approved paid budget in USD for this router's lifetime scope
@@ -425,7 +562,9 @@ export class ModelRouter {
       }
       attempted += 1;
       try {
-        const models = await adapter.listModels();
+        // Contributor models are blocked globally (they train on
+        // content): even a custom adapter cannot surface one.
+        const models = (await adapter.listModels()).filter((m) => !isContributorModelId(m.id));
         this.catalogCache.set(adapter.id, { fetchedAt: this.now(), models });
         all.push(...models);
       } catch {
@@ -462,15 +601,23 @@ export class ModelRouter {
       .map((x) => x.m);
   }
 
-  /** Candidate models for a stage, cheapest first, capability-filtered. */
-  private candidates(models: ModelInfo[], req: ChatRequest, stage: StrategyStage): ModelInfo[] {
+  /** Candidate models for a stage, cheapest first, capability-filtered.
+   * `pyramidTier` (the request's current tier, possibly escalated) further
+   * restricts the pool to that tier's pyramid model. */
+  private candidates(models: ModelInfo[], req: ChatRequest, stage: StrategyStage, pyramidTier?: PyramidTier): ModelInfo[] {
     const dataClass = req.dataClass ?? 'public';
     const fitting = models.filter((m) => {
+      if (isContributorModelId(m.id)) return false; // blocked globally, every data class
       if (req.requiresTools && !m.capabilities.toolCalling) return false;
       if (req.requiresJson && !m.capabilities.jsonSchema) return false;
       // MODEL_ROUTING §2: confidential data never goes to free models
       // (no verified DPA for the free tier) — paid/BYOK or refusal.
       if (dataClass === 'confidential' && m.free) return false;
+      // Muse pyramid: the call is served by its tier's model only.
+      if (pyramidTier && pyramidTierForModel(m) !== pyramidTier) return false;
+      // Producer != verifier: a verification call never uses the model
+      // that produced the output, nor any model at/below its tier.
+      if (req.verification && req.producer && !isVerificationCandidate(m, req.producer)) return false;
       return true;
     });
     const byCost = (a: ModelInfo, b: ModelInfo) => a.promptPricePerToken + a.completionPricePerToken - (b.promptPricePerToken + b.completionPricePerToken);
@@ -593,9 +740,50 @@ export class ModelRouter {
     let lastValidationFailure: string | null = null;
     let attemptedAny = false;
     let policyDeniedReason: string | null = null;
+    let antiRepeatReason: string | null = null;
+    // Muse pyramid: the effective tier starts at the requested tier and
+    // escalates one level up after a failure / validation rejection. The
+    // escalation is recorded with the failure (Failure Memory attempt)
+    // and the escalated call passes ALL gates again — escalation never
+    // bypasses the paid gate, budgets or data policies.
+    let effectiveTier: PyramidTier | undefined = req.pyramidTier;
+    let escalatedFromTier: PyramidTier | null = null;
+    const noteFailure = async (
+      model: ModelInfo,
+      stage: StrategyStage,
+      errorClass: ModelFailureInfo['errorClass'],
+      errorMessage: string,
+      latencyMs: number,
+    ): Promise<void> => {
+      if (!this.opts.failureHook) return;
+      const tier = pyramidTierForModel(model);
+      const escalatedToTier = effectiveTier ? escalateTier(effectiveTier) : null;
+      try {
+        await this.opts.failureHook({
+          provider: model.provider,
+          model: model.id,
+          tier,
+          stage,
+          errorClass,
+          errorMessage,
+          purpose: req.purpose,
+          ...(req.agentId ? { agentId: req.agentId } : {}),
+          latencyMs,
+          ...(escalatedToTier
+            ? { escalatedFromTier: effectiveTier ?? null, escalatedToTier }
+            : {}),
+        });
+      } catch {
+        /* Failure Memory must never break a model call */
+      }
+      if (escalatedToTier && effectiveTier) {
+        escalatedFromTier = effectiveTier;
+        effectiveTier = escalatedToTier;
+      }
+    };
 
     for (const stage of STAGE_ORDER) {
-      const pool = this.candidates(models, req, stage);
+      const pool = this.candidates(models, req, stage, effectiveTier);
       if (pool.length === 0) continue;
       // Escalation stages run after a validation failure — or when no
       // earlier stage could attempt any model at all (e.g. no free model
@@ -613,6 +801,37 @@ export class ModelRouter {
         if (policyReason) {
           policyDeniedReason = policyReason;
           continue;
+        }
+        // Failure Memory anti-repeat (Learning Engine): a model that
+        // already failed repeatedly in comparable conditions is skipped
+        // BEFORE any call, until a user records a retry justification.
+        if (this.opts.antiRepeatCheck) {
+          let antiRepeatBlocked = false;
+          let antiRepeatWhy: string | undefined;
+          try {
+            const verdict = await this.opts.antiRepeatCheck(model, req);
+            antiRepeatBlocked = typeof verdict === 'boolean' ? verdict : verdict.blocked;
+            antiRepeatWhy = typeof verdict === 'object' ? verdict.reason : undefined;
+          } catch {
+            antiRepeatBlocked = false; // a broken check must not fabricate a block
+          }
+          if (antiRepeatBlocked) {
+            antiRepeatReason = antiRepeatWhy ?? 'anti_repeat: model blocked by Failure Memory';
+            await ledger({
+              provider: adapter.id,
+              model: model.id,
+              purpose: req.purpose,
+              stage,
+              status: 'blocked_policy',
+              tokensIn: 0,
+              tokensOut: 0,
+              costAmount: 0,
+              latencyMs: 0,
+              errorCode: 'anti_repeat',
+              selectionReason: antiRepeatReason,
+            });
+            continue;
+          }
         }
         const estimate = estimateCost(model, tokensInEstimate, maxTokensOut);
         // Paid gate (backend-enforced, every mode): a paid model is never
@@ -657,6 +876,8 @@ export class ModelRouter {
         const scoreInfo = this.opts.modelScores?.get(`${model.provider}/${model.id}`);
         const reason =
           `stage=${stage}; cheapest fitting model for purpose=${req.purpose} (data_class=${req.dataClass ?? 'public'})` +
+          (pyramidTierForModel(model) ? `; pyramid_tier=${pyramidTierForModel(model)}` : '') +
+          (escalatedFromTier && effectiveTier ? `; ${tierEscalationNote(escalatedFromTier, effectiveTier)}` : '') +
           (scoreInfo?.sufficient && scoreInfo.score !== null ? `; ledger_score=${scoreInfo.score.toFixed(3)}` : '; ledger_score=insufficient_data');
         attemptedAny = true;
         try {
@@ -677,6 +898,9 @@ export class ModelRouter {
               errorCode: 'validation_failed',
               selectionReason: reason,
             });
+            // A validation rejection is a model failure: it goes to
+            // Failure Memory and escalates the pyramid tier.
+            await noteFailure(model, stage, 'validation_rejected', lastValidationFailure, result.latencyMs);
             continue; // escalate to the next stage/model
           }
           await ledger({
@@ -709,12 +933,28 @@ export class ModelRouter {
             errorCode: e instanceof ProviderUnavailableError ? 'provider_unavailable' : 'provider_error',
           });
           lastValidationFailure = e instanceof Error ? e.message : 'provider error';
+          // Provider errors and timeouts are model failures too: they go
+          // to Failure Memory (fingerprinted per provider/model/tier).
+          await noteFailure(
+            model,
+            stage,
+            e instanceof Error && e.name === 'AbortError'
+              ? 'timeout'
+              : e instanceof ProviderUnavailableError
+                ? 'provider_unavailable'
+                : 'provider_error',
+            lastValidationFailure,
+            0,
+          );
         }
       }
     }
 
     if (!attemptedAny && policyDeniedReason) {
       throw new DataPolicyError(policyDeniedReason);
+    }
+    if (!attemptedAny && antiRepeatReason) {
+      throw new ProviderUnavailableError(antiRepeatReason);
     }
     if ((req.dataClass ?? 'public') === 'confidential' && models.every((m) => m.free)) {
       throw new DataPolicyError('Confidential data cannot be sent to free models (no verified DPA); configure a paid/BYOK provider or a local model.');
@@ -738,6 +978,11 @@ export class ModelRouter {
    * written to the ledger with the request's purpose.
    */
   async benchmarkCall(model: ModelInfo, req: ChatRequest): Promise<Omit<ChatResult, 'selectionReason'> & { stage: StrategyStage }> {
+    if (isContributorModelId(model.id)) {
+      throw new DataPolicyError(
+        `Contributor model '${model.id}' is blocked: contributor mode trains on prompt/response content and is never used in RADAR`,
+      );
+    }
     const ledger = async (entry: LedgerEntry): Promise<void> => {
       await this.opts.ledger?.({ ...entry, mode: this.mode });
     };
@@ -819,6 +1064,28 @@ export class ModelRouter {
         latencyMs: 0,
         errorCode: e instanceof ProviderUnavailableError ? 'provider_unavailable' : e instanceof Error && e.name === 'AbortError' ? 'timeout' : 'provider_error',
       });
+      if (this.opts.failureHook) {
+        try {
+          await this.opts.failureHook({
+            provider: model.provider,
+            model: model.id,
+            tier: pyramidTierForModel(model),
+            stage,
+            errorClass:
+              e instanceof Error && e.name === 'AbortError'
+                ? 'timeout'
+                : e instanceof ProviderUnavailableError
+                  ? 'provider_unavailable'
+                  : 'provider_error',
+            errorMessage: e instanceof Error ? e.message : 'provider error',
+            purpose: req.purpose,
+            ...(req.agentId ? { agentId: req.agentId } : {}),
+            latencyMs: 0,
+          });
+        } catch {
+          /* Failure Memory must never break a model call */
+        }
+      }
       throw e;
     }
   }

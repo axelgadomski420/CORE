@@ -114,6 +114,10 @@ export interface RecordFailureInput {
   kind: string;
   errorClass: string;
   errorMessage: string;
+  /** Precomputed fingerprint (model failures include provider/model/tier
+   * VALUES in the fingerprint material — see modelFailureFingerprint).
+   * When absent, the step fingerprint (key names only) is used. */
+  fingerprintOverride?: string;
   missionId?: string | null;
   taskId?: string | null;
   modelRef?: string | null;
@@ -141,13 +145,15 @@ export interface RecordFailureResult {
  * audit event. Returns the failure identity.
  */
 export async function recordFailure(db: SqlExecutor, input: RecordFailureInput): Promise<RecordFailureResult> {
-  const fingerprint = failureFingerprint({
-    agentId: input.agentId,
-    stepKey: input.stepKey,
-    errorClass: input.errorClass,
-    errorMessage: input.errorMessage,
-    context: input.context,
-  });
+  const fingerprint =
+    input.fingerprintOverride ??
+    failureFingerprint({
+      agentId: input.agentId,
+      stepKey: input.stepKey,
+      errorClass: input.errorClass,
+      errorMessage: input.errorMessage,
+      context: input.context,
+    });
   const strategyKey = strategyKeyFor(input.agentId, input.stepKey, input.kind);
   const template = normalizeErrorTemplate(input.errorMessage);
   const context = (sanitizeContext({
@@ -305,4 +311,113 @@ export async function checkAntiRepeat(
       `'${row.error_class}' in comparable conditions and has no retry justification. ` +
       'Record a retry justification on the failure record to run it again.',
   };
+}
+
+// ---------------------------------------------------------------------------
+// MODEL FAILURES (Muse pyramid, PIRAMIDA-MUSE.md): a failed model call —
+// provider error, timeout, verification rejection — is a Failure Memory
+// record of its own, so anti-repeat and the learning cycle apply to model
+// behaviour, not only to mission steps. The fingerprint includes the
+// provider, the model AND the pyramid tier as VALUES (unlike step
+// fingerprints, which fingerprint context key names only): the same error
+// on Ember and on Wonder is a different failure. Context is sanitized by
+// recordFailure as usual and never contains prompt content (the router
+// hook passes metadata only).
+// ---------------------------------------------------------------------------
+
+export type ModelErrorClass = 'provider_unavailable' | 'provider_error' | 'timeout' | 'validation_rejected';
+
+/** Step key under which a model's failures are recorded. */
+export function modelStepKey(provider: string, model: string): string {
+  return `model:${provider}/${model}`;
+}
+
+/** Deterministic fingerprint of a model failure: provider + model +
+ * pyramid tier + error class + normalized error template. */
+export function modelFailureFingerprint(input: {
+  provider: string;
+  model: string;
+  tier?: string | null;
+  errorClass: string;
+  errorMessage: string;
+}): string {
+  const material = [
+    'model',
+    input.provider,
+    input.model,
+    input.tier ?? 'none',
+    input.errorClass,
+    normalizeErrorTemplate(input.errorMessage),
+  ].join('|');
+  return createHash('sha256').update(material).digest('hex');
+}
+
+export interface RecordModelFailureInput {
+  organizationId: string;
+  /** Agent that owned the call; defaults to the router pseudo-agent. The
+   * anti-repeat SECURITY exemption applies when this is 'SECURITY'. */
+  agentId?: string;
+  provider: string;
+  model: string;
+  tier?: string | null;
+  errorClass: ModelErrorClass;
+  errorMessage: string;
+  missionId?: string | null;
+  durationMs?: number;
+  costAmount?: number;
+  /** Tier escalation attempted/planned for the retry (recorded as part of
+   * the failure context and the attempt evidence). */
+  escalatedFromTier?: string | null;
+  escalatedToTier?: string | null;
+}
+
+export async function recordModelFailure(db: SqlExecutor, input: RecordModelFailureInput): Promise<RecordFailureResult> {
+  const agentId = input.agentId ?? 'MODEL_ROUTER';
+  const fingerprint = modelFailureFingerprint({
+    provider: input.provider,
+    model: input.model,
+    tier: input.tier ?? null,
+    errorClass: input.errorClass,
+    errorMessage: input.errorMessage,
+  });
+  return recordFailure(db, {
+    organizationId: input.organizationId,
+    agentId,
+    stepKey: modelStepKey(input.provider, input.model),
+    kind: 'model_call',
+    errorClass: input.errorClass,
+    errorMessage: input.errorMessage,
+    missionId: input.missionId ?? null,
+    modelRef: `${input.provider}/${input.model}`,
+    fingerprintOverride: fingerprint,
+    durationMs: input.durationMs ?? 0,
+    costAmount: input.costAmount ?? 0,
+    context: {
+      provider: input.provider,
+      model: input.model,
+      tier: input.tier ?? 'none',
+      ...(input.escalatedToTier
+        ? { escalation: `${input.escalatedFromTier ?? input.tier ?? 'none'}->${input.escalatedToTier}` }
+        : {}),
+    },
+  });
+}
+
+/**
+ * Anti-repeat for model calls: the same consultation as for steps, keyed
+ * by (agent, model step key, 'model_call'). After >= ANTI_REPEAT_THRESHOLD
+ * ineffective attempts of the same model failure, the next call is
+ * blocked until a user records a retry justification; SECURITY-owned
+ * calls are exempt via checkAntiRepeat.
+ */
+export async function checkModelAntiRepeat(
+  db: SqlExecutor,
+  input: { organizationId: string; agentId?: string; provider: string; model: string },
+): Promise<AntiRepeatVerdict> {
+  return checkAntiRepeat(db, {
+    organizationId: input.organizationId,
+    agentId: input.agentId ?? 'MODEL_ROUTER',
+    stepKey: modelStepKey(input.provider, input.model),
+    kind: 'model_call',
+  });
 }

@@ -1,4 +1,5 @@
 export * from './contracts.js';
+export * from './pyramid.js';
 export * from './planner.js';
 export * from './templates.js';
 export * from './router.js';

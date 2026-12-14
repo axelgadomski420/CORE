@@ -14,12 +14,14 @@ import {
   BENCHMARK_TASKS,
   BudgetExceededError,
   DataPolicyError,
+  META_MUSE_MODELS,
   ProviderNotConfiguredError,
   agentRegistry,
   contractToDto,
   evaluateBenchmarkOutput,
   getOrgSettings,
   planningStrategyConfigSchema,
+  pyramidTierForModel,
   rankModels,
   DEFAULT_STRATEGY_CONFIG,
   type PlanningStrategyConfig,
@@ -116,22 +118,51 @@ export function registerNexusRoutes(app: FastifyInstance, db: Db, env: Env): voi
     } catch {
       catalogStatus = 'unavailable';
     }
+    // The meta-muse catalog is a verified static contract (three Standard
+    // models, dev.meta.ai): show it even while the adapter is
+    // unconfigured, marked available: false — it is never called without
+    // a key, and the rows are not persisted as a "seen" catalog.
+    const seen = new Set(models.map((m) => `${m.provider}/${m.id}`));
+    const metaEntries = META_MUSE_MODELS.filter((m) => !seen.has(`meta-muse/${m.id}`)).map((m) => ({
+      id: m.id,
+      provider: m.provider,
+      name: m.name ?? null,
+      context_window: m.contextWindow ?? null,
+      free: m.free,
+      pricing: {
+        prompt_per_token: m.promptPricePerToken,
+        completion_per_token: m.completionPricePerToken,
+        cached_prompt_per_token: m.cachedPromptPricePerToken ?? null,
+      },
+      capabilities: m.capabilities,
+      pyramid_tier: pyramidTierForModel(m),
+      available: false,
+    }));
     return {
       configured: router.configured,
       catalog_status: catalogStatus,
       providers: router.providerStatus(),
-      models: models.map((m) => ({
-        id: m.id,
-        provider: m.provider,
-        name: m.name ?? null,
-        context_window: m.contextWindow ?? null,
-        free: m.free,
-        pricing: { prompt_per_token: m.promptPricePerToken, completion_per_token: m.completionPricePerToken },
-        capabilities: m.capabilities,
-      })),
+      models: [
+        ...models.map((m) => ({
+          id: m.id,
+          provider: m.provider,
+          name: m.name ?? null,
+          context_window: m.contextWindow ?? null,
+          free: m.free,
+          pricing: {
+            prompt_per_token: m.promptPricePerToken,
+            completion_per_token: m.completionPricePerToken,
+            cached_prompt_per_token: m.cachedPromptPricePerToken ?? null,
+          },
+          capabilities: m.capabilities,
+          pyramid_tier: pyramidTierForModel(m),
+          available: true,
+        })),
+        ...metaEntries,
+      ],
       note: router.configured
-        ? 'Catalog is fetched live from the provider and cached; model IDs are never hardcoded.'
-        : 'No model provider is configured (no API key). The catalog may still list public models, but chat calls return provider_not_configured and missions run in no-AI mode.',
+        ? 'Catalog is fetched live from the provider and cached. Exception: meta-muse lists the three verified Meta Model API models (dev.meta.ai contract) with their pyramid tiers; entries with available=false belong to an unconfigured adapter and are never called.'
+        : 'No model provider is configured (no API key). Chat calls return provider_not_configured and missions run in no-AI mode. The meta-muse entries are the verified Meta Model API contract (dev.meta.ai), shown with available=false until MODEL_API_KEY is set.',
     };
   });
 
@@ -165,8 +196,25 @@ export function registerNexusRoutes(app: FastifyInstance, db: Db, env: Env): voi
       paid_budget_usd: String(routerSettings.paidBudgetUsd),
       paid_adapter: {
         provider: 'meta-muse',
-        status: 'unverified_unconfigured',
-        note: 'Meta Muse Model API slot (Autonomy prompt §7): no verified public API documentation, key or pricing in this environment — nothing is invented and no paid call can use it.',
+        status: router.providerStatus().find((p) => p.provider === 'meta-muse')?.configured
+          ? 'configured'
+          : 'verified_docs_unconfigured',
+        verification: 'verified_docs',
+        note: 'Meta Model API connector (dev.meta.ai, verified 2026-12-14): base https://api.meta.ai/v1, Bearer MODEL_API_KEY, Chat Completions. Three paid Standard models form the agent pyramid. Without a key the adapter is unconfigured and never called; paid calls stay blocked while paid_budget_usd is 0, and Contributor models are blocked in code (they train on content). Remaining blockers: owner API key + billing, per-model DPA policy decisions, paid budget > 0.',
+        pyramid: {
+          worker: 'muse-ember-1.1',
+          supervisor: 'muse-spark-1.3',
+          coordinator: 'muse-wonder-1.0',
+        },
+        models: META_MUSE_MODELS.map((m) => ({
+          id: m.id,
+          pyramid_tier: pyramidTierForModel(m),
+          pricing_per_million: {
+            input: Math.round(m.promptPricePerToken * 1_000_000 * 1000) / 1000,
+            cached_input: m.cachedPromptPricePerToken !== undefined ? Math.round(m.cachedPromptPricePerToken * 1_000_000 * 1000) / 1000 : null,
+            output: Math.round(m.completionPricePerToken * 1_000_000 * 1000) / 1000,
+          },
+        })),
       },
       strategy: ['free', 'validation', 'critic', 'premium'],
       strategy_description:
@@ -194,7 +242,7 @@ export function registerNexusRoutes(app: FastifyInstance, db: Db, env: Env): voi
     let router = buildRouter(db, env, { organizationId: org.id, agentId: 'PLANNER' }, settings);
     if (!router.configured) {
       throw err.providerNotConfigured(
-        'Model router is unconfigured: set OPENROUTER_API_KEY or OPENAI_API_KEY (BYOK) to run model calls. Nothing was called and no cost was incurred.',
+        'Model router is unconfigured: set OPENROUTER_API_KEY, OPENAI_API_KEY (BYOK) or MODEL_API_KEY (Meta Model API) to run model calls. Nothing was called and no cost was incurred.',
       );
     }
     // Stage 6: rank candidates with ledger-derived scores when available.
@@ -371,7 +419,7 @@ export function registerNexusRoutes(app: FastifyInstance, db: Db, env: Env): voi
         status: 'no_configured_models',
         results_created: 0,
         skipped_blocked: 0,
-        note: 'No model adapter is configured (no API key): benchmarks were not run and zero results were recorded. Set OPENROUTER_API_KEY or OPENAI_API_KEY (BYOK) first.',
+        note: 'No model adapter is configured (no API key): benchmarks were not run and zero results were recorded. Set OPENROUTER_API_KEY, OPENAI_API_KEY (BYOK) or MODEL_API_KEY (Meta Model API) first.',
       };
     }
     let catalog: Awaited<ReturnType<typeof router.catalog>>;

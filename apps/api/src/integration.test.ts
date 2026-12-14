@@ -2,7 +2,7 @@ import { createServer, type Server } from 'node:http';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { FastifyInstance } from 'fastify';
 import { totpCode } from '@radar/domain';
-import { insertModelCall, runMission } from '@radar/agents';
+import { checkModelAntiRepeat, insertModelCall, recordModelFailure, runMission } from '@radar/agents';
 import { buildApp } from './app.js';
 import { loadEnv } from './config.js';
 import { createPool, type Db } from './db/pool.js';
@@ -1360,6 +1360,87 @@ describeDb('API integration (real PostgreSQL)', () => {
       await db.query(`UPDATE jobs SET status = 'succeeded' WHERE mission_id = $1`, [mid]);
     }
     expect(securityCalls).toBe(3); // ran every time despite 2 recorded failures
+  });
+
+  it('muse pyramid: arena reports the verified meta-muse connector; agents carry pyramid tiers', async () => {
+    const { session } = await register('pyramid@example.com');
+    const arena = await app.inject({ method: 'GET', url: '/v1/model-arena', headers: authHeaders(session) });
+    expect(arena.statusCode).toBe(200);
+    const paidAdapter = arena.json().paid_adapter as { status: string; verification: string; pyramid: Record<string, string>; models: { id: string; pyramid_tier: string }[] };
+    expect(paidAdapter.status).toBe('verified_docs_unconfigured'); // no MODEL_API_KEY in the test env
+    expect(paidAdapter.verification).toBe('verified_docs');
+    expect(paidAdapter.pyramid).toEqual({ worker: 'muse-ember-1.1', supervisor: 'muse-spark-1.3', coordinator: 'muse-wonder-1.0' });
+    expect(paidAdapter.models.map((m) => [m.id, m.pyramid_tier])).toEqual([
+      ['muse-ember-1.1', 'worker'],
+      ['muse-spark-1.3', 'supervisor'],
+      ['muse-wonder-1.0', 'coordinator'],
+    ]);
+    const agents = await app.inject({ method: 'GET', url: '/v1/agents', headers: authHeaders(session) });
+    const tiers = new Map((agents.json().items as { id: string; pyramid_tier: string }[]).map((a) => [a.id, a.pyramid_tier]));
+    expect(tiers.size).toBe(22);
+    expect(tiers.get('PLANNER')).toBe('coordinator');
+    expect(tiers.get('VERIFY')).toBe('supervisor');
+    expect(tiers.get('SEARCH')).toBe('worker');
+    const models = await app.inject({ method: 'GET', url: '/v1/models', headers: authHeaders(session) });
+    const ember = (models.json().models as { id: string; available: boolean; pyramid_tier: string | null }[]).find((m) => m.id === 'muse-ember-1.1');
+    expect(ember?.available).toBe(false); // shown from the verified contract, never called without a key
+    expect(ember?.pyramid_tier).toBe('worker');
+  });
+
+  it('model failures: Failure Memory fingerprints provider/model/tier; anti-repeat blocks the 3rd call; SECURITY exempt', async () => {
+    const { session } = await register('model-failure@example.com');
+    const orgs = await app.inject({ method: 'GET', url: '/v1/organizations', headers: authHeaders(session) });
+    const orgId = orgs.json().items[0].id as string;
+    const input = {
+      organizationId: orgId,
+      provider: 'meta-muse',
+      model: 'muse-ember-1.1',
+      tier: 'worker',
+      errorClass: 'provider_unavailable' as const,
+      errorMessage: 'meta-muse chat returned HTTP 503',
+    };
+    const first = await recordModelFailure(db, input);
+    const second = await recordModelFailure(db, input);
+    expect(second.fingerprint).toBe(first.fingerprint); // deduped, occurrence grows
+    expect(second.occurrenceCount).toBe(2);
+    // The same error on another tier is a different failure record.
+    const otherTier = await recordModelFailure(db, { ...input, tier: 'supervisor' });
+    expect(otherTier.fingerprint).not.toBe(first.fingerprint);
+    // Stored context is sanitized metadata (provider/model/tier), no prompts.
+    const row = await db.query<{ context: Record<string, unknown>; model_ref: string }>(
+      'SELECT context, model_ref FROM failures WHERE id = $1',
+      [first.failureId],
+    );
+    expect(row.rows[0]!.model_ref).toBe('meta-muse/muse-ember-1.1');
+    expect(row.rows[0]!.context).toMatchObject({ provider: 'meta-muse', model: 'muse-ember-1.1', tier: 'worker' });
+
+    // After 2 ineffective attempts the model is blocked BEFORE a 3rd call…
+    const blocked = await checkModelAntiRepeat(db, { organizationId: orgId, provider: 'meta-muse', model: 'muse-ember-1.1' });
+    expect(blocked.blocked).toBe(true);
+    expect(blocked.failedAttempts).toBe(2);
+    // …until a user records a retry justification on the failure record.
+    const headers = await mutHeaders(session);
+    const justify = await app.inject({
+      method: 'POST',
+      url: `/v1/learning/failures/${first.failureId}/retry-justification`,
+      headers,
+      payload: { justification: 'Provider outage resolved; retrying consciously.' },
+    });
+    expect(justify.statusCode).toBe(200);
+    const afterJustify = await checkModelAntiRepeat(db, { organizationId: orgId, provider: 'meta-muse', model: 'muse-ember-1.1' });
+    expect(afterJustify.blocked).toBe(false);
+
+    // SECURITY-owned model calls are never anti-repeat blocked, even with
+    // 2 recorded failures under SECURITY's own strategy key.
+    await recordModelFailure(db, { ...input, agentId: 'SECURITY', model: 'muse-spark-1.3' });
+    await recordModelFailure(db, { ...input, agentId: 'SECURITY', model: 'muse-spark-1.3' });
+    const secVerdict = await checkModelAntiRepeat(db, {
+      organizationId: orgId,
+      agentId: 'SECURITY',
+      provider: 'meta-muse',
+      model: 'muse-spark-1.3',
+    });
+    expect(secVerdict.blocked).toBe(false);
   });
 
   it('learning cycle: full walk with guards; illegal transition rejected; hypothesis decision feeds metrics', async () => {
