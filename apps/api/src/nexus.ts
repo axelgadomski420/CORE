@@ -1,13 +1,16 @@
 import {
   BudgetExceededError,
   ModelRouter,
+  createMetaMuseAdapter,
   createOpenAiAdapter,
   createOpenRouterAdapter,
+  getOrgSettings,
   insertModelCall,
   planningStrategyConfigSchema,
   DEFAULT_STRATEGY_CONFIG,
   type LedgerEntry,
   type PlanningStrategyConfig,
+  type RouterMode,
 } from '@radar/agents';
 import type { Env } from './config.js';
 import type { Db } from './db/pool.js';
@@ -77,10 +80,31 @@ export function makeBudgetGuard(db: Db, organizationId: string, missionId?: stri
   };
 }
 
+export interface RouterSettings {
+  mode: RouterMode;
+  paidBudgetUsd: number;
+}
+
+/** Router cost-mode settings of an organization (Core Engine): mode from
+ * organization_settings (default ZERO_COST), paid budget default 0 USD.
+ * The remaining paid budget subtracts this month's succeeded paid spend
+ * recorded in the ledger, so the cap holds across router instances. */
+export async function getRouterSettings(db: Db, organizationId: string): Promise<RouterSettings> {
+  const settings = await getOrgSettings(db, organizationId);
+  const mode = (['ZERO_COST', 'EMERGENCY', 'AUTONOMOUS_BUDGET'] as const).includes(settings.router_mode as RouterMode)
+    ? (settings.router_mode as RouterMode)
+    : 'ZERO_COST';
+  const cap = Number(settings.paid_budget_usd ?? 0);
+  if (cap <= 0) return { mode, paidBudgetUsd: 0 };
+  const spent = await orgMonthModelSpend(db, organizationId);
+  return { mode, paidBudgetUsd: Math.max(0, cap - spent) };
+}
+
 export function buildRouter(
   db: Db,
   env: Env,
   ctx: { organizationId: string; missionId?: string | null; agentId?: string | null },
+  routerSettings: RouterSettings = { mode: 'ZERO_COST', paidBudgetUsd: 0 },
 ): ModelRouter {
   const ledger = async (entry: LedgerEntry): Promise<void> => {
     await insertModelCall(db, {
@@ -98,6 +122,7 @@ export function buildRouter(
       latencyMs: entry.latencyMs,
       ...(entry.errorCode ? { errorCode: entry.errorCode } : {}),
       ...(entry.selectionReason ? { selectionReason: entry.selectionReason } : {}),
+      routerMode: entry.mode ?? routerSettings.mode,
     });
   };
   return new ModelRouter({
@@ -110,7 +135,12 @@ export function buildRouter(
         ...(env.OPENAI_API_KEY ? { apiKey: env.OPENAI_API_KEY } : {}),
         baseUrl: env.OPENAI_BASE_URL,
       }),
+      // Paid fallback slot (Autonomy prompt §7): unverified/unconfigured —
+      // never queried (not configured), never called. See router.ts.
+      createMetaMuseAdapter(),
     ],
+    mode: routerSettings.mode,
+    paidBudgetUsd: routerSettings.paidBudgetUsd,
     catalogTtlMs: env.MODEL_CATALOG_TTL_MS,
     budgetGuard: makeBudgetGuard(db, ctx.organizationId, ctx.missionId),
     ledger,

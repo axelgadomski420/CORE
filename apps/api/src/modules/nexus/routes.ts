@@ -23,7 +23,7 @@ import { writeAudit } from '../../audit.js';
 import { requireAuth, resolveOrganization } from '../../auth.js';
 import type { Env } from '../../config.js';
 import { withTransaction, type Db } from '../../db/pool.js';
-import { buildRouter, orgMonthModelSpend } from '../../nexus.js';
+import { buildRouter, getRouterSettings, orgMonthModelSpend } from '../../nexus.js';
 import { enqueueMissionRun } from '../missions/routes.js';
 
 export function registerNexusRoutes(app: FastifyInstance, db: Db, env: Env): void {
@@ -79,7 +79,7 @@ export function registerNexusRoutes(app: FastifyInstance, db: Db, env: Env): voi
   // ---------------- Models / Arena ----------------
   app.get('/v1/models', { preHandler: requireAuth(db) }, async (req) => {
     const org = await resolveOrganization(db, req, 'viewer');
-    const router = buildRouter(db, env, { organizationId: org.id });
+    const router = buildRouter(db, env, { organizationId: org.id }, await getRouterSettings(db, org.id));
     let models: Awaited<ReturnType<typeof router.catalog>> = [];
     let catalogStatus: 'ok' | 'unavailable' = 'ok';
     try {
@@ -123,13 +123,21 @@ export function registerNexusRoutes(app: FastifyInstance, db: Db, env: Env): voi
 
   app.get('/v1/model-arena', { preHandler: requireAuth(db) }, async (req) => {
     const org = await resolveOrganization(db, req, 'viewer');
-    const router = buildRouter(db, env, { organizationId: org.id });
+    const routerSettings = await getRouterSettings(db, org.id);
+    const router = buildRouter(db, env, { organizationId: org.id }, routerSettings);
     const calls = await db.query<{ count: string; total: string }>(
       `SELECT COUNT(*) AS count, COALESCE(SUM(cost_amount),0) AS total FROM model_calls WHERE organization_id = $1`,
       [org.id],
     );
     return {
       status: router.configured ? 'configured' : 'unconfigured',
+      router_mode: routerSettings.mode,
+      paid_budget_usd: String(routerSettings.paidBudgetUsd),
+      paid_adapter: {
+        provider: 'meta-muse',
+        status: 'unverified_unconfigured',
+        note: 'Meta Muse Model API slot (Autonomy prompt §7): no verified public API documentation, key or pricing in this environment — nothing is invented and no paid call can use it.',
+      },
       strategy: ['free', 'validation', 'critic', 'premium'],
       strategy_description:
         'FREE-FIRST -> VALIDATION -> CRITIC -> PREMIUM ESCALATION (MODEL_ROUTING §2). Confidential data never goes to free models.',
@@ -145,7 +153,7 @@ export function registerNexusRoutes(app: FastifyInstance, db: Db, env: Env): voi
   app.post('/v1/model-arena/test-run', { preHandler: requireAuth(db) }, async (req) => {
     const org = await resolveOrganization(db, req, 'member');
     const body = modelTestRunSchema.parse(req.body);
-    const router = buildRouter(db, env, { organizationId: org.id, agentId: 'PLANNER' });
+    const router = buildRouter(db, env, { organizationId: org.id, agentId: 'PLANNER' }, await getRouterSettings(db, org.id));
     if (!router.configured) {
       throw err.providerNotConfigured(
         'Model router is unconfigured: set OPENROUTER_API_KEY or OPENAI_API_KEY (BYOK) to run model calls. Nothing was called and no cost was incurred.',
@@ -292,6 +300,7 @@ export function registerNexusRoutes(app: FastifyInstance, db: Db, env: Env): voi
       org_month_model_spend: String(monthSpend),
       budgets: budgets.rows.map((b) => ({ ...b, spent: b.scope === 'org' ? String(monthSpend) : undefined })),
       router_configured: buildRouter(db, env, { organizationId: org.id }).configured,
+      router_mode: (await getRouterSettings(db, org.id)).mode,
     };
   });
 
@@ -334,7 +343,9 @@ export function registerNexusRoutes(app: FastifyInstance, db: Db, env: Env): voi
     return {
       autonomy_level: settings.autonomy_level,
       kill_switch: settings.kill_switch,
-      note: 'Levels 0-5: 0 = execution off, 1 = planning only, 2 = research autonomy (default), 3-5 = reserved higher research autonomy. External actions require approval at every level.',
+      router_mode: settings.router_mode,
+      paid_budget_usd: settings.paid_budget_usd,
+      note: 'Levels 0-5: 0 = execution off, 1 = planning only, 2 = research autonomy (default), 3-5 = reserved higher research autonomy. External actions require approval at every level. Router modes: ZERO_COST (default; free models only), EMERGENCY, AUTONOMOUS_BUDGET — paid model calls stay blocked while paid_budget_usd is 0, in every mode.',
     };
   });
 
@@ -342,10 +353,14 @@ export function registerNexusRoutes(app: FastifyInstance, db: Db, env: Env): voi
     const org = await resolveOrganization(db, req, 'admin');
     const body = autonomySettingsSchema.parse(req.body);
     await db.query(
-      `INSERT INTO organization_settings (organization_id, autonomy_level, updated_by, updated_at)
-       VALUES ($1,$2,$3,now())
-       ON CONFLICT (organization_id) DO UPDATE SET autonomy_level = $2, updated_by = $3, updated_at = now()`,
-      [org.id, body.autonomy_level, req.auth!.userId],
+      `INSERT INTO organization_settings (organization_id, autonomy_level, router_mode, paid_budget_usd, updated_by, updated_at)
+       VALUES ($1,$2,COALESCE($4,'ZERO_COST'),COALESCE($5,0),$3,now())
+       ON CONFLICT (organization_id) DO UPDATE SET
+         autonomy_level = $2,
+         router_mode = COALESCE($4, organization_settings.router_mode),
+         paid_budget_usd = COALESCE($5, organization_settings.paid_budget_usd),
+         updated_by = $3, updated_at = now()`,
+      [org.id, body.autonomy_level, req.auth!.userId, body.router_mode ?? null, body.paid_budget_usd ?? null],
     );
     await writeAudit(db, {
       organizationId: org.id,
@@ -353,10 +368,19 @@ export function registerNexusRoutes(app: FastifyInstance, db: Db, env: Env): voi
       action: 'security.autonomy_set',
       entityType: 'organization',
       entityId: org.id,
-      metadata: { autonomy_level: body.autonomy_level },
+      metadata: {
+        autonomy_level: body.autonomy_level,
+        router_mode: body.router_mode ?? null,
+        paid_budget_usd: body.paid_budget_usd ?? null,
+      },
     });
     const settings = await getOrgSettings(db, org.id);
-    return { autonomy_level: settings.autonomy_level, kill_switch: settings.kill_switch };
+    return {
+      autonomy_level: settings.autonomy_level,
+      kill_switch: settings.kill_switch,
+      router_mode: settings.router_mode,
+      paid_budget_usd: settings.paid_budget_usd,
+    };
   });
 
   app.post('/v1/security/kill-switch', { preHandler: requireAuth(db) }, async (req) => {

@@ -128,6 +128,24 @@ export const DEFAULT_STRATEGY_CONFIG: PlanningStrategyConfig = {
   max_provider_steps: 4,
 };
 
+/** Per-step retry policy (Core Engine): bounded attempts, exponential
+ * backoff with jitter applied by the engine, error classification decides
+ * whether a retry happens at all. */
+export const stepRetryPolicySchema = z.object({
+  max_attempts: z.number().int().min(1).max(5).default(1),
+  backoff_ms: z.number().int().min(0).max(60_000).default(0),
+});
+export type StepRetryPolicy = z.infer<typeof stepRetryPolicySchema>;
+
+/** Conditional branching: the step runs only when the referenced step's
+ * terminal status is in outcome_in; otherwise it is skipped with the reason
+ * recorded in the audit trail. */
+export const stepConditionSchema = z.object({
+  step_key: z.string().min(1),
+  outcome_in: z.array(z.string().min(1)).min(1),
+});
+export type StepCondition = z.infer<typeof stepConditionSchema>;
+
 export const planStepSchema = z.object({
   key: z.string().min(1),
   agent_id: z.string(),
@@ -135,8 +153,22 @@ export const planStepSchema = z.object({
   title: z.string().min(1),
   requires_approval: z.boolean().default(false),
   input: z.record(z.string(), z.unknown()).default({}),
+  /** Step keys that must reach a terminal status before this step is ready.
+   * Empty = no dependencies. Plans built before Core Engine default to a
+   * linear chain at task-creation time (see buildPlan). */
+  depends_on: z.array(z.string()).default([]),
+  condition: stepConditionSchema.nullable().default(null),
+  retry: stepRetryPolicySchema.default({ max_attempts: 1, backoff_ms: 0 }),
 });
 export type PlanStep = z.infer<typeof planStepSchema>;
+export type PlanStepInput = z.input<typeof planStepSchema>;
+
+/** Default retry policy by step kind: local deterministic steps may retry
+ * transient failures; provider steps are blocked (not failed) without an
+ * adapter, so retrying them is meaningless; drafts never auto-retry. */
+export function defaultRetryPolicy(kind: PlanStep['kind']): StepRetryPolicy {
+  return kind === 'local' ? { max_attempts: 3, backoff_ms: 50 } : { max_attempts: 1, backoff_ms: 0 };
+}
 
 export const missionPlanSchema = z.object({
   version: z.literal(1),
@@ -166,7 +198,7 @@ export function buildPlan(input: BuildPlanInput): MissionPlan {
   const intentAgent = input.intentOverride?.agent ?? classified.agent;
   const provenance = input.intentOverride?.provenance ?? 'rule_based';
 
-  const steps: PlanStep[] = [];
+  const steps: PlanStepInput[] = [];
   steps.push({
     key: 'plan',
     agent_id: 'PLANNER',
@@ -247,6 +279,14 @@ export function buildPlan(input: BuildPlanInput): MissionPlan {
   for (const step of steps) {
     if (!agentRegistry.has(step.agent_id)) throw new Error(`Planner produced a step for unregistered agent ${step.agent_id}`);
   }
+
+  // Core Engine: the rule-based plan is a linear dependency chain (each step
+  // depends on the previous one) with the default retry policy per kind.
+  // Templates may declare richer graphs (parallel branches, conditions).
+  steps.forEach((step, index) => {
+    step.depends_on = index === 0 ? [] : [steps[index - 1]!.key];
+    step.retry = defaultRetryPolicy(step.kind);
+  });
 
   return missionPlanSchema.parse({
     version: 1,

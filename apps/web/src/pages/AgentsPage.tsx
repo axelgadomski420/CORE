@@ -90,7 +90,7 @@ export function AgentsPage(props: { locale: Locale }) {
       {error ? <ErrorState title={pl ? 'Błąd' : 'Error'} body={error} retry={() => void load()} /> : null}
 
       <Card>
-        <h1 style={{ marginTop: 0, fontSize: 19 }}>{pl ? 'Agenci NEXUS (17 kontraktów)' : 'NEXUS agents (17 contracts)'}</h1>
+        <h1 style={{ marginTop: 0, fontSize: 19 }}>{pl ? 'Agenci NEXUS (22 kontrakty)' : 'NEXUS agents (22 contracts)'}</h1>
         {agents === null ? (
           <Skeleton lines={5} />
         ) : (

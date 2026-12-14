@@ -132,7 +132,7 @@ check('no provider fakes connected status', r.json.items.every((p) => p.status =
 
 // 10. Phase 3: NEXUS agents registry
 r = await call('GET', '/v1/agents', undefined, { 'x-organization-id': orgId });
-check('agents registry lists 17 contracts', r.status === 200 && r.json.items.length === 17, JSON.stringify(r.json).slice(0, 200));
+check('agents registry lists 22 contracts', r.status === 200 && r.json.items.length === 22, JSON.stringify(r.json).slice(0, 200));
 check('agent statuses are honest', r.json.items.find((a) => a.id === 'PLANNER')?.runtime_status === 'active' && r.json.items.find((a) => a.id === 'SEARCH')?.runtime_status === 'skeleton');
 
 // 11. Phase 3: model arena is unconfigured without keys (no fake AI)
@@ -222,5 +222,31 @@ check('kill switch off', r.status === 200 && r.json.kill_switch === false);
 // 15. Phase 3: usage endpoint responds with budgets section
 r = await call('GET', '/v1/usage', undefined, { 'x-organization-id': orgId });
 check('usage responds (router unconfigured, zero fake costs)', r.status === 200 && r.json.router_configured === false && Array.isArray(r.json.budgets), JSON.stringify(r.json).slice(0, 200));
+
+// 16. Core Engine: workflow templates are listed and a mission can be
+// created from a template (pinned key + version, template provenance).
+r = await call('GET', '/v1/templates', undefined, { 'x-organization-id': orgId });
+check('templates listed (company-research v1 present)', r.status === 200 && r.json.items.some((i) => i.key === 'company-research' && i.version === 1), JSON.stringify(r.json).slice(0, 200));
+r = await call('POST', '/v1/missions', { goal: 'Zbadaj firmę testową jako kontrahenta', template_key: 'company-research', priority: 10 }, { 'x-organization-id': orgId, 'idempotency-key': `e2e-tpl-${Date.now()}` });
+check('mission created from template with priority', r.status === 201 && r.json.template_key === 'company-research' && r.json.template_version === 1 && r.json.priority === 10 && r.json.plan?.provenance === 'template:company-research@1', JSON.stringify(r.json).slice(0, 300));
+const tplMissionId = r.json.id;
+await call('POST', `/v1/missions/${tplMissionId}/approve-plan`, {}, { 'x-organization-id': orgId });
+
+// 17. Core Engine: pause (from planned, before any job exists — no race
+// with the worker), then resume enqueues execution and the worker finishes.
+r = await call('POST', `/v1/missions/${tplMissionId}/pause`, {}, { 'x-organization-id': orgId });
+check('mission paused via API', r.status === 200 && r.json.status === 'paused', JSON.stringify(r.json));
+r = await call('POST', `/v1/missions/${tplMissionId}/resume`, {}, { 'x-organization-id': orgId });
+check('mission resumed via API', r.status === 200 && r.json.status === 'running', JSON.stringify(r.json));
+const tplDone = await pollUntil(async () => {
+  const d = await call('GET', `/v1/missions/${tplMissionId}`, undefined, { 'x-organization-id': orgId });
+  return ['completed', 'failed'].includes(d.json.status) ? d.json : null;
+}, 45000);
+check('template mission completed by the worker', tplDone?.status === 'completed', JSON.stringify(tplDone?.status));
+check('template mission recorded a resume run', Array.isArray(tplDone?.mission_runs) && tplDone.mission_runs.some((x) => x.kind === 'resume'), JSON.stringify(tplDone?.mission_runs));
+
+// 18. Core Engine: engine metrics endpoint responds with DB counts.
+r = await call('GET', '/v1/engine/metrics', undefined, { 'x-organization-id': orgId });
+check('engine metrics respond', r.status === 200 && typeof r.json.tasks?.total === 'number' && r.json.missions_by_status.completed >= 1, JSON.stringify(r.json).slice(0, 200));
 
 console.log(`\nE2E SMOKE PASSED: ${steps} steps`);

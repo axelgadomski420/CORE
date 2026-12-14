@@ -80,6 +80,28 @@ export interface PlanStepDto {
   kind: 'local' | 'provider' | 'external_draft';
   title: string;
   requires_approval: boolean;
+  depends_on?: string[];
+}
+
+export interface WorkflowTemplateDto {
+  key: string;
+  version: number;
+  name: string;
+  description: string;
+  intent: string;
+  steps: PlanStepDto[];
+}
+
+export interface MissionRunDto {
+  id: string;
+  run_number: number;
+  kind: 'initial' | 'resume' | 'replay';
+  from_step_key: string | null;
+  reason: string | null;
+  status: string;
+  last_completed_step_key: string | null;
+  created_at: string;
+  finished_at: string | null;
 }
 
 export interface MissionPlanDto {
@@ -97,9 +119,11 @@ export interface MissionTaskDto {
   id: string;
   agent_id: string;
   status: string;
+  step_key?: string | null;
   kind: string | null;
   title: string | null;
   requires_approval: boolean;
+  depends_on?: string[];
   output: Record<string, unknown> | null;
   error: string | null;
   blocked_reason: string | null;
@@ -133,6 +157,10 @@ export interface MissionDto {
   report?: MissionReportDto | null;
   tasks?: MissionTaskDto[];
   notice?: string;
+  priority?: number;
+  template_key?: string | null;
+  template_version?: number | null;
+  mission_runs?: MissionRunDto[];
 }
 
 export interface AgentDto {

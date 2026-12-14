@@ -99,6 +99,34 @@ export function MissionsPage(props: { locale: Locale }) {
     }
   }
 
+  async function replay(missionId: string, fromStepKey?: string) {
+    setError(null);
+    try {
+      await api(`/v1/missions/${missionId}/replay`, {
+        method: 'POST',
+        body: JSON.stringify({ from_step_key: fromStepKey, reason: 'Replay requested from the missions UI' }),
+      });
+      await load();
+      await loadDetail(missionId);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    }
+  }
+
+  async function setPriority(missionId: string, priority: number) {
+    setError(null);
+    try {
+      await api(`/v1/missions/${missionId}/priority`, {
+        method: 'PATCH',
+        body: JSON.stringify({ priority }),
+      });
+      await load();
+      await loadDetail(missionId);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    }
+  }
+
   async function decide(approvalId: string, decision: 'approved' | 'rejected') {
     setError(null);
     try {
@@ -143,6 +171,8 @@ export function MissionsPage(props: { locale: Locale }) {
                     {m.status} · {new Date(m.created_at).toLocaleString()}
                     {m.plan ? ` · intent: ${m.plan.intent} · provenance: ${m.plan.provenance}` : ''}
                     {m.budget_amount ? ` · budget ${m.budget_amount} ${m.budget_currency ?? ''}` : ''} · {pl ? 'koszt' : 'cost'} {m.cost_spent}
+                    {` · ${pl ? 'priorytet' : 'priority'} ${m.priority ?? 100}`}
+                    {m.template_key ? ` · ${pl ? 'szablon' : 'template'} ${m.template_key} v${m.template_version ?? ''}` : ''}
                   </div>
                 </button>
                 <div style={{ display: 'flex', gap: 8, marginTop: 8, flexWrap: 'wrap' }}>
@@ -151,9 +181,24 @@ export function MissionsPage(props: { locale: Locale }) {
                       {pl ? 'Zatwierdź plan' : 'Approve plan'}
                     </Button>
                   ) : null}
-                  {m.status === 'planned' || m.status === 'paused' ? (
+                  {m.status === 'planned' ? (
                     <Button variant="primary" onClick={() => void act(`/v1/missions/${m.id}/start`)}>
                       {pl ? 'Uruchom misję' : 'Start mission'}
+                    </Button>
+                  ) : null}
+                  {m.status === 'paused' ? (
+                    <Button variant="primary" onClick={() => void act(`/v1/missions/${m.id}/resume`)}>
+                      {pl ? 'Wznów misję' : 'Resume mission'}
+                    </Button>
+                  ) : null}
+                  {['planned', 'running', 'awaiting_approval', 'verifying'].includes(m.status) ? (
+                    <Button onClick={() => void act(`/v1/missions/${m.id}/pause`)}>
+                      {pl ? 'Pauza' : 'Pause'}
+                    </Button>
+                  ) : null}
+                  {[...TERMINAL, 'paused'].includes(m.status) ? (
+                    <Button onClick={() => void replay(m.id)}>
+                      {pl ? 'Odtwórz (replay)' : 'Replay'}
                     </Button>
                   ) : null}
                   {!TERMINAL.includes(m.status) ? (
@@ -209,6 +254,35 @@ export function MissionsPage(props: { locale: Locale }) {
             <p style={{ color: 'var(--radar-muted)', fontSize: 13 }}>
               intent: {detail.plan.intent} · provenance: {detail.plan.provenance} · strategia planowania v{detail.plan.strategy_version} ·{' '}
               {pl ? 'szacowany koszt planu' : 'plan cost estimate'}: {detail.plan.cost_estimate.amount} {detail.plan.cost_estimate.currency}
+              {detail.template_key ? ` · ${pl ? 'szablon' : 'template'}: ${detail.template_key} v${detail.template_version ?? ''}` : ''}
+            </p>
+          ) : null}
+          <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', marginBottom: 10 }}>
+            <label style={{ fontSize: 13, color: 'var(--radar-muted)' }} htmlFor="mission-priority">
+              {pl ? 'Priorytet kolejki (1 = najwyższy)' : 'Queue priority (1 = highest)'}
+            </label>
+            <input
+              id="mission-priority"
+              type="number"
+              min={1}
+              max={1000}
+              defaultValue={detail.priority ?? 100}
+              key={detail.id + String(detail.priority ?? 100)}
+              style={{ width: 90 }}
+              onBlur={(e) => {
+                const v = Number(e.target.value);
+                if (Number.isFinite(v) && v >= 1 && v <= 1000 && v !== (detail.priority ?? 100)) {
+                  void setPriority(detail.id, v);
+                }
+              }}
+            />
+          </div>
+          {detail.mission_runs && detail.mission_runs.length > 0 ? (
+            <p style={{ color: 'var(--radar-muted)', fontSize: 13 }}>
+              {pl ? 'Przebiegi (runs)' : 'Runs'}:{' '}
+              {detail.mission_runs
+                .map((r) => `#${r.run_number} ${r.kind}${r.from_step_key ? ` od kroku ${r.from_step_key}` : ''} — ${r.status}`)
+                .join(' · ')}
             </p>
           ) : null}
           {detail.tasks && detail.tasks.length > 0 ? (
@@ -220,6 +294,11 @@ export function MissionsPage(props: { locale: Locale }) {
                   {task.error ? <span style={{ color: 'var(--radar-danger, red)' }}> · {task.error}</span> : null}
                   <div style={{ fontSize: 13, color: 'var(--radar-muted)' }}>{task.title}</div>
                   {task.output?.summary ? <div style={{ fontSize: 13 }}>{String(task.output.summary)}</div> : null}
+                  {[...TERMINAL, 'paused'].includes(detail.status) && task.step_key ? (
+                    <Button onClick={() => void replay(detail.id, task.step_key ?? undefined)}>
+                      {pl ? 'Replay od tego kroku' : 'Replay from this step'}
+                    </Button>
+                  ) : null}
                 </li>
               ))}
             </ol>

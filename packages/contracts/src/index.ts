@@ -109,8 +109,44 @@ export const createMissionSchema = z.object({
   project_id: z.string().uuid().nullable().optional(),
   budget: moneySchema.optional(),
   autonomy: z.enum(['high_research']).default('high_research'),
+  /** Core Engine: build the plan from a workflow template instead of the
+   * rule planner. The mission keeps the template key + version. */
+  template_key: z.string().min(1).max(80).optional(),
+  /** Core Engine: queue priority 1 (highest) .. 1000 (lowest), default 100. */
+  priority: z.number().int().min(1).max(1000).optional(),
 });
 export type CreateMissionInput = z.infer<typeof createMissionSchema>;
+
+export const setMissionPrioritySchema = z.object({
+  priority: z.number().int().min(1).max(1000),
+});
+export type SetMissionPriorityInput = z.infer<typeof setMissionPrioritySchema>;
+
+export const replayMissionSchema = z.object({
+  /** Step key to replay from; defaults to the first non-succeeded step. */
+  from_step_key: z.string().min(1).max(120).optional(),
+  reason: z.string().max(500).default(''),
+});
+export type ReplayMissionInput = z.infer<typeof replayMissionSchema>;
+
+export const workflowTemplateSchema = z.object({
+  key: z.string(),
+  version: z.number().int(),
+  name: z.string(),
+  description: z.string(),
+  intent: z.string(),
+  steps: z.array(
+    z.object({
+      key: z.string(),
+      agent_id: z.string(),
+      kind: z.enum(['local', 'provider', 'external_draft']),
+      title: z.string(),
+      requires_approval: z.boolean(),
+      depends_on: z.array(z.string()),
+    }),
+  ),
+});
+export type WorkflowTemplateDto = z.infer<typeof workflowTemplateSchema>;
 
 export const missionSchema = z.object({
   id: z.string().uuid(),
@@ -129,6 +165,10 @@ export const missionSchema = z.object({
   started_at: z.string().nullable().optional(),
   finished_at: z.string().nullable(),
   report: z.unknown().nullable().optional(),
+  /** Core Engine: queue priority + workflow template provenance + runs. */
+  priority: z.number().int().optional(),
+  template_key: z.string().nullable().optional(),
+  template_version: z.number().int().nullable().optional(),
 });
 
 // ---------- NEXUS (Phase 3): agents, plans, approvals, budgets, learning ----------
@@ -139,6 +179,16 @@ export const planStepSchema = z.object({
   title: z.string(),
   requires_approval: z.boolean(),
   input: z.record(z.string(), z.unknown()),
+  /** Core Engine: dependencies, condition and retry policy (optional for
+   * backwards compatibility with Phase 3 plans). */
+  depends_on: z.array(z.string()).default([]),
+  condition: z
+    .object({ step_key: z.string(), outcome_in: z.array(z.string()) })
+    .nullable()
+    .optional(),
+  retry: z
+    .object({ max_attempts: z.number().int().min(1).max(5), backoff_ms: z.number().int().min(0).max(60_000) })
+    .optional(),
 });
 
 export const missionPlanSchema = z.object({
@@ -186,6 +236,14 @@ export type UpsertBudgetInput = z.infer<typeof upsertBudgetSchema>;
 
 export const autonomySettingsSchema = z.object({
   autonomy_level: z.number().int().min(0).max(5),
+  /** Core Engine router cost mode (Autonomy prompt §7). Owner/admin-set. */
+  router_mode: z.enum(['ZERO_COST', 'EMERGENCY', 'AUTONOMOUS_BUDGET']).optional(),
+  /** Owner-approved paid model budget in USD (default 0 = paid calls
+   * blocked in every mode). Decimal string, set only by a user. */
+  paid_budget_usd: z
+    .string()
+    .regex(/^\d+(\.\d{1,4})?$/, 'decimal string expected')
+    .optional(),
 });
 export type AutonomySettingsInput = z.infer<typeof autonomySettingsSchema>;
 

@@ -20,6 +20,22 @@
 export type DataClass = 'public' | 'user' | 'confidential';
 export type StrategyStage = 'free' | 'validation' | 'critic' | 'premium';
 
+/**
+ * Cost modes (Autonomy master prompt §7, RADAR_AUTONOMY_AUDIT §6b/§7.5):
+ * - ZERO_COST (default): only models confirmed free in the provider
+ *   catalog; the paid fallback is disabled entirely.
+ * - EMERGENCY: free first, a configured paid adapter may rescue a failed
+ *   mission — but only inside the owner-approved paid budget.
+ * - AUTONOMOUS_BUDGET: free as the base, paid models inside the approved
+ *   paid budget limit.
+ * In EVERY mode a paid call with paidBudgetUsd <= 0 is blocked in the
+ * backend (ledger: blocked_budget / paid_budget_zero). The paid budget is
+ * set by the owner (organization_settings.paid_budget_usd), never by an
+ * agent and never from the UI alone.
+ */
+export type RouterMode = 'ZERO_COST' | 'EMERGENCY' | 'AUTONOMOUS_BUDGET';
+export const ROUTER_MODES: readonly RouterMode[] = ['ZERO_COST', 'EMERGENCY', 'AUTONOMOUS_BUDGET'];
+
 export interface ModelInfo {
   id: string;
   provider: string;
@@ -65,6 +81,8 @@ export interface LedgerEntry {
   model: string | null;
   purpose: string;
   stage: StrategyStage;
+  /** Router cost mode in effect for this entry (Core Engine). */
+  mode?: RouterMode;
   status: 'succeeded' | 'failed' | 'blocked_budget' | 'not_configured';
   tokensIn: number;
   tokensOut: number;
@@ -233,6 +251,34 @@ export function createOpenAiAdapter(opts: { apiKey?: string; baseUrl?: string; f
   return new OpenAiCompatibleAdapter('openai-compatible', opts.baseUrl ?? 'https://api.openai.com/v1', opts.apiKey, opts.fetchFn);
 }
 
+/**
+ * Meta Muse Model API — PAID FALLBACK SLOT (Autonomy prompt §7).
+ *
+ * UNVERIFIED / UNCONFIGURED: this environment has no verified public API
+ * documentation, API key or pricing for a Meta Muse model API, so no
+ * endpoint, model name or price is invented here. The slot exists so the
+ * router's mode/budget machinery has a designated paid adapter; it is
+ * never `configured`, its catalog is never queried, and every chat attempt
+ * ends with provider_not_configured. Enabling it requires a verified
+ * provider integration and a separate owner decision (paid budget > 0).
+ */
+export const META_MUSE_VERIFICATION_STATUS = 'unverified' as const;
+
+export function createMetaMuseAdapter(): ModelProviderAdapter {
+  return {
+    id: 'meta-muse',
+    configured: false,
+    async listModels(): Promise<ModelInfo[]> {
+      throw new ProviderUnavailableError(
+        'meta-muse adapter is unverified: no verified public API documentation, key or pricing in this environment',
+      );
+    },
+    async chat(): Promise<never> {
+      throw new ProviderNotConfiguredError('meta-muse');
+    },
+  };
+}
+
 export function estimateTokens(text: string): number {
   return Math.max(1, Math.ceil(text.length / 4));
 }
@@ -277,6 +323,13 @@ export class CircuitBreaker {
 
 export interface RouterOptions {
   adapters: ModelProviderAdapter[];
+  /** Cost mode (default ZERO_COST). See RouterMode docs. */
+  mode?: RouterMode;
+  /** Owner-approved paid budget in USD for this router's lifetime scope
+   * (default 0 = paid calls blocked in every mode). The API layer passes
+   * the organization's remaining paid budget; the router additionally
+   * tracks its own cumulative paid spend and never exceeds the cap. */
+  paidBudgetUsd?: number;
   catalogTtlMs?: number;
   timeoutMs?: number;
   maxRetries?: number;
@@ -306,8 +359,13 @@ export class ModelRouter {
   private readonly maxRetries: number;
   private readonly sleep: (ms: number) => Promise<void>;
   private readonly now: () => number;
+  readonly mode: RouterMode;
+  private readonly paidBudgetUsd: number;
+  private paidSpentUsd = 0;
 
   constructor(private readonly opts: RouterOptions) {
+    this.mode = opts.mode ?? 'ZERO_COST';
+    this.paidBudgetUsd = opts.paidBudgetUsd ?? 0;
     this.catalogTtlMs = opts.catalogTtlMs ?? 300_000;
     this.timeoutMs = opts.timeoutMs ?? 30_000;
     this.maxRetries = opts.maxRetries ?? 2;
@@ -320,6 +378,12 @@ export class ModelRouter {
 
   get configured(): boolean {
     return this.opts.adapters.some((a) => a.configured);
+  }
+
+  /** Paid-budget state for the arena/metrics: mode, cap and this router's
+   * cumulative paid spend. Paid spend is also in the model_calls ledger. */
+  paidBudgetState(): { mode: RouterMode; paid_budget_usd: number; paid_spent_usd: number } {
+    return { mode: this.mode, paid_budget_usd: this.paidBudgetUsd, paid_spent_usd: this.paidSpentUsd };
   }
 
   providerStatus(): { provider: string; configured: boolean; breaker: string }[] {
@@ -376,6 +440,12 @@ export class ModelRouter {
       return true;
     });
     const byCost = (a: ModelInfo, b: ModelInfo) => a.promptPricePerToken + a.completionPricePerToken - (b.promptPricePerToken + b.completionPricePerToken);
+    // ZERO_COST: the paid fallback is disabled — every stage draws only
+    // from the confirmed-free pool (validation/critic then re-run on free
+    // models instead of silently spending money).
+    if (this.mode === 'ZERO_COST') {
+      return fitting.filter((m) => m.free).sort(byCost);
+    }
     switch (stage) {
       case 'free':
         return fitting.filter((m) => m.free).sort(byCost);
@@ -421,8 +491,11 @@ export class ModelRouter {
    * data class cannot be served by any allowed model.
    */
   async chat(req: ChatRequest): Promise<ChatResult> {
+    const ledger = async (entry: LedgerEntry): Promise<void> => {
+      await this.opts.ledger?.({ ...entry, mode: this.mode });
+    };
     if (!this.configured) {
-      await this.opts.ledger?.({
+      await ledger({
         provider: 'none',
         model: null,
         purpose: req.purpose,
@@ -456,10 +529,39 @@ export class ModelRouter {
         const breaker = this.breakers.get(adapter.id)!;
         if (!breaker.canPass()) continue;
         const estimate = estimateCost(model, tokensInEstimate, maxTokensOut);
+        // Paid gate (backend-enforced, every mode): a paid model is never
+        // called when the owner-approved paid budget is 0, and never past
+        // the cap. ZERO_COST already filters paid models out of the pool;
+        // this is the second, independent barrier.
+        if (!model.free) {
+          const paidBlock =
+            this.mode === 'ZERO_COST'
+              ? 'paid models are disabled in ZERO_COST mode'
+              : this.paidBudgetUsd <= 0
+                ? 'paid budget is 0 USD: paid models are blocked until the owner sets a paid budget'
+                : this.paidSpentUsd + estimate > this.paidBudgetUsd
+                  ? `paid budget would be exceeded: spent ${this.paidSpentUsd.toFixed(6)} + estimate ${estimate.toFixed(6)} > cap ${this.paidBudgetUsd}`
+                  : null;
+          if (paidBlock) {
+            await ledger({
+              provider: adapter.id,
+              model: model.id,
+              purpose: req.purpose,
+              stage,
+              status: 'blocked_budget',
+              tokensIn: 0,
+              tokensOut: 0,
+              costAmount: 0,
+              latencyMs: 0,
+              errorCode: this.paidBudgetUsd <= 0 && this.mode !== 'ZERO_COST' ? 'paid_budget_zero' : 'paid_budget_exceeded',
+            });
+            throw new BudgetExceededError(paidBlock);
+          }
+        }
         try {
           await this.opts.budgetGuard?.({ provider: adapter.id, model: model.id, costAmount: estimate, stage });
         } catch (e) {
-          await this.opts.ledger?.({
+          await ledger({
             provider: adapter.id,
             model: model.id,
             purpose: req.purpose,
@@ -480,7 +582,7 @@ export class ModelRouter {
           breaker.recordSuccess();
           if (req.validate && !req.validate(result.text)) {
             lastValidationFailure = `output failed validation at stage ${stage}`;
-            await this.opts.ledger?.({
+            await ledger({
               provider: adapter.id,
               model: model.id,
               purpose: req.purpose,
@@ -495,7 +597,7 @@ export class ModelRouter {
             });
             continue; // escalate to the next stage/model
           }
-          await this.opts.ledger?.({
+          await ledger({
             provider: adapter.id,
             model: model.id,
             purpose: req.purpose,
@@ -507,11 +609,12 @@ export class ModelRouter {
             latencyMs: result.latencyMs,
             selectionReason: reason,
           });
+          if (!model.free) this.paidSpentUsd += result.costAmount;
           return { ...result, stage, selectionReason: reason };
         } catch (e) {
           if (e instanceof ProviderNotConfiguredError) throw e;
           breaker.recordFailure();
-          await this.opts.ledger?.({
+          await ledger({
             provider: adapter.id,
             model: model.id,
             purpose: req.purpose,

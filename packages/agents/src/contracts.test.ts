@@ -9,16 +9,20 @@ import {
 } from './contracts.js';
 
 describe('agent contracts (Phase 3)', () => {
-  it('registers exactly the 17 blueprint agents', () => {
+  it('registers exactly the 22 agents (17 blueprint + 5 Core Engine additions)', () => {
     const ids = agentRegistry.list().map((c) => c.id);
-    expect(ids).toHaveLength(17);
-    expect(new Set(ids).size).toBe(17);
+    expect(ids).toHaveLength(22);
+    expect(new Set(ids).size).toBe(22);
     for (const id of [
       'ORCHESTRATOR', 'PLANNER', 'SEARCH', 'WEB', 'SOCIAL', 'BUSINESS', 'MARKET', 'PRICE',
       'DEEP_RESEARCH', 'DOCUMENTS', 'VISION', 'VERIFY', 'CRITIC', 'MEMORY', 'WATCH', 'LEARNING', 'SECURITY',
+      // Core Engine (Autonomy prompt §5): new contracts, existing IDs stable.
+      'DATA', 'SOURCE', 'DUPLICATE', 'REPORT', 'MONITOR',
     ]) {
       expect(ids).toContain(id);
     }
+    // MUSE is a coordinator function (ORCHESTRATOR+PLANNER), not a contract.
+    expect(ids).not.toContain('MUSE');
   });
 
   it('every registered contract is versioned with limits and success criteria', () => {
@@ -42,6 +46,12 @@ describe('agent contracts (Phase 3)', () => {
     expect(byId.get('VERIFY')).toBe('skeleton');
     expect(byId.get('MEMORY')).toBe('skeleton');
     expect(byId.get('BUSINESS')).toBe('planned');
+    // Core Engine additions: deterministic local skeletons vs planned.
+    expect(byId.get('SOURCE')).toBe('skeleton');
+    expect(byId.get('DUPLICATE')).toBe('skeleton');
+    expect(byId.get('REPORT')).toBe('skeleton');
+    expect(byId.get('DATA')).toBe('planned');
+    expect(byId.get('MONITOR')).toBe('planned');
     expect(byId.get('ONION' as never)).toBeUndefined();
   });
 

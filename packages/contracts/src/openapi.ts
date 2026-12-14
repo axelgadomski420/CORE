@@ -19,9 +19,12 @@ import {
   modelTestRunSchema,
   organizationSchema,
   registerSchema,
+  replayMissionSchema,
   searchRecordSchema,
+  setMissionPrioritySchema,
   upsertBudgetSchema,
   userSchema,
+  workflowTemplateSchema,
 } from './index.js';
 
 /**
@@ -60,7 +63,7 @@ export function buildOpenApiSpec(): Record<string, unknown> {
       title: 'RADAR API',
       version: '0.1.0',
       description:
-        'RADAR — SEE EVERYTHING THAT MATTERS. Phase 2 Foundation + Phase 3 NEXUS (agents, missions lifecycle, model router, budgets, approvals, controlled learning). Search execution is Phase 4 and is not implemented yet.',
+        'RADAR — SEE EVERYTHING THAT MATTERS. Phase 2 Foundation + Phase 3 NEXUS (agents, missions lifecycle, model router, budgets, approvals, controlled learning) + Core Engine (formal mission state machine, workflow templates, checkpoint/resume/replay, per-step retry with dead-letter, parallel steps, conditional branching, mission priority, router cost modes ZERO_COST/EMERGENCY/AUTONOMOUS_BUDGET with paid budget default 0). Search execution arrives with provider adapters in a later stage and is not implemented yet.',
     },
     servers: [{ url: '/v1' }],
     paths: {
@@ -141,6 +144,37 @@ export function buildOpenApiSpec(): Record<string, unknown> {
       },
       '/missions/{id}/cancel': {
         post: { summary: 'Cancel a mission (cooperative, works during a run)', parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }], responses: { '200': json(missionSchema) } },
+      },
+      '/missions/{id}/pause': {
+        post: { summary: 'Pause a mission (Core Engine): the engine does not touch a paused mission; illegal transitions return 409', parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }], responses: { '200': json(missionSchema), '409': { description: 'Illegal state transition' } } },
+      },
+      '/missions/{id}/resume': {
+        post: { summary: 'Resume a paused mission (Core Engine): creates a mission_run of kind resume and enqueues execution with the mission priority', parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }], responses: { '200': json(missionSchema), '409': { description: 'Illegal state transition / kill switch' } } },
+      },
+      '/missions/{id}/replay': {
+        post: {
+          summary: 'Execution replay from a checkpoint step (Core Engine): steps before the checkpoint keep outputs and never re-run; a new mission_run of kind replay records the reason',
+          parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }],
+          requestBody: json(replayMissionSchema),
+          responses: { '200': json(missionSchema), '409': { description: 'Mission status does not allow replay' } },
+        },
+      },
+      '/missions/{id}/priority': {
+        patch: {
+          summary: 'Set mission queue priority 1 (highest) .. 1000 (Core Engine); queued jobs are re-prioritized',
+          parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }],
+          requestBody: json(setMissionPrioritySchema),
+          responses: { '200': json(missionSchema) },
+        },
+      },
+      '/templates': {
+        get: { summary: 'Workflow templates (Core Engine): versioned step definitions; missions pin key + version', parameters: orgHeader, responses: { '200': json(z.object({ items: z.array(workflowTemplateSchema) })) } },
+      },
+      '/templates/{key}': {
+        get: { summary: 'One workflow template (latest active version)', parameters: [{ name: 'key', in: 'path', required: true, schema: { type: 'string' } }], responses: { '200': json(workflowTemplateSchema) } },
+      },
+      '/engine/metrics': {
+        get: { summary: 'Core Engine metrics computed from the database: missions by status, failed/dead-letter steps and jobs, mission runs by kind, average completed mission duration', parameters: orgHeader, responses: { '200': { description: 'Engine metrics' } } },
       },
       '/missions/{id}/events': {
         get: {

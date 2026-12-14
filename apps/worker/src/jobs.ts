@@ -146,11 +146,14 @@ export async function processOne(db: pg.Pool): Promise<boolean> {
   } catch (e) {
     const message = e instanceof Error ? e.message : String(e);
     const exhausted = job.attempts >= job.max_attempts;
+    // Exponential backoff with jitter (Core Engine): base 5 s doubling per
+    // attempt, capped at 300 s, jitter factor 0.5x–1.5x.
+    const backoffSeconds = Math.min(300, 5 * 2 ** Math.max(0, job.attempts - 1)) * (0.5 + Math.random());
     await db.query(
       `UPDATE jobs SET status = $2, last_error = $3, finished_at = CASE WHEN $2 = 'dead' THEN now() ELSE NULL END,
-              run_after = now() + interval '30 seconds'
+              run_after = now() + make_interval(secs => $4)
         WHERE id = $1`,
-      [job.id, exhausted ? 'dead' : 'queued', message],
+      [job.id, exhausted ? 'dead' : 'queued', message, backoffSeconds],
     );
     return true;
   }

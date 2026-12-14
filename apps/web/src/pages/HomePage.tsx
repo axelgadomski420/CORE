@@ -15,6 +15,7 @@ import {
   type MissionDto,
   type ProviderStatusDto,
   type SearchRecordDto,
+  type WorkflowTemplateDto,
 } from '../api.js';
 
 interface ModuleShortcut {
@@ -45,6 +46,8 @@ export function HomePage(props: {
   const [searches, setSearches] = useState<SearchRecordDto[] | null>(null);
   const [missions, setMissions] = useState<MissionDto[] | null>(null);
   const [providers, setProviders] = useState<ProviderStatusDto[] | null>(null);
+  const [templates, setTemplates] = useState<WorkflowTemplateDto[]>([]);
+  const [templateKey, setTemplateKey] = useState<string>('');
   const [health, setHealth] = useState<string | null>(null);
   const [queuedOffline, setQueuedOffline] = useState<string[]>(() => {
     try {
@@ -74,6 +77,12 @@ export function HomePage(props: {
   useEffect(() => {
     void load();
   }, [load]);
+
+  useEffect(() => {
+    void api<{ items: WorkflowTemplateDto[] }>('/v1/templates')
+      .then((r) => setTemplates(r.items))
+      .catch(() => setTemplates([]));
+  }, []);
 
   // Flush the offline queue when connectivity returns (foreground sync, ADR-7).
   useEffect(() => {
@@ -123,7 +132,7 @@ export function HomePage(props: {
       const mission = await api<MissionDto>('/v1/missions', {
         method: 'POST',
         headers: { 'Idempotency-Key': `web-${Date.now()}-${Math.random().toString(36).slice(2, 10)}` },
-        body: JSON.stringify({ goal: value }),
+        body: JSON.stringify({ goal: value, ...(templateKey ? { template_key: templateKey } : {}) }),
       });
       setNotice(mission.notice ?? null);
       setQuery('');
@@ -157,10 +166,21 @@ export function HomePage(props: {
           placeholder={t(locale, 'home.searchPlaceholder')}
           submitLabel={t(locale, 'home.searchSubmit')}
         />
-        <div style={{ marginTop: 12, display: 'flex', gap: 10, flexWrap: 'wrap' }}>
+        <div style={{ marginTop: 12, display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'center' }}>
           <Button variant="secondary" onClick={() => void createMission()} disabled={!query.trim()}>
             {t(locale, 'home.createMission')}
           </Button>
+          <label style={{ fontSize: 13, color: 'var(--radar-muted)' }}>
+            {locale === 'pl' ? 'Szablon workflow (opcjonalnie):' : 'Workflow template (optional):'}{' '}
+            <select value={templateKey} onChange={(e) => setTemplateKey(e.target.value)} aria-label="Workflow template">
+              <option value="">{locale === 'pl' ? '— plan regułowy —' : '— rule-based plan —'}</option>
+              {templates.map((tpl) => (
+                <option key={`${tpl.key}@${tpl.version}`} value={tpl.key}>
+                  {tpl.name} (v{tpl.version})
+                </option>
+              ))}
+            </select>
+          </label>
         </div>
         {notice ? (
           <p role="status" style={{ color: 'var(--radar-muted)' }}>

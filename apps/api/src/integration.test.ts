@@ -312,18 +312,18 @@ describeDb('API integration (real PostgreSQL)', () => {
     return res.json();
   }
 
-  it('NEXUS agents registry exposes 17 contracts with honest runtime statuses', async () => {
+  it('NEXUS agents registry exposes 22 contracts with honest runtime statuses', async () => {
     const { session } = await register('agents@example.com');
     const res = await app.inject({ method: 'GET', url: '/v1/agents', headers: authHeaders(session) });
     expect(res.statusCode).toBe(200);
     const items = res.json().items as { id: string; runtime_status: string; version: string }[];
-    expect(items).toHaveLength(17);
+    expect(items).toHaveLength(22);
     expect(items.find((a) => a.id === 'PLANNER')?.runtime_status).toBe('active');
     expect(items.find((a) => a.id === 'SEARCH')?.runtime_status).toBe('skeleton');
     expect(items.find((a) => a.id === 'BUSINESS')?.runtime_status).toBe('planned');
     expect(items.every((a) => typeof a.version === 'string')).toBe(true);
     const dbAgents = await db.query('SELECT COUNT(*) AS c FROM agents');
-    expect(Number(dbAgents.rows[0]!.c)).toBe(17);
+    expect(Number(dbAgents.rows[0]!.c)).toBe(22);
   });
 
   it('mission lifecycle: rule plan -> approve -> start -> engine run -> completed with blocked provider steps and a report', async () => {
@@ -614,5 +614,336 @@ describeDb('API integration (real PostgreSQL)', () => {
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
+  });
+
+  // ---------------- Core Engine (Etap 3) ----------------
+
+  it('templates: list/get + mission from template keeps key+version and template provenance', async () => {
+    const { session } = await register('tpl@example.com');
+    const headers = await mutHeaders(session, { 'idempotency-key': 'tpl-key-1' });
+    const list = await app.inject({ method: 'GET', url: '/v1/templates', headers: authHeaders(session) });
+    expect(list.statusCode).toBe(200);
+    const items = list.json().items as { key: string; version: number; steps: { agent_id: string }[] }[];
+    const company = items.find((i) => i.key === 'company-research');
+    expect(company).toBeDefined();
+    expect(company!.version).toBe(1);
+    expect(company!.steps.map((s) => s.agent_id)).toEqual([
+      'PLANNER', 'SECURITY', 'SEARCH', 'BUSINESS', 'VERIFY', 'DUPLICATE', 'CRITIC', 'REPORT',
+    ]);
+    const one = await app.inject({ method: 'GET', url: '/v1/templates/company-research', headers: authHeaders(session) });
+    expect(one.statusCode).toBe(200);
+    const missing = await app.inject({ method: 'GET', url: '/v1/templates/nope', headers: authHeaders(session) });
+    expect(missing.statusCode).toBe(404);
+
+    const created = await app.inject({
+      method: 'POST',
+      url: '/v1/missions',
+      headers,
+      payload: { goal: 'Zbadaj firmę Acme jako kontrahenta', template_key: 'company-research' },
+    });
+    expect(created.statusCode).toBe(201);
+    const mission = created.json();
+    expect(mission.template_key).toBe('company-research');
+    expect(mission.template_version).toBe(1);
+    expect(mission.plan.provenance).toBe('template:company-research@1');
+
+    const mh = await mutHeaders(session);
+    await app.inject({ method: 'POST', url: `/v1/missions/${mission.id}/approve-plan`, headers: mh });
+    await app.inject({ method: 'POST', url: `/v1/missions/${mission.id}/start`, headers: mh });
+    const result = await runMission(db, mission.id);
+    expect(result.status).toBe('completed');
+    const detail = await app.inject({ method: 'GET', url: `/v1/missions/${mission.id}`, headers: authHeaders(session) });
+    const tasks = detail.json().tasks as { agent_id: string; status: string }[];
+    expect(tasks.find((t) => t.agent_id === 'DUPLICATE')?.status).toBe('succeeded');
+    expect(tasks.find((t) => t.agent_id === 'REPORT')?.status).toBe('succeeded');
+    expect(tasks.find((t) => t.agent_id === 'SEARCH')?.status).toBe('blocked');
+    expect(detail.json().mission_runs.length).toBeGreaterThanOrEqual(1);
+    expect(detail.json().mission_runs[0].kind).toBe('initial');
+    await db.query(`UPDATE jobs SET status = 'succeeded' WHERE mission_id = $1`, [mission.id]);
+  });
+
+  it('pause blocks the engine; resume finishes without repeating completed steps; illegal pause is 409', async () => {
+    const { session } = await register('pause@example.com');
+    const headers = await mutHeaders(session);
+    const mission = await createMission(session, 'Przeanalizuj rynek narzędzi SaaS w Polsce', 'pause-key-1');
+    await app.inject({ method: 'POST', url: `/v1/missions/${mission.id}/approve-plan`, headers });
+    await app.inject({ method: 'POST', url: `/v1/missions/${mission.id}/start`, headers });
+
+    const paused = await app.inject({ method: 'POST', url: `/v1/missions/${mission.id}/pause`, headers });
+    expect(paused.statusCode).toBe(200);
+    expect(paused.json().status).toBe('paused');
+
+    const whilePaused = await runMission(db, mission.id);
+    expect(whilePaused.status).toBe('paused');
+    const taskCount = await db.query<{ c: string }>(
+      "SELECT COUNT(*) AS c FROM tasks WHERE mission_id = $1 AND status = 'succeeded'",
+      [mission.id],
+    );
+    expect(Number(taskCount.rows[0]!.c)).toBe(0);
+
+    const resumed = await app.inject({ method: 'POST', url: `/v1/missions/${mission.id}/resume`, headers });
+    expect(resumed.statusCode).toBe(200);
+    expect(resumed.json().status).toBe('running');
+    const done = await runMission(db, mission.id);
+    expect(done.status).toBe('completed');
+
+    const pauseCompleted = await app.inject({ method: 'POST', url: `/v1/missions/${mission.id}/pause`, headers });
+    expect(pauseCompleted.statusCode).toBe(409);
+    await db.query(`UPDATE jobs SET status = 'succeeded' WHERE mission_id = $1`, [mission.id]);
+  });
+
+  it('replay from a checkpoint re-runs only steps from the checkpoint on', async () => {
+    const { session } = await register('replay@example.com');
+    const headers = await mutHeaders(session);
+    const mission = await createMission(session, 'Przeanalizuj rynek narzędzi SaaS w Polsce', 'replay-1');
+    await app.inject({ method: 'POST', url: `/v1/missions/${mission.id}/approve-plan`, headers });
+    await app.inject({ method: 'POST', url: `/v1/missions/${mission.id}/start`, headers });
+    const first = await runMission(db, mission.id);
+    expect(first.status).toBe('completed');
+    const runsBefore = await db.query<{ c: string }>(
+      "SELECT COUNT(*) AS c FROM agent_runs r JOIN tasks t ON t.id = r.task_id WHERE t.mission_id = $1 AND t.agent_id = 'PLANNER'",
+      [mission.id],
+    );
+    const criticBefore = await db.query<{ c: string }>(
+      "SELECT COUNT(*) AS c FROM agent_runs r JOIN tasks t ON t.id = r.task_id WHERE t.mission_id = $1 AND t.agent_id = 'CRITIC'",
+      [mission.id],
+    );
+
+    const criticTask = await db.query<{ step_key: string }>(
+      "SELECT step_key FROM tasks WHERE mission_id = $1 AND agent_id = 'CRITIC'",
+      [mission.id],
+    );
+    const replay = await app.inject({
+      method: 'POST',
+      url: `/v1/missions/${mission.id}/replay`,
+      headers,
+      payload: { from_step_key: criticTask.rows[0]!.step_key, reason: 'test replay' },
+    });
+    expect(replay.statusCode).toBe(200);
+    expect(replay.json().status).toBe('running');
+    const second = await runMission(db, mission.id);
+    expect(second.status).toBe('completed');
+    const runsAfter = await db.query<{ c: string }>(
+      "SELECT COUNT(*) AS c FROM agent_runs r JOIN tasks t ON t.id = r.task_id WHERE t.mission_id = $1 AND t.agent_id = 'PLANNER'",
+      [mission.id],
+    );
+    const criticAfter = await db.query<{ c: string }>(
+      "SELECT COUNT(*) AS c FROM agent_runs r JOIN tasks t ON t.id = r.task_id WHERE t.mission_id = $1 AND t.agent_id = 'CRITIC'",
+      [mission.id],
+    );
+    expect(Number(runsAfter.rows[0]!.c)).toBe(Number(runsBefore.rows[0]!.c)); // planner NOT repeated
+    expect(Number(criticAfter.rows[0]!.c)).toBe(Number(criticBefore.rows[0]!.c) + 1); // critic replayed
+    const runs = await db.query<{ kind: string; from_step_key: string | null; reason: string | null }>(
+      'SELECT kind, from_step_key, reason FROM mission_runs WHERE mission_id = $1 ORDER BY run_number',
+      [mission.id],
+    );
+    const replayRun = runs.rows.find((r) => r.kind === 'replay');
+    expect(replayRun).toBeDefined();
+    expect(replayRun!.reason).toBe('test replay');
+    await db.query(`UPDATE jobs SET status = 'succeeded' WHERE mission_id = $1`, [mission.id]);
+  });
+
+  it('priority: mission priority is stored and queued jobs carry it', async () => {
+    const { session } = await register('prio@example.com');
+    const headers = await mutHeaders(session, { 'idempotency-key': 'prio-key-1' });
+    const created = await app.inject({
+      method: 'POST',
+      url: '/v1/missions',
+      headers,
+      payload: { goal: 'Przeanalizuj rynek narzędzi SaaS w Polsce', priority: 5 },
+    });
+    expect(created.statusCode).toBe(201);
+    expect(created.json().priority).toBe(5);
+    const mission = created.json();
+    const mh = await mutHeaders(session);
+    await app.inject({ method: 'POST', url: `/v1/missions/${mission.id}/approve-plan`, headers: mh });
+    const changed = await app.inject({
+      method: 'PATCH',
+      url: `/v1/missions/${mission.id}/priority`,
+      headers: mh,
+      payload: { priority: 7 },
+    });
+    expect(changed.statusCode).toBe(200);
+    expect(changed.json().priority).toBe(7);
+    await app.inject({ method: 'POST', url: `/v1/missions/${mission.id}/start`, headers: mh });
+    const job = await db.query<{ priority: number }>(
+      "SELECT priority FROM jobs WHERE mission_id = $1 AND type = 'mission.run' ORDER BY created_at DESC LIMIT 1",
+      [mission.id],
+    );
+    expect(job.rows[0]!.priority).toBe(7);
+    await db.query(`UPDATE jobs SET status = 'succeeded' WHERE mission_id = $1`, [mission.id]);
+  });
+
+  it('engine metrics endpoint reports counts from the database', async () => {
+    const { session } = await register('metrics@example.com');
+    const res = await app.inject({ method: 'GET', url: '/v1/engine/metrics', headers: authHeaders(session) });
+    expect(res.statusCode).toBe(200);
+    const body = res.json();
+    expect(body.missions_by_status).toEqual({});
+    expect(body.tasks.total).toBe(0);
+    expect(body.jobs_dead_letter).toBe(0);
+  });
+
+  it('engine: transient step error is retried and succeeds; permanent error dead-letters without retry', async () => {
+    const { session } = await register('retry@example.com');
+    const headers = await mutHeaders(session);
+    const orgs = await app.inject({ method: 'GET', url: '/v1/organizations', headers: authHeaders(session) });
+    const orgId = orgs.json().items[0].id as string;
+
+    async function bareMission(goal: string) {
+      const m = await createMission(session, goal, `retry-${Math.random().toString(36).slice(2, 8)}`);
+      await app.inject({ method: 'POST', url: `/v1/missions/${m.id}/approve-plan`, headers });
+      await app.inject({ method: 'POST', url: `/v1/missions/${m.id}/start`, headers });
+      return m.id as string;
+    }
+
+    // Transient: SECURITY step fails twice with a retryable error, then succeeds.
+    const mid1 = await bareMission('Przeanalizuj rynek narzędzi SaaS w Polsce');
+    let securityCalls = 0;
+    const r1 = await runMission(db, mid1, {
+      sleep: async () => undefined,
+      executeLocalStep: (step) => {
+        if (step.agent_id === 'SECURITY') {
+          securityCalls += 1;
+          if (securityCalls < 3) throw new Error('503 transient upstream unavailable');
+          return { summary: 'recovered after retries' };
+        }
+        return { summary: `ok ${step.agent_id}` };
+      },
+    });
+    expect(r1.status).toBe('completed');
+    expect(securityCalls).toBe(3);
+    const secTask = await db.query<{ status: string; attempt: number }>(
+      "SELECT status, attempt FROM tasks WHERE mission_id = $1 AND agent_id = 'SECURITY'",
+      [mid1],
+    );
+    expect(secTask.rows[0]!.status).toBe('succeeded');
+    expect(secTask.rows[0]!.attempt).toBe(3);
+
+    // Permanent: SECURITY step throws a non-retryable error -> dead letter, no retry.
+    const mid2 = await bareMission('Przeanalizuj rynek narzędzi SaaS w Polsce');
+    let permanentCalls = 0;
+    const r2 = await runMission(db, mid2, {
+      sleep: async () => undefined,
+      executeLocalStep: (step) => {
+        if (step.agent_id === 'SECURITY') {
+          permanentCalls += 1;
+          throw new Error('validation failed permanently: bad input shape');
+        }
+        return { summary: `ok ${step.agent_id}` };
+      },
+    });
+    expect(permanentCalls).toBe(1);
+    expect(r2.status).toBe('failed');
+    const deadTask = await db.query<{ status: string; error: string }>(
+      "SELECT status, error FROM tasks WHERE mission_id = $1 AND agent_id = 'SECURITY'",
+      [mid2],
+    );
+    expect(deadTask.rows[0]!.status).toBe('dead');
+    expect(deadTask.rows[0]!.error).toContain('dead_letter');
+    void orgId;
+    await db.query(`UPDATE jobs SET status = 'succeeded' WHERE mission_id IN ($1,$2)`, [mid1, mid2]);
+  });
+
+  it('engine: independent steps run in parallel; conditional step skips with an audit record', async () => {
+    const { session } = await register('parallel@example.com');
+    const headers = await mutHeaders(session);
+    const mission = await createMission(session, 'Przeanalizuj rynek narzędzi SaaS w Polsce', 'parallel-1');
+    // Rewrite the plan into a custom graph: two independent local steps, a
+    // conditional step that runs only when a provider step succeeded (it
+    // will be blocked -> skip), then a final step.
+    const orgs = await app.inject({ method: 'GET', url: '/v1/organizations', headers: authHeaders(session) });
+    const orgId = orgs.json().items[0].id as string;
+    void orgId;
+    const plan = {
+      version: 1,
+      intent: 'market_analysis',
+      intent_agent: 'MARKET',
+      matched_keywords: [],
+      provenance: 'rule_based',
+      strategy_version: 1,
+      plan_approved: true,
+      cost_estimate: { amount: '0.00', currency: 'USD' },
+      steps: [
+        { key: 'a', agent_id: 'PLANNER', kind: 'local', title: 'A', requires_approval: false, input: {}, depends_on: [], condition: null, retry: { max_attempts: 1, backoff_ms: 0 } },
+        { key: 'b', agent_id: 'SECURITY', kind: 'local', title: 'B', requires_approval: false, input: {}, depends_on: [], condition: null, retry: { max_attempts: 1, backoff_ms: 0 } },
+        { key: 'prov', agent_id: 'SEARCH', kind: 'provider', title: 'P', requires_approval: false, input: {}, depends_on: ['a', 'b'], condition: null, retry: { max_attempts: 1, backoff_ms: 0 } },
+        { key: 'cond', agent_id: 'VERIFY', kind: 'local', title: 'C', requires_approval: false, input: {}, depends_on: ['prov'], condition: { step_key: 'prov', outcome_in: ['succeeded'] }, retry: { max_attempts: 1, backoff_ms: 0 } },
+        { key: 'fin', agent_id: 'CRITIC', kind: 'local', title: 'F', requires_approval: false, input: {}, depends_on: ['cond'], condition: null, retry: { max_attempts: 1, backoff_ms: 0 } },
+      ],
+    };
+    await db.query('UPDATE missions SET plan = $2 WHERE id = $1', [mission.id, JSON.stringify(plan)]);
+    await db.query('DELETE FROM tasks WHERE mission_id = $1', [mission.id]);
+    for (const [i, s] of plan.steps.entries()) {
+      await db.query(
+        `INSERT INTO tasks (mission_id, organization_id, agent_id, status, step_key, step_order, input)
+         VALUES ($1, $2, $3, 'queued', $4, $5, $6)`,
+        [
+          mission.id,
+          mission.organization_id ?? orgs.json().items[0].id,
+          s.agent_id,
+          s.key,
+          i,
+          JSON.stringify({ kind: s.kind, key: s.key, title: s.title, requires_approval: false, context: {}, depends_on: s.depends_on, condition: s.condition, retry: s.retry }),
+        ],
+      );
+    }
+    await app.inject({ method: 'POST', url: `/v1/missions/${mission.id}/approve-plan`, headers });
+    await app.inject({ method: 'POST', url: `/v1/missions/${mission.id}/start`, headers });
+
+    let inFlight = 0;
+    let maxInFlight = 0;
+    const result = await runMission(db, mission.id, {
+      sleep: async () => undefined,
+      executeLocalStep: async (step) => {
+        inFlight += 1;
+        maxInFlight = Math.max(maxInFlight, inFlight);
+        await new Promise((r) => setTimeout(r, 25));
+        inFlight -= 1;
+        return { summary: `ok ${step.key}` };
+      },
+    });
+    expect(result.status).toBe('completed');
+    expect(maxInFlight).toBeGreaterThanOrEqual(2);
+    const cond = await db.query<{ status: string; output: { skipped_reason?: string } }>(
+      "SELECT status, output FROM tasks WHERE mission_id = $1 AND step_key = 'cond'",
+      [mission.id],
+    );
+    expect(cond.rows[0]!.status).toBe('skipped');
+    expect(cond.rows[0]!.output.skipped_reason).toBe('condition_not_met');
+    const audit = await db.query<{ c: string }>(
+      "SELECT COUNT(*) AS c FROM audit_logs WHERE entity_id = $1 AND action = 'workflow.condition_skipped'",
+      [mission.id],
+    );
+    expect(Number(audit.rows[0]!.c)).toBe(1);
+    await db.query(`UPDATE jobs SET status = 'succeeded' WHERE mission_id = $1`, [mission.id]);
+  });
+
+  it('engine: step timeout is retryable-classified and exhausts into dead letter', async () => {
+    const { session } = await register('timeout@example.com');
+    const headers = await mutHeaders(session);
+    const mission = await createMission(session, 'Przeanalizuj rynek narzędzi SaaS w Polsce', 'timeout-1');
+    await app.inject({ method: 'POST', url: `/v1/missions/${mission.id}/approve-plan`, headers });
+    await app.inject({ method: 'POST', url: `/v1/missions/${mission.id}/start`, headers });
+    const result = await runMission(db, mission.id, {
+      stepTimeoutMs: 30,
+      sleep: async () => undefined,
+      executeLocalStep: async (step) => {
+        if (step.agent_id === 'PLANNER') {
+          await new Promise((r) => setTimeout(r, 200));
+          return { summary: 'too slow' };
+        }
+        return { summary: `ok ${step.agent_id}` };
+      },
+    });
+    expect(result.status).toBe('failed');
+    const plannerTask = await db.query<{ status: string; attempt: number; error: string }>(
+      "SELECT status, attempt, error FROM tasks WHERE mission_id = $1 AND agent_id = 'PLANNER'",
+      [mission.id],
+    );
+    expect(plannerTask.rows[0]!.status).toBe('dead');
+    expect(plannerTask.rows[0]!.attempt).toBe(3); // default local retry policy: 3 attempts
+    expect(plannerTask.rows[0]!.error).toContain('timed out');
+    await db.query(`UPDATE jobs SET status = 'succeeded' WHERE mission_id = $1`, [mission.id]);
   });
 });

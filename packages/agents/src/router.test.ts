@@ -90,18 +90,22 @@ afterAll(async () => {
   await new Promise<void>((resolve) => server.close(() => resolve()));
 });
 
-function makeRouter(extra: Partial<Parameters<typeof ModelRouter.prototype.chat>[0]> = {}) {
-  void extra;
+function makeRouter(routerOpts: { mode?: 'ZERO_COST' | 'EMERGENCY' | 'AUTONOMOUS_BUDGET'; paidBudgetUsd?: number } = {}) {
   const ledger: LedgerEntry[] = [];
   const router = new ModelRouter({
     adapters: [createOpenRouterAdapter({ apiKey: 'test-key', baseUrl })],
     sleep: async () => undefined,
+    ...routerOpts,
     ledger: (e) => {
       ledger.push(e);
     },
   });
   return { router, ledger };
 }
+
+/** Paid tiers exist only under an explicit mode + owner-approved budget
+ * (Core Engine). Tests of the paid stages opt in explicitly. */
+const PAID_MODE = { mode: 'AUTONOMOUS_BUDGET' as const, paidBudgetUsd: 10 };
 
 describe('model router (fake provider server)', () => {
   it('is unconfigured without an API key and refuses chat with an explicit error', async () => {
@@ -164,7 +168,7 @@ describe('model router (fake provider server)', () => {
 
   it('VALIDATION stage: invalid free output escalates to a paid model', async () => {
     chatBehavior = 'invalid-first';
-    const { router, ledger } = makeRouter();
+    const { router, ledger } = makeRouter(PAID_MODE);
     const result = await router.chat({
       purpose: 'intent_classification',
       messages: [{ role: 'user', content: 'classify' }],
@@ -204,7 +208,7 @@ describe('model router (fake provider server)', () => {
   });
 
   it('confidential data is never routed to free models', async () => {
-    const { router } = makeRouter();
+    const { router } = makeRouter(PAID_MODE);
     const result = await router.chat({
       purpose: 'private',
       dataClass: 'confidential',
@@ -215,6 +219,95 @@ describe('model router (fake provider server)', () => {
     // attempted tier is 'validation' (paid) — never the free model.
     expect(result.stage).toBe('validation');
     expect(result.model).toBe('vendor/paid-small');
+  });
+
+  it('ZERO_COST (default): a paid model is never selected, even when free output fails validation', async () => {
+    chatBehavior = 'invalid-first';
+    const before = chatCalls;
+    const { router, ledger } = makeRouter(); // default mode
+    expect(router.mode).toBe('ZERO_COST');
+    await expect(
+      router.chat({
+        purpose: 'intent_classification',
+        messages: [{ role: 'user', content: 'classify' }],
+        validate: (text) => {
+          try {
+            return typeof (JSON.parse(text) as { intent?: string }).intent === 'string';
+          } catch {
+            return false;
+          }
+        },
+      }),
+    ).rejects.toThrow(/No model produced a valid result/);
+    // Only the free model was ever called (multiple stages, free pool only).
+    expect(ledger.filter((e) => e.status === 'succeeded')).toHaveLength(0);
+    expect(ledger.every((e) => e.model === null || e.model.includes('free'))).toBe(true);
+    expect(router.paidBudgetState().paid_spent_usd).toBe(0);
+    expect(chatCalls).toBeGreaterThan(before);
+    chatBehavior = 'ok';
+  });
+
+  it('ZERO_COST with a paid-only catalog: no paid call is attempted', async () => {
+    const paidOnlyFetch: FetchFn = async (url) => {
+      if (url.endsWith('/models')) {
+        return {
+          status: 200,
+          json: async () => ({
+            data: [{ id: 'vendor/paid-small', pricing: { prompt: '0.000001', completion: '0.000002' }, supported_parameters: [] }],
+          }),
+        };
+      }
+      throw new Error('chat must not be called in ZERO_COST with a paid-only catalog');
+    };
+    const router = new ModelRouter({
+      adapters: [createOpenRouterAdapter({ apiKey: 'k', baseUrl: 'http://fake.local', fetchFn: paidOnlyFetch })],
+      sleep: async () => undefined,
+    });
+    await expect(router.chat({ purpose: 'x', messages: [{ role: 'user', content: 'hi' }] })).rejects.toThrow(
+      /No model available/,
+    );
+  });
+
+  it('EMERGENCY with paid budget 0 blocks the paid escalation (paid_budget_zero in the ledger)', async () => {
+    chatBehavior = 'invalid-first';
+    const { router, ledger } = makeRouter({ mode: 'EMERGENCY', paidBudgetUsd: 0 });
+    await expect(
+      router.chat({
+        purpose: 'intent_classification',
+        messages: [{ role: 'user', content: 'classify' }],
+        validate: (text) => {
+          try {
+            return typeof (JSON.parse(text) as { intent?: string }).intent === 'string';
+          } catch {
+            return false;
+          }
+        },
+      }),
+    ).rejects.toBeInstanceOf(BudgetExceededError);
+    expect(ledger.some((e) => e.status === 'blocked_budget' && e.errorCode === 'paid_budget_zero')).toBe(true);
+    expect(ledger.every((e) => e.mode === 'EMERGENCY')).toBe(true);
+    chatBehavior = 'ok';
+  });
+
+  it('AUTONOMOUS_BUDGET: paid spend accumulates and the cap blocks further paid calls', async () => {
+    chatBehavior = 'invalid-first';
+    // Cap below the cost of one paid call (100 in + 50 out tokens at paid-small prices = 0.0002).
+    const { router, ledger } = makeRouter({ mode: 'AUTONOMOUS_BUDGET', paidBudgetUsd: 0.0001 });
+    await expect(
+      router.chat({
+        purpose: 'intent_classification',
+        messages: [{ role: 'user', content: 'classify' }],
+        validate: (text) => {
+          try {
+            return typeof (JSON.parse(text) as { intent?: string }).intent === 'string';
+          } catch {
+            return false;
+          }
+        },
+      }),
+    ).rejects.toBeInstanceOf(BudgetExceededError);
+    expect(ledger.some((e) => e.errorCode === 'paid_budget_exceeded' || e.errorCode === 'paid_budget_zero')).toBe(true);
+    chatBehavior = 'ok';
   });
 
   it('estimateCost uses catalog pricing, never invented numbers', () => {
@@ -263,6 +356,8 @@ describe('circuit breaker + retry', () => {
       adapters: [createOpenRouterAdapter({ apiKey: 'k', baseUrl: 'http://fake.local', fetchFn: flakyFetch })],
       sleep: async () => undefined,
       maxRetries: 2,
+      // The fake catalog contains only a paid model: opt into a paid mode.
+      ...PAID_MODE,
     });
     const result = await router.chat({ purpose: 'retry-test', messages: [{ role: 'user', content: 'x' }] });
     expect(result.text).toBe('done');

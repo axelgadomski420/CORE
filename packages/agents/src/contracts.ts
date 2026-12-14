@@ -23,16 +23,33 @@ export const AGENT_IDS = [
   'MARKET',
   'PRICE',
   'DEEP_RESEARCH',
+  'DATA',
   'DOCUMENTS',
   'VISION',
   'VERIFY',
+  'SOURCE',
+  'DUPLICATE',
   'CRITIC',
+  'REPORT',
   'MEMORY',
   'WATCH',
   'LEARNING',
   'SECURITY',
+  'MONITOR',
 ] as const;
 export type AgentId = (typeof AGENT_IDS)[number];
+
+/**
+ * Name mapping from the Autonomy master prompt (§5) to stable RADAR agent
+ * IDs (RADAR_AUTONOMY_AUDIT §6d). Existing IDs never change:
+ * - 'MUSE' (the coordinator) is a FUNCTION of ORCHESTRATOR + PLANNER,
+ *   not a separate contract;
+ * - 'RESEARCH' is the display alias of DEEP_RESEARCH.
+ */
+export const AGENT_NAME_MAPPING: Record<string, { radar_ids: string[]; note: string }> = {
+  MUSE: { radar_ids: ['ORCHESTRATOR', 'PLANNER'], note: 'Coordinator function of ORCHESTRATOR + PLANNER; not a separate contract.' },
+  RESEARCH: { radar_ids: ['DEEP_RESEARCH'], note: 'Display alias; the stable contract ID stays DEEP_RESEARCH.' },
+};
 
 /** Tools that exist in the platform. An agent may only use its allowlist. */
 export const KNOWN_TOOLS = [
@@ -267,6 +284,16 @@ export const AGENT_CONTRACTS: AgentContract[] = [
     providerPhase: 4,
   }),
   base({
+    id: 'DATA',
+    role: 'Structured data analysis',
+    description: 'Deterministic analysis of structured data (tables, registry extracts, API payloads): shapes, counts, consistency. Provider/data-source work arrives in Phase 5 of the blueprint; steps needing external data are blocked with no_provider.',
+    tools: ['document_extract', 'knowledge_store'],
+    permissions: ['knowledge:read'],
+    successCriteria: ['every computed value is reproducible from the recorded input', 'no value is estimated without being labelled'],
+    runtimeStatus: 'planned',
+    providerPhase: 5,
+  }),
+  base({
     id: 'DOCUMENTS',
     role: 'User documents',
     description: 'Analysis of documents the user provides. Extraction arrives in Phase 5; Phase 3 steps are blocked.',
@@ -297,6 +324,26 @@ export const AGENT_CONTRACTS: AgentContract[] = [
     providerPhase: 4,
   }),
   base({
+    id: 'SOURCE',
+    role: 'Source credibility assessment',
+    description: 'Deterministic provenance assessment of step outputs and (from Phase 4/5) fetched sources: primary vs secondary, provenance completeness, fetch dates. Skeleton: assesses recorded provenance only and never upgrades an unverified claim.',
+    tools: ['search_providers', 'audit_log'],
+    permissions: ['search:read', 'audit:write'],
+    successCriteria: ['every assessed item has a provenance verdict', 'missing provenance is reported as a gap, never filled in'],
+    runtimeStatus: 'skeleton',
+    providerPhase: 4,
+  }),
+  base({
+    id: 'DUPLICATE',
+    role: 'Duplicate detection',
+    description: 'Deterministic deduplication of step outputs and (from Phase 5) search results/entities by normalized keys. Skeleton: dedupes recorded step outputs only; semantic dedupe arrives with Knowledge in Phase 5.',
+    tools: ['knowledge_store'],
+    permissions: ['knowledge:read', 'knowledge:write'],
+    successCriteria: ['every removed duplicate names the kept record and the match key', 'no record is merged silently'],
+    runtimeStatus: 'skeleton',
+    providerPhase: 5,
+  }),
+  base({
     id: 'CRITIC',
     role: 'Critique',
     description: 'Deterministic critique of mission results: blocked steps, missing evidence, contradictions and gaps are reported, never hidden.',
@@ -305,6 +352,16 @@ export const AGENT_CONTRACTS: AgentContract[] = [
     successCriteria: ['critique lists every blocked or failed step'],
     runtimeStatus: 'active',
     providerPhase: null,
+  }),
+  base({
+    id: 'REPORT',
+    role: 'Report composition',
+    description: 'Deterministic composition of the mission report sections from recorded step outputs (statuses, blocked reasons, critique). Skeleton: composes from step outputs only; cited research reports arrive with sources in Phase 5.',
+    tools: ['mission_plan', 'knowledge_store'],
+    permissions: ['mission:plan', 'knowledge:write'],
+    successCriteria: ['every report section traces to recorded step outputs', 'no claim appears in the report without a step output behind it'],
+    runtimeStatus: 'skeleton',
+    providerPhase: 5,
   }),
   base({
     id: 'MEMORY',
@@ -335,6 +392,16 @@ export const AGENT_CONTRACTS: AgentContract[] = [
     successCriteria: ['every proposal has hypothesis, risk and rollback plan', 'no proposal is applied without a user decision'],
     runtimeStatus: 'active',
     providerPhase: null,
+  }),
+  base({
+    id: 'MONITOR',
+    role: 'Monitoring and alerts (engine-level)',
+    description: 'Engine-level monitoring of missions and queues (stuck runs, dead-letter growth, budget burn) feeding alerts. Distinct from WATCH (content change monitoring, Phase 6). Planned: metrics endpoint exists from Core Engine; alerting rules arrive with the monitoring stage.',
+    tools: ['watch_scheduler', 'audit_log'],
+    permissions: ['audit:write'],
+    successCriteria: ['alerts are deduplicated and carry the measured value', 'no alert without a metric behind it'],
+    runtimeStatus: 'planned',
+    providerPhase: 6,
   }),
   base({
     id: 'SECURITY',

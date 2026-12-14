@@ -1,20 +1,31 @@
 import { randomUUID } from 'node:crypto';
-import { createMissionSchema, decodeCursor, encodeCursor, paginationSchema } from '@radar/contracts';
-import { MISSION_TRANSITIONS, err } from '@radar/domain';
+import {
+  createMissionSchema,
+  decodeCursor,
+  encodeCursor,
+  paginationSchema,
+  replayMissionSchema,
+  setMissionPrioritySchema,
+} from '@radar/contracts';
+import { IllegalTransitionError, MISSION_TRANSITIONS, assertMissionReplay, assertMissionTransition, err } from '@radar/domain';
 import {
   INTENTS,
   INTENT_AGENTS,
   buildPlan,
+  buildPlanFromTemplate,
   executionBlocked,
   getOrgSettings,
+  validateTemplateDefinition,
+  workflowTemplateDefinitionSchema,
   type MissionPlan,
+  type WorkflowTemplate,
 } from '@radar/agents';
 import type { FastifyInstance } from 'fastify';
 import { writeAudit } from '../../audit.js';
 import { requireAuth, resolveOrganization } from '../../auth.js';
 import type { Env } from '../../config.js';
 import { withTransaction, type Db } from '../../db/pool.js';
-import { buildRouter, getActiveStrategy } from '../../nexus.js';
+import { buildRouter, getActiveStrategy, getRouterSettings } from '../../nexus.js';
 
 interface MissionRow {
   id: string;
@@ -23,6 +34,9 @@ interface MissionRow {
   user_id: string;
   goal: string;
   status: string;
+  priority: number;
+  template_key: string | null;
+  template_version: number | null;
   plan: MissionPlan | null;
   budget_amount: string | null;
   budget_currency: string | null;
@@ -48,6 +62,9 @@ function toDto(m: MissionRow) {
     budget_currency: m.budget_currency,
     cost_spent: m.cost_spent,
     autonomy_level: m.autonomy_level,
+    priority: m.priority ?? 100,
+    template_key: m.template_key ?? null,
+    template_version: m.template_version ?? null,
     cancel_requested_at: m.cancel_requested_at ? m.cancel_requested_at.toISOString() : null,
     created_at: m.created_at.toISOString(),
     started_at: m.started_at ? m.started_at.toISOString() : null,
@@ -56,15 +73,108 @@ function toDto(m: MissionRow) {
   };
 }
 
-export async function enqueueMissionRun(db: Db, organizationId: string, missionId: string): Promise<void> {
+export async function enqueueMissionRun(
+  db: Db,
+  organizationId: string,
+  missionId: string,
+  priority = 100,
+): Promise<void> {
   await db.query(
-    `INSERT INTO jobs (type, payload, organization_id, mission_id, idempotency_key)
-     VALUES ('mission.run', $1, $2, $3, $4)`,
-    [JSON.stringify({ mission_id: missionId }), organizationId, missionId, `mission-run:${missionId}:${randomUUID()}`],
+    `INSERT INTO jobs (type, payload, organization_id, mission_id, idempotency_key, priority)
+     VALUES ('mission.run', $1, $2, $3, $4, $5)`,
+    [JSON.stringify({ mission_id: missionId }), organizationId, missionId, `mission-run:${missionId}:${randomUUID()}`, priority],
   );
 }
 
+function templateDto(r: { key: string; version: number; name: string; description: string; definition: unknown }) {
+  const def = workflowTemplateDefinitionSchema.parse(r.definition);
+  return {
+    key: r.key,
+    version: r.version,
+    name: r.name,
+    description: r.description,
+    intent: def.intent,
+    steps: def.steps.map((st) => ({
+      key: st.key,
+      agent_id: st.agent_id,
+      kind: st.kind,
+      title: st.title,
+      requires_approval: st.requires_approval,
+      depends_on: st.depends_on,
+    })),
+  };
+}
+
 export function registerMissionRoutes(app: FastifyInstance, db: Db, env: Env): void {
+  // GET /v1/templates — workflow templates (Core Engine): system templates
+  // plus the organization's own; a mission pins key + version at creation.
+  app.get('/v1/templates', { preHandler: requireAuth(db) }, async (req) => {
+    const org = await resolveOrganization(db, req, 'viewer');
+    const rows = await db.query<{ key: string; version: number; name: string; description: string; definition: unknown }>(
+      `SELECT key, version, name, description, definition FROM workflow_templates
+        WHERE status = 'active' AND (organization_id IS NULL OR organization_id = $1)
+        ORDER BY key, version DESC`,
+      [org.id],
+    );
+    return { items: rows.rows.map(templateDto) };
+  });
+
+  app.get('/v1/templates/:key', { preHandler: requireAuth(db) }, async (req) => {
+    const org = await resolveOrganization(db, req, 'viewer');
+    const { key } = req.params as { key: string };
+    const rows = await db.query<{ key: string; version: number; name: string; description: string; definition: unknown }>(
+      `SELECT key, version, name, description, definition FROM workflow_templates
+        WHERE status = 'active' AND key = $1 AND (organization_id IS NULL OR organization_id = $2)
+        ORDER BY version DESC LIMIT 1`,
+      [key, org.id],
+    );
+    if (!rows.rows[0]) throw err.notFound('Workflow template not found');
+    return templateDto(rows.rows[0]);
+  });
+
+  // GET /v1/engine/metrics — engine observability computed from the
+  // database (no external telemetry is claimed; see audit §7.5).
+  app.get('/v1/engine/metrics', { preHandler: requireAuth(db) }, async (req) => {
+    const org = await resolveOrganization(db, req, 'viewer');
+    const byStatus = await db.query<{ status: string; count: string }>(
+      'SELECT status, COUNT(*) AS count FROM missions WHERE organization_id = $1 GROUP BY status',
+      [org.id],
+    );
+    const taskCounts = await db.query<{ failed: string; dead: string; total: string }>(
+      `SELECT COUNT(*) FILTER (WHERE status = 'failed') AS failed,
+              COUNT(*) FILTER (WHERE status = 'dead') AS dead,
+              COUNT(*) AS total
+         FROM tasks WHERE organization_id = $1`,
+      [org.id],
+    );
+    const deadJobs = await db.query<{ count: string }>(
+      "SELECT COUNT(*) AS count FROM jobs WHERE organization_id = $1 AND status = 'dead'",
+      [org.id],
+    );
+    const avg = await db.query<{ avg_seconds: string | null }>(
+      `SELECT AVG(EXTRACT(EPOCH FROM (finished_at - started_at))) AS avg_seconds
+         FROM missions
+        WHERE organization_id = $1 AND status = 'completed' AND started_at IS NOT NULL AND finished_at IS NOT NULL`,
+      [org.id],
+    );
+    const runs = await db.query<{ kind: string; count: string }>(
+      'SELECT kind, COUNT(*) AS count FROM mission_runs WHERE organization_id = $1 GROUP BY kind',
+      [org.id],
+    );
+    return {
+      missions_by_status: Object.fromEntries(byStatus.rows.map((r) => [r.status, Number(r.count)])),
+      tasks: {
+        total: Number(taskCounts.rows[0]?.total ?? 0),
+        failed: Number(taskCounts.rows[0]?.failed ?? 0),
+        dead_letter: Number(taskCounts.rows[0]?.dead ?? 0),
+      },
+      jobs_dead_letter: Number(deadJobs.rows[0]?.count ?? 0),
+      mission_runs_by_kind: Object.fromEntries(runs.rows.map((r) => [r.kind, Number(r.count)])),
+      avg_completed_mission_seconds:
+        avg.rows[0]?.avg_seconds != null ? Math.round(Number(avg.rows[0].avg_seconds) * 100) / 100 : null,
+    };
+  });
+
   app.post('/v1/missions', { preHandler: requireAuth(db) }, async (req, reply) => {
     const org = await resolveOrganization(db, req, 'member');
     const idempotencyKey = req.headers['idempotency-key'];
@@ -95,10 +205,38 @@ export function registerMissionRoutes(app: FastifyInstance, db: Db, env: Env): v
     // When the model router is configured, intent classification may be
     // enriched by a model; any router failure falls back to the rule plan —
     // the mission never fails and never pretends the model planned it.
+    // CORE ENGINE: with template_key the plan comes from the pinned
+    // workflow template instead (provenance template:<key>@<version>).
     const strategy = await getActiveStrategy(db, org.id);
-    let plan = buildPlan({ goal: body.goal, strategy: strategy.config, strategyVersion: strategy.version });
-    const router = buildRouter(db, env, { organizationId: org.id, agentId: 'PLANNER' });
-    if (router.configured) {
+    let templateKey: string | null = null;
+    let templateVersion: number | null = null;
+    let templatePlan: MissionPlan | null = null;
+    if (body.template_key) {
+      const tpl = await db.query<{ key: string; version: number; name: string; description: string; definition: unknown }>(
+        `SELECT key, version, name, description, definition FROM workflow_templates
+          WHERE status = 'active' AND key = $1 AND (organization_id IS NULL OR organization_id = $2)
+          ORDER BY version DESC LIMIT 1`,
+        [body.template_key, org.id],
+      );
+      const tplRow = tpl.rows[0];
+      if (!tplRow) throw err.validation(`Workflow template '${body.template_key}' not found`);
+      const definition = workflowTemplateDefinitionSchema.parse(tplRow.definition);
+      validateTemplateDefinition(tplRow.key, definition);
+      const template: WorkflowTemplate = {
+        key: tplRow.key,
+        version: tplRow.version,
+        name: tplRow.name,
+        description: tplRow.description,
+        definition,
+      };
+      templatePlan = buildPlanFromTemplate({ goal: body.goal, template, strategyVersion: strategy.version });
+      templateKey = tplRow.key;
+      templateVersion = tplRow.version;
+    }
+    let plan =
+      templatePlan ?? buildPlan({ goal: body.goal, strategy: strategy.config, strategyVersion: strategy.version });
+    const router = buildRouter(db, env, { organizationId: org.id, agentId: 'PLANNER' }, await getRouterSettings(db, org.id));
+    if (!templatePlan && router.configured) {
       try {
         const result = await router.chat({
           purpose: 'intent_classification',
@@ -135,8 +273,8 @@ export function registerMissionRoutes(app: FastifyInstance, db: Db, env: Env): v
 
     const dto = await withTransaction(db, async (client) => {
       const inserted = await client.query<MissionRow>(
-        `INSERT INTO missions (organization_id, project_id, user_id, goal, status, plan, budget_amount, budget_currency, autonomy_level)
-         VALUES ($1, $2, $3, $4, 'draft', $5, $6, $7, $8) RETURNING *`,
+        `INSERT INTO missions (organization_id, project_id, user_id, goal, status, plan, budget_amount, budget_currency, autonomy_level, priority, template_key, template_version)
+         VALUES ($1, $2, $3, $4, 'draft', $5, $6, $7, $8, $9, $10, $11) RETURNING *`,
         [
           org.id,
           body.project_id ?? null,
@@ -146,6 +284,9 @@ export function registerMissionRoutes(app: FastifyInstance, db: Db, env: Env): v
           body.budget?.amount ?? null,
           body.budget?.currency ?? null,
           body.autonomy,
+          body.priority ?? 100,
+          templateKey,
+          templateVersion,
         ],
       );
       const mission = inserted.rows[0]!;
@@ -165,14 +306,18 @@ export function registerMissionRoutes(app: FastifyInstance, db: Db, env: Env): v
               title: step.title,
               requires_approval: step.requires_approval,
               context: step.input,
+              depends_on: step.depends_on,
+              condition: step.condition ?? null,
+              retry: step.retry,
             }),
           ],
         );
       }
       const missionDto = {
         ...toDto(mission),
-        notice:
-          plan.provenance === 'rule_based'
+        notice: templateKey
+          ? `Plan created from workflow template ${templateKey} v${templateVersion} (provenance: ${plan.provenance}); the mission keeps this template version. Approve the plan, then start the mission. Provider-dependent steps stay blocked until provider adapters exist — nothing is faked.`
+          : plan.provenance === 'rule_based'
             ? 'Plan created by the deterministic rule-based planner (provenance: rule_based). Approve the plan, then start the mission. Provider-dependent steps stay blocked until Phase 4 adapters exist — nothing is faked.'
             : `Plan created with model enrichment (provenance: ${plan.provenance}); the rule-based planner remains the fallback. Approve the plan, then start the mission.`,
         requires_approval: true,
@@ -188,7 +333,14 @@ export function registerMissionRoutes(app: FastifyInstance, db: Db, env: Env): v
         action: 'mission.create',
         entityType: 'mission',
         entityId: mission.id,
-        metadata: { intent: plan.intent, provenance: plan.provenance, steps: plan.steps.length },
+        metadata: {
+          intent: plan.intent,
+          provenance: plan.provenance,
+          steps: plan.steps.length,
+          template_key: templateKey,
+          template_version: templateVersion,
+          priority: body.priority ?? 100,
+        },
       });
       return missionDto;
     });
@@ -230,6 +382,11 @@ export function registerMissionRoutes(app: FastifyInstance, db: Db, env: Env): v
          FROM agent_runs r JOIN tasks t ON t.id = r.task_id WHERE t.mission_id = $1 ORDER BY r.created_at ASC`,
       [id],
     );
+    const missionRuns = await db.query(
+      `SELECT id, run_number, kind, from_step_key, reason, status, last_completed_step_key, created_at, finished_at
+         FROM mission_runs WHERE mission_id = $1 ORDER BY run_number ASC`,
+      [id],
+    );
     return {
       ...toDto(rows.rows[0]),
       tasks: tasks.rows.map((t) => ({
@@ -241,6 +398,7 @@ export function registerMissionRoutes(app: FastifyInstance, db: Db, env: Env): v
         kind: (t.input as { kind?: string })?.kind ?? null,
         title: (t.input as { title?: string })?.title ?? null,
         requires_approval: (t.input as { requires_approval?: boolean })?.requires_approval ?? false,
+        depends_on: (t.input as { depends_on?: string[] })?.depends_on ?? [],
         output: t.output,
         attempt: t.attempt,
         error: t.error,
@@ -257,6 +415,17 @@ export function registerMissionRoutes(app: FastifyInstance, db: Db, env: Env): v
         latency_ms: r.latency_ms,
         error: r.error,
         created_at: (r.created_at as Date).toISOString(),
+      })),
+      mission_runs: missionRuns.rows.map((r) => ({
+        id: r.id,
+        run_number: r.run_number,
+        kind: r.kind,
+        from_step_key: r.from_step_key,
+        reason: r.reason,
+        status: r.status,
+        last_completed_step_key: r.last_completed_step_key,
+        created_at: (r.created_at as Date).toISOString(),
+        finished_at: r.finished_at ? (r.finished_at as Date).toISOString() : null,
       })),
     };
   });
@@ -331,7 +500,12 @@ export function registerMissionRoutes(app: FastifyInstance, db: Db, env: Env): v
           WHERE id = $1 RETURNING *`,
         [id],
       );
-      await enqueueMissionRun(client as unknown as Db, org.id, id);
+      await client.query(
+        `INSERT INTO mission_runs (organization_id, mission_id, run_number, kind, created_by)
+         SELECT $1, $2, COALESCE(MAX(run_number), 0) + 1, $3, $4 FROM mission_runs WHERE mission_id = $2`,
+        [org.id, id, mission.started_at ? 'resume' : 'initial', req.auth!.userId],
+      );
+      await enqueueMissionRun(client as unknown as Db, org.id, id, mission.priority ?? 100);
       await writeAudit(client, {
         organizationId: org.id,
         userId: req.auth!.userId,
@@ -379,6 +553,207 @@ export function registerMissionRoutes(app: FastifyInstance, db: Db, env: Env): v
         action: 'mission.cancel',
         entityType: 'mission',
         entityId: id,
+      });
+      return toDto(updated.rows[0]!);
+    });
+    return dto;
+  });
+
+  // POST /v1/missions/:id/pause — user pause (Core Engine). The engine
+  // never touches a paused mission's steps; resume is explicit.
+  app.post('/v1/missions/:id/pause', { preHandler: requireAuth(db) }, async (req) => {
+    const org = await resolveOrganization(db, req, 'member');
+    const { id } = req.params as { id: string };
+    const dto = await withTransaction(db, async (client) => {
+      const rows = await client.query<MissionRow>(
+        'SELECT * FROM missions WHERE organization_id = $1 AND id = $2 FOR UPDATE',
+        [org.id, id],
+      );
+      const mission = rows.rows[0];
+      if (!mission) throw err.notFound('Mission not found');
+      try {
+        assertMissionTransition(mission.status, 'paused');
+      } catch (e) {
+        if (e instanceof IllegalTransitionError) {
+          throw err.conflict(`Mission in status '${mission.status}' cannot be paused`);
+        }
+        throw e;
+      }
+      const updated = await client.query<MissionRow>(
+        `UPDATE missions SET status = 'paused' WHERE id = $1 RETURNING *`,
+        [id],
+      );
+      await client.query(
+        `UPDATE mission_runs SET status = 'paused', finished_at = now()
+          WHERE mission_id = $1 AND finished_at IS NULL`,
+        [id],
+      );
+      await writeAudit(client, {
+        organizationId: org.id,
+        userId: req.auth!.userId,
+        action: 'mission.pause',
+        entityType: 'mission',
+        entityId: id,
+      });
+      return toDto(updated.rows[0]!);
+    });
+    return dto;
+  });
+
+  // POST /v1/missions/:id/resume — resume a paused mission (Core Engine).
+  app.post('/v1/missions/:id/resume', { preHandler: requireAuth(db) }, async (req) => {
+    const org = await resolveOrganization(db, req, 'member');
+    const { id } = req.params as { id: string };
+    const blocked = await executionBlocked(db, org.id);
+    if (blocked) throw err.killSwitchActive();
+    const settings = await getOrgSettings(db, org.id);
+    const dto = await withTransaction(db, async (client) => {
+      const rows = await client.query<MissionRow>(
+        'SELECT * FROM missions WHERE organization_id = $1 AND id = $2 FOR UPDATE',
+        [org.id, id],
+      );
+      const mission = rows.rows[0];
+      if (!mission) throw err.notFound('Mission not found');
+      try {
+        assertMissionTransition(mission.status, 'running');
+      } catch (e) {
+        if (e instanceof IllegalTransitionError) {
+          throw err.conflict(`Mission in status '${mission.status}' cannot be resumed`);
+        }
+        throw e;
+      }
+      if (settings.autonomy_level === 1) {
+        throw err.conflict('Autonomy level 1 is planning-only: raise the autonomy level to run missions');
+      }
+      const updated = await client.query<MissionRow>(
+        `UPDATE missions SET status = 'running', finished_at = NULL WHERE id = $1 RETURNING *`,
+        [id],
+      );
+      await client.query(
+        `INSERT INTO mission_runs (organization_id, mission_id, run_number, kind, created_by)
+         SELECT $1, $2, COALESCE(MAX(run_number), 0) + 1, 'resume', $3 FROM mission_runs WHERE mission_id = $2`,
+        [org.id, id, req.auth!.userId],
+      );
+      await enqueueMissionRun(client as unknown as Db, org.id, id, mission.priority ?? 100);
+      await writeAudit(client, {
+        organizationId: org.id,
+        userId: req.auth!.userId,
+        action: 'mission.resume',
+        entityType: 'mission',
+        entityId: id,
+      });
+      return toDto(updated.rows[0]!);
+    });
+    return dto;
+  });
+
+  // POST /v1/missions/:id/replay — execution replay from a checkpoint
+  // (Core Engine): steps before the checkpoint keep their outputs and are
+  // never re-executed; steps from the checkpoint on are reset to queued.
+  // The replay is a separate mission_run with a recorded reason.
+  app.post('/v1/missions/:id/replay', { preHandler: requireAuth(db) }, async (req) => {
+    const org = await resolveOrganization(db, req, 'member');
+    const { id } = req.params as { id: string };
+    const body = replayMissionSchema.parse(req.body ?? {});
+    const blocked = await executionBlocked(db, org.id);
+    if (blocked) throw err.killSwitchActive();
+    const dto = await withTransaction(db, async (client) => {
+      const rows = await client.query<MissionRow>(
+        'SELECT * FROM missions WHERE organization_id = $1 AND id = $2 FOR UPDATE',
+        [org.id, id],
+      );
+      const mission = rows.rows[0];
+      if (!mission) throw err.notFound('Mission not found');
+      try {
+        assertMissionReplay(mission.status);
+      } catch (e) {
+        if (e instanceof IllegalTransitionError) {
+          throw err.conflict(`Mission in status '${mission.status}' cannot be replayed`);
+        }
+        throw e;
+      }
+      const tasks = await client.query<{ id: string; step_key: string | null; step_order: number; status: string; input: { key?: string } }>(
+        'SELECT id, step_key, step_order, status, input FROM tasks WHERE mission_id = $1 ORDER BY step_order ASC',
+        [id],
+      );
+      if (tasks.rows.length === 0) throw err.conflict('Mission has no steps to replay');
+      const keyOf = (t: { step_key: string | null; input: { key?: string } }) => t.input?.key ?? t.step_key ?? '';
+      const target = body.from_step_key
+        ? tasks.rows.find((t) => keyOf(t) === body.from_step_key)
+        : tasks.rows.find((t) => t.status !== 'succeeded');
+      if (!target) {
+        throw err.validation(
+          body.from_step_key
+            ? `Step '${body.from_step_key}' does not exist in this mission`
+            : 'All steps already succeeded; pass from_step_key to replay from a specific checkpoint',
+        );
+      }
+      await client.query(
+        `UPDATE tasks SET status = 'queued', output = NULL, error = NULL, blocked_reason = NULL,
+                finished_at = NULL, started_at = NULL, attempt = 0
+          WHERE mission_id = $1 AND step_order >= $2`,
+        [id, target.step_order],
+      );
+      // A pending approval for a reset step must not gate the replay.
+      await client.query(
+        `UPDATE approvals SET status = 'expired'
+          WHERE mission_id = $1 AND status = 'pending'
+            AND task_id IN (SELECT id FROM tasks WHERE mission_id = $1 AND step_order >= $2)`,
+        [id, target.step_order],
+      );
+      const updated = await client.query<MissionRow>(
+        `UPDATE missions SET status = 'running', report = NULL, finished_at = NULL, cancel_requested_at = NULL
+          WHERE id = $1 RETURNING *`,
+        [id],
+      );
+      const run = await client.query<{ run_number: number }>(
+        `INSERT INTO mission_runs (organization_id, mission_id, run_number, kind, from_step_key, reason, created_by)
+         SELECT $1, $2, COALESCE(MAX(run_number), 0) + 1, 'replay', $3, $4, $5 FROM mission_runs WHERE mission_id = $2
+         RETURNING run_number`,
+        [org.id, id, keyOf(target), body.reason || null, req.auth!.userId],
+      );
+      await enqueueMissionRun(client as unknown as Db, org.id, id, mission.priority ?? 100);
+      await writeAudit(client, {
+        organizationId: org.id,
+        userId: req.auth!.userId,
+        action: 'mission.replay',
+        entityType: 'mission',
+        entityId: id,
+        metadata: { from_step_key: keyOf(target), reason: body.reason, run_number: run.rows[0]?.run_number ?? null },
+      });
+      return { ...toDto(updated.rows[0]!), replay_from_step_key: keyOf(target) };
+    });
+    return dto;
+  });
+
+  // PATCH /v1/missions/:id/priority — queue priority (Core Engine). Lower
+  // number = sooner. Queued jobs for the mission are re-prioritized too.
+  app.patch('/v1/missions/:id/priority', { preHandler: requireAuth(db) }, async (req) => {
+    const org = await resolveOrganization(db, req, 'member');
+    const { id } = req.params as { id: string };
+    const body = setMissionPrioritySchema.parse(req.body ?? {});
+    const dto = await withTransaction(db, async (client) => {
+      const rows = await client.query<MissionRow>(
+        'SELECT * FROM missions WHERE organization_id = $1 AND id = $2 FOR UPDATE',
+        [org.id, id],
+      );
+      const mission = rows.rows[0];
+      if (!mission) throw err.notFound('Mission not found');
+      const updated = await client.query<MissionRow>(
+        `UPDATE missions SET priority = $2 WHERE id = $1 RETURNING *`,
+        [id, body.priority],
+      );
+      await client.query(
+        `UPDATE jobs SET priority = $2 WHERE mission_id = $1 AND status = 'queued'`,
+        [id, body.priority],
+      );
+      await writeAudit(client, {
+        organizationId: org.id,
+        userId: req.auth!.userId,
+        action: 'mission.set_priority',
+        entityType: 'mission',
+        entityId: id,
+        metadata: { priority: body.priority },
       });
       return toDto(updated.rows[0]!);
     });
