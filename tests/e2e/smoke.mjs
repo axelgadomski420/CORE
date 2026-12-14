@@ -249,4 +249,31 @@ check('template mission recorded a resume run', Array.isArray(tplDone?.mission_r
 r = await call('GET', '/v1/engine/metrics', undefined, { 'x-organization-id': orgId });
 check('engine metrics respond', r.status === 200 && typeof r.json.tasks?.total === 'number' && r.json.missions_by_status.completed >= 1, JSON.stringify(r.json).slice(0, 200));
 
+// 19. Learning Engine (Etap 4): Failure Memory, cycle, regression suite, feedback.
+r = await call('GET', '/v1/learning/metrics', undefined, { 'x-organization-id': orgId });
+check('learning metrics respond with insufficient-data discipline', r.status === 200 && r.json.min_sample === 5 && r.json.solutions.success_rate.insufficient_data === true, JSON.stringify(r.json).slice(0, 200));
+const failurePayload = { agent_id: 'PLANNER', step_key: 'plan', error_class: 'non_retryable', error_message: 'validation failed permanently: bad input shape', context: { step_title: 'Planowanie' } };
+r = await call('POST', '/v1/learning/failures', failurePayload, { 'x-organization-id': orgId });
+check('manual failure recorded', r.status === 201 && r.json.created === true && r.json.cycle_state === 'detected', JSON.stringify(r.json).slice(0, 200));
+const smokeFailureId = r.json.id;
+r = await call('POST', '/v1/learning/failures', failurePayload, { 'x-organization-id': orgId });
+check('same fingerprint deduplicates (occurrence counter grows)', r.status === 201 && r.json.created === false && r.json.id === smokeFailureId && r.json.occurrence_count === 2, JSON.stringify(r.json).slice(0, 200));
+r = await call('POST', `/v1/learning/failures/${smokeFailureId}/transition`, { to: 'resolved' }, { 'x-organization-id': orgId });
+check('illegal cycle transition detected->resolved rejected', r.status === 409, JSON.stringify(r.json).slice(0, 200));
+r = await call('POST', `/v1/learning/failures/${smokeFailureId}/transition`, { to: 'classified', root_cause_status: 'hypothesis', root_cause: 'Wejście planu nie spełnia schematu' }, { 'x-organization-id': orgId });
+check('cycle advances to classified', r.status === 200 && r.json.cycle_state === 'classified', JSON.stringify(r.json).slice(0, 200));
+r = await call('POST', `/v1/learning/failures/${smokeFailureId}/attempts`, { strategy: 'Ponowienie bez zmian', outcome: 'failed' }, { 'x-organization-id': orgId });
+check('ineffective attempt recorded as first-class data', r.status === 201 && r.json.outcome === 'failed', JSON.stringify(r.json).slice(0, 200));
+r = await call('POST', `/v1/learning/failures/${smokeFailureId}/regression-case`, {}, { 'x-organization-id': orgId });
+check('regression data case created from failure', r.status === 201 && typeof r.json.id === 'string', JSON.stringify(r.json).slice(0, 200));
+const smokeCaseId = r.json.id;
+r = await call('POST', '/v1/learning/regression-cases/run-suite', {}, { 'x-organization-id': orgId });
+check('regression suite runs; generated case passes', r.status === 200 && r.json.total >= 1 && r.json.results.some((x) => x.case_id === smokeCaseId && x.status === 'pass'), JSON.stringify(r.json).slice(0, 300));
+r = await call('POST', `/v1/missions/${nexusMissionId}/feedback`, { rating: 'useful', reason: 'Raport kompletny' }, { 'x-organization-id': orgId });
+check('mission feedback recorded', r.status === 201 && r.json.rating === 'useful', JSON.stringify(r.json).slice(0, 200));
+r = await call('GET', '/v1/learning/memories?layer=user_feedback', undefined, { 'x-organization-id': orgId });
+check('feedback present in the user_feedback memory layer', r.status === 200 && r.json.items.length >= 1, JSON.stringify(r.json).slice(0, 200));
+r = await call('GET', '/v1/learning/failures', undefined, { 'x-organization-id': orgId });
+check('failure listed with cycle state', r.status === 200 && r.json.items.some((f) => f.id === smokeFailureId && f.cycle_state === 'classified'));
+
 console.log(`\nE2E SMOKE PASSED: ${steps} steps`);

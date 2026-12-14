@@ -3,23 +3,32 @@ import {
   acceptInviteSchema,
   agentContractSchema,
   autonomySettingsSchema,
+  createAttemptSchema,
+  createFailureSchema,
+  createHypothesisSchema,
   createMissionSchema,
   createOrganizationSchema,
   createProjectSchema,
   createProposalSchema,
+  createRegressionCaseSchema,
   createSearchSchema,
   decideApprovalSchema,
+  decideHypothesisSchema,
   decideProposalSchema,
+  failureProposalSchema,
+  failureTransitionSchema,
   inviteSchema,
   killSwitchSchema,
   loginSchema,
   mfaConfirmSchema,
+  missionFeedbackSchema,
   missionPlanSchema,
   missionSchema,
   modelTestRunSchema,
   organizationSchema,
   registerSchema,
   replayMissionSchema,
+  retryJustificationSchema,
   searchRecordSchema,
   setMissionPrioritySchema,
   upsertBudgetSchema,
@@ -63,7 +72,7 @@ export function buildOpenApiSpec(): Record<string, unknown> {
       title: 'RADAR API',
       version: '0.1.0',
       description:
-        'RADAR — SEE EVERYTHING THAT MATTERS. Phase 2 Foundation + Phase 3 NEXUS (agents, missions lifecycle, model router, budgets, approvals, controlled learning) + Core Engine (formal mission state machine, workflow templates, checkpoint/resume/replay, per-step retry with dead-letter, parallel steps, conditional branching, mission priority, router cost modes ZERO_COST/EMERGENCY/AUTONOMOUS_BUDGET with paid budget default 0). Search execution arrives with provider adapters in a later stage and is not implemented yet.',
+        'RADAR — SEE EVERYTHING THAT MATTERS. Phase 2 Foundation + Phase 3 NEXUS (agents, missions lifecycle, model router, budgets, approvals, controlled learning) + Core Engine (formal mission state machine, workflow templates, checkpoint/resume/replay, per-step retry with dead-letter, parallel steps, conditional branching, mission priority, router cost modes ZERO_COST/EMERGENCY/AUTONOMOUS_BUDGET with paid budget default 0) + Learning Engine (Failure Memory with fingerprint deduplication, explicit learning cycle, anti-repeat guard, executable data regression cases, layered memory with anonymized global engineering layer, evaluation metrics from real data). Search execution arrives with provider adapters in a later stage and is not implemented yet.',
     },
     servers: [{ url: '/v1' }],
     paths: {
@@ -259,6 +268,66 @@ export function buildOpenApiSpec(): Record<string, unknown> {
       },
       '/learning/strategies/rollback': {
         post: { summary: 'Roll back to the previous planning strategy version (admin)', responses: { '200': { description: 'Active strategy after rollback' } } },
+      },
+      '/missions/{id}/feedback': {
+        post: {
+          summary: 'Rate a mission report (useful / not_useful + reason); stored in the user_feedback memory layer and counted in template effectiveness metrics',
+          parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }],
+          requestBody: json(missionFeedbackSchema),
+          responses: { '201': { description: 'Feedback recorded' } },
+        },
+      },
+      '/learning/failures': {
+        get: { summary: 'Failure Memory: list failures deduplicated by fingerprint (occurrence counter, last seen, cycle state)', parameters: orgHeader, responses: { '200': { description: 'Failure list' } } },
+        post: { summary: 'Report a failure manually (the engine also auto-records dead steps and rejected validations)', parameters: orgHeader, requestBody: json(createFailureSchema), responses: { '201': { description: 'Failure (created or deduplicated)' } } },
+      },
+      '/learning/failures/{id}': {
+        get: { summary: 'Failure detail with attempts (incl. ineffective), hypotheses and regression cases', parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }], responses: { '200': { description: 'Failure detail' } } },
+      },
+      '/learning/failures/{id}/transition': {
+        post: {
+          summary: 'Advance the learning cycle state machine (detected -> classified -> reproduced -> root_cause -> hypotheses -> solution_proposed -> verified -> regression_created -> resolved -> monitored); illegal transitions return 409',
+          parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }],
+          requestBody: json(failureTransitionSchema),
+          responses: { '200': { description: 'Updated failure' }, '409': { description: 'Illegal transition or missing cycle evidence (regression case / succeeded attempt)' } },
+        },
+      },
+      '/learning/failures/{id}/attempts': {
+        get: { summary: 'Solution attempts of a failure — ineffective attempts included', parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }], responses: { '200': { description: 'Attempt list' } } },
+        post: { summary: 'Record a solution attempt (succeeded/failed/partial/abandoned) with evidence', parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }], requestBody: json(createAttemptSchema), responses: { '201': { description: 'Attempt recorded' } } },
+      },
+      '/learning/failures/{id}/hypotheses': {
+        post: { summary: 'Add a root-cause hypothesis (provenance: user)', parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }], requestBody: json(createHypothesisSchema), responses: { '201': { description: 'Hypothesis recorded' } } },
+      },
+      '/learning/hypotheses/{id}/decide': {
+        post: { summary: 'Decide a hypothesis (accepted/rejected/confirmed); rejected hypotheses feed the false-hypothesis metric', parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }], requestBody: json(decideHypothesisSchema), responses: { '200': { description: 'Hypothesis decided' } } },
+      },
+      '/learning/failures/{id}/retry-justification': {
+        post: { summary: 'Admin: record a user decision justifying a retry — lifts the anti-repeat block for this failure', parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }], requestBody: json(retryJustificationSchema), responses: { '200': { description: 'Justification recorded' } } },
+      },
+      '/learning/failures/{id}/promote-global': {
+        post: { summary: 'Admin (the approval): promote an anonymized failure pattern to the global engineering memory layer — fingerprint, class, strategy and aggregate outcomes only; no organization data, no user content', parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }], responses: { '200': { description: 'Global anonymized record' } } },
+      },
+      '/learning/failures/{id}/regression-case': {
+        post: { summary: 'Create an executable DATA regression case from a failure (a step scenario + expected outcome; not generated code)', parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }], requestBody: json(createRegressionCaseSchema), responses: { '201': { description: 'Regression case created' } } },
+      },
+      '/learning/failures/{id}/propose-strategy': {
+        post: { summary: 'Propose a planning-strategy change derived from a failure — same approval gate as every learning proposal; the strict config schema rejects protected fields (budgets, permissions, security)', parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }], requestBody: json(failureProposalSchema), responses: { '201': { description: 'Proposal created with status proposed' }, '400': { description: 'Protected or unknown config field' } } },
+      },
+      '/learning/regression-cases': {
+        get: { summary: 'Regression cases with last run results', parameters: orgHeader, responses: { '200': { description: 'Case list' } } },
+      },
+      '/learning/regression-cases/run-suite': {
+        post: { summary: 'Run the whole regression suite against the deterministic local step executor; pass/fail per case', responses: { '200': { description: 'Suite results' } } },
+      },
+      '/learning/regression-cases/{id}/run': {
+        post: { summary: 'Run one regression case', parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }], responses: { '200': { description: 'Run result' } } },
+      },
+      '/learning/memories': {
+        get: { summary: 'Layered memory: organization layers (agent/task/workflow/project/failure/strategy/user_feedback) plus anonymized global_engineering records', parameters: orgHeader, responses: { '200': { description: 'Memory list' } } },
+      },
+      '/learning/metrics': {
+        get: { summary: 'Learning evaluation: solution success, recurrence, agent/model effectiveness, false hypotheses, regression failure rate, template effectiveness (missions + user feedback). Computed only from recorded data; small samples flagged insufficient_data', parameters: orgHeader, responses: { '200': { description: 'Metrics' } } },
       },
     },
   };

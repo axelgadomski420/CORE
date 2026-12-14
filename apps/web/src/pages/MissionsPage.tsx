@@ -32,6 +32,8 @@ export function MissionsPage(props: { locale: Locale }) {
   const [approvals, setApprovals] = useState<ApprovalDto[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [liveStatus, setLiveStatus] = useState<string | null>(null);
+  const [feedbackReason, setFeedbackReason] = useState('');
+  const [feedbackSent, setFeedbackSent] = useState<string | null>(null);
   const esRef = useRef<EventSource | null>(null);
 
   const load = useCallback(async () => {
@@ -108,6 +110,19 @@ export function MissionsPage(props: { locale: Locale }) {
       });
       await load();
       await loadDetail(missionId);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    }
+  }
+
+  async function sendFeedback(missionId: string, rating: 'useful' | 'not_useful') {
+    setError(null);
+    try {
+      await api(`/v1/missions/${missionId}/feedback`, {
+        method: 'POST',
+        body: JSON.stringify({ rating, reason: feedbackReason }),
+      });
+      setFeedbackSent(rating);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     }
@@ -323,6 +338,31 @@ export function MissionsPage(props: { locale: Locale }) {
               <p style={{ fontSize: 13, color: 'var(--radar-muted)' }}>
                 {pl ? 'Cytowania' : 'Citations'}: {detail.report.citations.length} ({pl ? 'brak źródeł przed Fazą 4 — raport niczego nie udaje' : 'no sources before Phase 4 — the report fabricates nothing'})
               </p>
+              <div style={{ marginTop: 10, borderTop: '1px solid var(--radar-border)', paddingTop: 10 }}>
+                <div style={{ fontSize: 13, fontWeight: 600 }}>
+                  {pl ? 'Oceń raport (Learning Engine — warstwa user_feedback)' : 'Rate this report (Learning Engine — user_feedback layer)'}
+                </div>
+                <div style={{ display: 'flex', gap: 8, marginTop: 8, flexWrap: 'wrap' }}>
+                  <input
+                    aria-label={pl ? 'Powód oceny' : 'Feedback reason'}
+                    value={feedbackReason}
+                    onChange={(e) => setFeedbackReason(e.target.value)}
+                    placeholder={pl ? 'Powód (opcjonalnie)…' : 'Reason (optional)…'}
+                    style={{ minHeight: 40, flex: '1 1 200px' }}
+                  />
+                  <Button variant="primary" onClick={() => void sendFeedback(detail.id, 'useful')}>
+                    {pl ? 'Przydatny' : 'Useful'}
+                  </Button>
+                  <Button variant="danger" onClick={() => void sendFeedback(detail.id, 'not_useful')}>
+                    {pl ? 'Nieprzydatny' : 'Not useful'}
+                  </Button>
+                </div>
+                {feedbackSent ? (
+                  <p role="status" style={{ fontSize: 13, color: 'var(--radar-muted)' }}>
+                    {pl ? `Zapisano ocenę: ${feedbackSent}. Trafia do metryk skuteczności szablonu.` : `Feedback saved: ${feedbackSent}. It counts toward template effectiveness metrics.`}
+                  </p>
+                ) : null}
+              </div>
             </div>
           ) : null}
         </Card>

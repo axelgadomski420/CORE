@@ -42,7 +42,7 @@ export const MISSION_REPLAYABLE_STATUSES = ['completed', 'failed', 'cancelled', 
 export class IllegalTransitionError extends Error {
   readonly code = 'illegal_transition';
   constructor(
-    public readonly entity: 'mission' | 'task',
+    public readonly entity: 'mission' | 'task' | 'failure',
     public readonly from: string,
     public readonly to: string,
   ) {
@@ -160,6 +160,69 @@ export type ExperimentStatus = (typeof EXPERIMENT_STATUSES)[number];
  */
 export const AUTONOMY_LEVELS = [0, 1, 2, 3, 4, 5] as const;
 export type AutonomyLevel = (typeof AUTONOMY_LEVELS)[number];
+
+/**
+ * NEXUS LEARNING cycle (Learning Engine, master prompt §6 steps 1-15):
+ * a failure record moves through explicit states; every transition is
+ * enforced here (single enforcement point, same pattern as missions) and
+ * audited by the caller. `resolved -> monitored` is post-deployment
+ * observation; a recurrence reopens the record (`monitored|resolved ->
+ * detected`). Verification failure loops back to a new solution.
+ */
+export const FAILURE_CYCLE_STATES = [
+  'detected',
+  'classified',
+  'reproduced',
+  'root_cause',
+  'hypotheses',
+  'solution_proposed',
+  'verified',
+  'regression_created',
+  'resolved',
+  'monitored',
+] as const;
+export type FailureCycleState = (typeof FAILURE_CYCLE_STATES)[number];
+
+export const FAILURE_TRANSITIONS: Record<string, readonly string[]> = {
+  detected: ['classified'],
+  classified: ['reproduced', 'root_cause'],
+  reproduced: ['root_cause'],
+  root_cause: ['hypotheses'],
+  hypotheses: ['solution_proposed', 'root_cause'],
+  solution_proposed: ['verified'],
+  verified: ['regression_created', 'solution_proposed'],
+  regression_created: ['resolved'],
+  resolved: ['monitored', 'detected'],
+  monitored: ['detected'],
+};
+
+export function assertFailureTransition(from: string, to: string): void {
+  if (from === to) return;
+  const allowed = FAILURE_TRANSITIONS[from] ?? [];
+  if (!allowed.includes(to)) throw new IllegalTransitionError('failure', from, to);
+}
+
+/** Root-cause confidence lifecycle of a failure record. */
+export const ROOT_CAUSE_STATUSES = ['unknown', 'hypothesis', 'confirmed'] as const;
+export type RootCauseStatus = (typeof ROOT_CAUSE_STATUSES)[number];
+
+/**
+ * Layered memory (master prompt §6): every memory record belongs to exactly
+ * one layer. All layers except `global_engineering` are organization-scoped;
+ * `global_engineering` holds ONLY anonymized records (no organization_id, no
+ * user content) and is written exclusively through a user approval.
+ */
+export const MEMORY_LAYERS = [
+  'agent',
+  'task',
+  'workflow',
+  'project',
+  'global_engineering',
+  'failure',
+  'strategy',
+  'user_feedback',
+] as const;
+export type MemoryLayer = (typeof MEMORY_LAYERS)[number];
 
 export const ROLES = ['owner', 'admin', 'member', 'viewer'] as const;
 export type Role = (typeof ROLES)[number];

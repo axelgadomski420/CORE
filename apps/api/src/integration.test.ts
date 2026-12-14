@@ -946,4 +946,361 @@ describeDb('API integration (real PostgreSQL)', () => {
     expect(plannerTask.rows[0]!.error).toContain('timed out');
     await db.query(`UPDATE jobs SET status = 'succeeded' WHERE mission_id = $1`, [mission.id]);
   });
+
+  // ---------------- Etap 4: Learning Engine ----------------
+
+  async function startedMission(session: string, goal: string, key: string) {
+    const headers = await mutHeaders(session);
+    const m = await createMission(session, goal, key);
+    await app.inject({ method: 'POST', url: `/v1/missions/${m.id}/approve-plan`, headers });
+    await app.inject({ method: 'POST', url: `/v1/missions/${m.id}/start`, headers });
+    return m.id as string;
+  }
+
+  it('learning: dead step auto-records a failure; fingerprint dedupes; the ineffective attempt is stored', async () => {
+    const { session } = await register('learn-dedup@example.com');
+    const failingPlanner = (step: { agent_id: string }) => {
+      if (step.agent_id === 'PLANNER') throw new Error('validation failed permanently: bad input shape');
+      return { summary: `ok ${step.agent_id}` };
+    };
+    const mid1 = await startedMission(session, 'Przeanalizuj rynek narzędzi SaaS w Polsce', 'learn-dedup-1');
+    const r1 = await runMission(db, mid1, { sleep: async () => undefined, executeLocalStep: failingPlanner });
+    expect(r1.status).toBe('failed');
+
+    const headers = await mutHeaders(session);
+    const list1 = await app.inject({ method: 'GET', url: '/v1/learning/failures', headers: authHeaders(session) });
+    expect(list1.statusCode).toBe(200);
+    const failures1 = list1.json().items as { id: string; agent_id: string; occurrence_count: number; cycle_state: string }[];
+    expect(failures1).toHaveLength(1);
+    expect(failures1[0]!.agent_id).toBe('PLANNER');
+    expect(failures1[0]!.occurrence_count).toBe(1);
+    expect(failures1[0]!.cycle_state).toBe('detected');
+
+    const detail1 = await app.inject({ method: 'GET', url: `/v1/learning/failures/${failures1[0]!.id}`, headers: authHeaders(session) });
+    const attempts1 = detail1.json().attempts as { outcome: string; actor: string }[];
+    expect(attempts1).toHaveLength(1);
+    expect(attempts1[0]!.outcome).toBe('failed');
+    expect(attempts1[0]!.actor).toBe('system');
+
+    // Same failure again -> same record, occurrence counter grows, second
+    // ineffective attempt appended (no duplicate failure row).
+    const mid2 = await startedMission(session, 'Przeanalizuj rynek narzędzi SaaS w Polsce', 'learn-dedup-2');
+    await runMission(db, mid2, { sleep: async () => undefined, executeLocalStep: failingPlanner });
+    const list2 = await app.inject({ method: 'GET', url: '/v1/learning/failures', headers: authHeaders(session) });
+    const failures2 = list2.json().items as { id: string; occurrence_count: number }[];
+    expect(failures2).toHaveLength(1);
+    expect(failures2[0]!.id).toBe(failures1[0]!.id);
+    expect(failures2[0]!.occurrence_count).toBe(2);
+    const detail2 = await app.inject({ method: 'GET', url: `/v1/learning/failures/${failures1[0]!.id}`, headers: authHeaders(session) });
+    expect((detail2.json().attempts as unknown[]).length).toBe(2);
+    await db.query(`UPDATE jobs SET status = 'succeeded' WHERE mission_id IN ($1,$2)`, [mid1, mid2]);
+  });
+
+  it('learning anti-repeat: after 2 ineffective attempts the strategy is blocked (executor not called) until a user justifies a retry; SECURITY is exempt', async () => {
+    const { session } = await register('learn-antirepeat@example.com');
+    let plannerCalls = 0;
+    const failingPlanner = (step: { agent_id: string }) => {
+      if (step.agent_id === 'PLANNER') {
+        plannerCalls += 1;
+        throw new Error('validation failed permanently: bad input shape');
+      }
+      return { summary: `ok ${step.agent_id}` };
+    };
+    const m1 = await startedMission(session, 'Przeanalizuj rynek narzędzi SaaS w Polsce', 'anti-repeat-1');
+    await runMission(db, m1, { sleep: async () => undefined, executeLocalStep: failingPlanner });
+    const m2 = await startedMission(session, 'Przeanalizuj rynek narzędzi SaaS w Polsce', 'anti-repeat-2');
+    await runMission(db, m2, { sleep: async () => undefined, executeLocalStep: failingPlanner });
+    expect(plannerCalls).toBe(2);
+
+    // Third mission: Failure Memory blocks the PLANNER step BEFORE execution.
+    const m3 = await startedMission(session, 'Przeanalizuj rynek narzędzi SaaS w Polsce', 'anti-repeat-3');
+    const r3 = await runMission(db, m3, { sleep: async () => undefined, executeLocalStep: failingPlanner });
+    expect(plannerCalls).toBe(2); // executor never invoked for the blocked step
+    const blockedTask = await db.query<{ status: string; blocked_reason: string; output: { reason_code?: string } }>(
+      "SELECT status, blocked_reason, output FROM tasks WHERE mission_id = $1 AND agent_id = 'PLANNER'",
+      [m3],
+    );
+    expect(blockedTask.rows[0]!.status).toBe('blocked');
+    expect(blockedTask.rows[0]!.blocked_reason).toBe('anti_repeat');
+    expect(blockedTask.rows[0]!.output.reason_code).toBe('anti_repeat');
+    expect(r3.status).toBe('completed'); // blocked steps degrade the mission, they do not crash it
+    const audit = await db.query<{ c: string }>(
+      "SELECT COUNT(*) AS c FROM audit_logs WHERE action = 'learning.anti_repeat_blocked'",
+    );
+    expect(Number(audit.rows[0]!.c)).toBeGreaterThanOrEqual(1);
+
+    // A user decision (retry justification, admin) lifts the block.
+    const headers = await mutHeaders(session);
+    const list = await app.inject({ method: 'GET', url: '/v1/learning/failures', headers: authHeaders(session) });
+    const failureId = (list.json().items as { id: string }[])[0]!.id;
+    const justify = await app.inject({
+      method: 'POST',
+      url: `/v1/learning/failures/${failureId}/retry-justification`,
+      headers,
+      payload: { justification: 'Przyczyna usunięta w konfiguracji; ponawiam świadomie.' },
+    });
+    expect(justify.statusCode).toBe(200);
+    const m4 = await startedMission(session, 'Przeanalizuj rynek narzędzi SaaS w Polsce', 'anti-repeat-4');
+    await runMission(db, m4, { sleep: async () => undefined, executeLocalStep: failingPlanner });
+    expect(plannerCalls).toBe(3); // executed again after the justification
+    await db.query(`UPDATE jobs SET status = 'succeeded' WHERE mission_id IN ($1,$2,$3,$4)`, [m1, m2, m3, m4]);
+
+    // SECURITY exception: security steps are never anti-repeat blocked.
+    const sec = await register('learn-security-exempt@example.com');
+    let securityCalls = 0;
+    const failingSecurity = (step: { agent_id: string }) => {
+      if (step.agent_id === 'SECURITY') {
+        securityCalls += 1;
+        throw new Error('validation failed permanently: bad input shape');
+      }
+      return { summary: `ok ${step.agent_id}` };
+    };
+    for (const key of ['security-exempt-1', 'security-exempt-2', 'security-exempt-3']) {
+      const mid = await startedMission(sec.session, 'Przeanalizuj rynek narzędzi SaaS w Polsce', key);
+      await runMission(db, mid, { sleep: async () => undefined, executeLocalStep: failingSecurity });
+      await db.query(`UPDATE jobs SET status = 'succeeded' WHERE mission_id = $1`, [mid]);
+    }
+    expect(securityCalls).toBe(3); // ran every time despite 2 recorded failures
+  });
+
+  it('learning cycle: full walk with guards; illegal transition rejected; hypothesis decision feeds metrics', async () => {
+    const { session } = await register('learn-cycle@example.com');
+    const headers = await mutHeaders(session);
+    const payload = {
+      agent_id: 'PLANNER',
+      step_key: 'plan',
+      error_class: 'non_retryable',
+      error_message: 'validation failed permanently: bad input shape',
+      context: { step_title: 'Planowanie' },
+    };
+    const created = await app.inject({ method: 'POST', url: '/v1/learning/failures', headers, payload });
+    expect(created.statusCode).toBe(201);
+    expect(created.json().created).toBe(true);
+    const fid = created.json().id as string;
+    const dupe = await app.inject({ method: 'POST', url: '/v1/learning/failures', headers, payload });
+    expect(dupe.statusCode).toBe(201);
+    expect(dupe.json().created).toBe(false);
+    expect(dupe.json().id).toBe(fid);
+    expect(dupe.json().occurrence_count).toBe(2);
+
+    const transition = (to: string, extra: Record<string, unknown> = {}) =>
+      app.inject({ method: 'POST', url: `/v1/learning/failures/${fid}/transition`, headers, payload: { to, ...extra } });
+
+    // Illegal: detected -> resolved skips the whole cycle.
+    expect((await transition('resolved')).statusCode).toBe(409);
+    expect((await transition('classified', { root_cause_status: 'hypothesis', root_cause: 'Wejście planu nie spełnia schematu' })).statusCode).toBe(200);
+    expect((await transition('reproduced')).statusCode).toBe(200);
+    expect((await transition('root_cause', { root_cause_status: 'confirmed' })).statusCode).toBe(200);
+    expect((await transition('hypotheses')).statusCode).toBe(200);
+    const hyp = await app.inject({ method: 'POST', url: `/v1/learning/failures/${fid}/hypotheses`, headers, payload: { text: 'Brak walidacji wejścia przed krokiem planu' } });
+    expect(hyp.statusCode).toBe(201);
+    expect(hyp.json().provenance).toBe('user');
+    const decided = await app.inject({ method: 'POST', url: `/v1/learning/hypotheses/${hyp.json().id}/decide`, headers, payload: { decision: 'rejected' } });
+    expect(decided.statusCode).toBe(200);
+    expect((await transition('solution_proposed')).statusCode).toBe(200);
+    // verified requires a recorded attempt first.
+    expect((await transition('verified')).statusCode).toBe(409);
+    const attempt = await app.inject({
+      method: 'POST',
+      url: `/v1/learning/failures/${fid}/attempts`,
+      headers,
+      payload: { strategy: 'Dodano walidację schematu wejścia', outcome: 'failed', evidence: { note: 'pierwsza próba nieskuteczna' } },
+    });
+    expect(attempt.statusCode).toBe(201);
+    expect((await transition('verified')).statusCode).toBe(200);
+    // regression_created requires a regression case.
+    expect((await transition('regression_created')).statusCode).toBe(409);
+    const regCase = await app.inject({ method: 'POST', url: `/v1/learning/failures/${fid}/regression-case`, headers, payload: {} });
+    expect(regCase.statusCode).toBe(201);
+    expect((await transition('regression_created')).statusCode).toBe(200);
+    // resolved requires a succeeded attempt + solution.
+    expect((await transition('resolved', { solution: 'Walidacja wejścia wdrożona' })).statusCode).toBe(409);
+    const okAttempt = await app.inject({
+      method: 'POST',
+      url: `/v1/learning/failures/${fid}/attempts`,
+      headers,
+      payload: { strategy: 'Walidacja schematu wejścia przed planem', outcome: 'succeeded', evidence: { note: 'krok przechodzi' } },
+    });
+    expect(okAttempt.statusCode).toBe(201);
+    const resolved = await transition('resolved', { solution: 'Walidacja wejścia wdrożona' });
+    expect(resolved.statusCode).toBe(200);
+    expect(resolved.json().resolved_at).toBeTruthy();
+    expect((await transition('monitored')).statusCode).toBe(200);
+
+    // The generated regression case runs green in the suite.
+    const suite = await app.inject({ method: 'POST', url: '/v1/learning/regression-cases/run-suite', headers });
+    expect(suite.statusCode).toBe(200);
+    expect(suite.json().total).toBeGreaterThanOrEqual(1);
+    const mine = (suite.json().results as { case_id: string; status: string }[]).find((r) => r.case_id === regCase.json().id);
+    expect(mine?.status).toBe('pass');
+    const cases = await app.inject({ method: 'GET', url: '/v1/learning/regression-cases', headers: authHeaders(session) });
+    const listed = (cases.json().items as { id: string; last_run_status: string }[]).find((c) => c.id === regCase.json().id);
+    expect(listed?.last_run_status).toBe('pass');
+
+    // False-hypothesis metric reflects the rejected hypothesis (sample 1).
+    const metrics = await app.inject({ method: 'GET', url: '/v1/learning/metrics', headers: authHeaders(session) });
+    expect(metrics.json().hypotheses.decided).toBe(1);
+    expect(metrics.json().hypotheses.false_hypothesis_rate.value).toBe(1);
+    expect(metrics.json().hypotheses.false_hypothesis_rate.insufficient_data).toBe(true);
+    expect(metrics.json().failures.total).toBe(1);
+    expect(metrics.json().failures.resolved).toBe(1);
+  });
+
+  it('learning layers: tenant isolation and anonymized global promotion only after user approval', async () => {
+    const a = await register('learn-layers-a@example.com');
+    const headersA = await mutHeaders(a.session);
+    const created = await app.inject({
+      method: 'POST',
+      url: '/v1/learning/failures',
+      headers: headersA,
+      payload: {
+        agent_id: 'CRITIC',
+        step_key: 'critic',
+        error_class: 'validation_rejected',
+        error_message: 'Raport odrzucony dla celu: Sekretny cel organizacji A',
+        context: { goal: 'Sekretny cel organizacji A', password: 'hunter2' },
+      },
+    });
+    expect(created.statusCode).toBe(201);
+    const fid = created.json().id as string;
+    // Sanitization: the stored context must not carry the secret value.
+    expect(JSON.stringify(created.json().context)).not.toContain('hunter2');
+
+    const b = await register('learn-layers-b@example.com');
+    const headersB = await mutHeaders(b.session);
+    const bFailures = await app.inject({ method: 'GET', url: '/v1/learning/failures', headers: authHeaders(b.session) });
+    expect(bFailures.json().items).toHaveLength(0);
+    const bDetail = await app.inject({ method: 'GET', url: `/v1/learning/failures/${fid}`, headers: authHeaders(b.session) });
+    expect(bDetail.statusCode).toBe(404);
+    const bMemories = await app.inject({ method: 'GET', url: '/v1/learning/memories', headers: authHeaders(b.session) });
+    expect((bMemories.json().items as unknown[]).length).toBe(0);
+
+    // Promotion is the approval: an explicit admin action by the owner.
+    const promoted = await app.inject({ method: 'POST', url: `/v1/learning/failures/${fid}/promote-global`, headers: headersA });
+    expect(promoted.statusCode).toBe(200);
+    expect(promoted.json().layer).toBe('global_engineering');
+    const globalContent = JSON.stringify(promoted.json().content);
+    expect(globalContent).not.toContain('Sekretny');
+    expect(globalContent).not.toContain('hunter2');
+    expect(promoted.json().content.fingerprint).toBe(created.json().fingerprint);
+
+    // B now sees the anonymized global record — and nothing else of A.
+    const bMemories2 = await app.inject({ method: 'GET', url: '/v1/learning/memories', headers: authHeaders(b.session) });
+    const items = bMemories2.json().items as { layer: string; organization_id: string | null; content: unknown }[];
+    expect(items).toHaveLength(1);
+    expect(items[0]!.layer).toBe('global_engineering');
+    expect(items[0]!.organization_id).toBeNull();
+    expect(JSON.stringify(items[0]!.content)).not.toContain('Sekretny');
+    // DB-level: the global row has no organization and no failure-layer data of A leaks.
+    const globalRows = await db.query<{ organization_id: string | null }>(
+      "SELECT organization_id FROM memories WHERE layer = 'global_engineering'",
+    );
+    expect(globalRows.rows.every((r) => r.organization_id === null)).toBe(true);
+    void headersB;
+  });
+
+  it('learning metrics: small samples are flagged insufficient_data, never fabricated', async () => {
+    const { session } = await register('learn-metrics@example.com');
+    const headers = await mutHeaders(session);
+    const empty = await app.inject({ method: 'GET', url: '/v1/learning/metrics', headers: authHeaders(session) });
+    expect(empty.statusCode).toBe(200);
+    expect(empty.json().failures.total).toBe(0);
+    expect(empty.json().solutions.success_rate.value).toBeNull();
+    expect(empty.json().solutions.success_rate.insufficient_data).toBe(true);
+    expect(empty.json().min_sample).toBe(5);
+
+    const created = await app.inject({
+      method: 'POST',
+      url: '/v1/learning/failures',
+      headers,
+      payload: { agent_id: 'VERIFY', step_key: 'verify', error_class: 'timeout', error_message: 'Step timed out after 30000 ms' },
+    });
+    const fid = created.json().id as string;
+    await app.inject({
+      method: 'POST',
+      url: `/v1/learning/failures/${fid}/attempts`,
+      headers,
+      payload: { strategy: 'Zwiększenie limitu czasu', outcome: 'failed' },
+    });
+    const metrics = await app.inject({ method: 'GET', url: '/v1/learning/metrics', headers: authHeaders(session) });
+    expect(metrics.json().solutions.attempts_total).toBe(1);
+    expect(metrics.json().solutions.success_rate.value).toBe(0);
+    expect(metrics.json().solutions.success_rate.sample).toBe(1);
+    expect(metrics.json().solutions.success_rate.insufficient_data).toBe(true);
+  });
+
+  it('learning proposals from failures: protected fields are rejected; a valid proposal applies through the existing gate', async () => {
+    const { session } = await register('learn-proposal@example.com');
+    const headers = await mutHeaders(session);
+    const created = await app.inject({
+      method: 'POST',
+      url: '/v1/learning/failures',
+      headers,
+      payload: { agent_id: 'PLANNER', step_key: 'plan', error_class: 'non_retryable', error_message: 'validation failed permanently: bad input shape' },
+    });
+    const fid = created.json().id as string;
+
+    const protectedAttempt = await app.inject({
+      method: 'POST',
+      url: `/v1/learning/failures/${fid}/propose-strategy`,
+      headers,
+      payload: { name: 'Podnieś budżet z porażki', config: { budget_limit: 1000 } },
+    });
+    expect(protectedAttempt.statusCode).toBe(400);
+
+    const valid = await app.inject({
+      method: 'POST',
+      url: `/v1/learning/failures/${fid}/propose-strategy`,
+      headers,
+      payload: { name: 'Silniejsza krytyka po porażkach planu', hypothesis: 'CRITIC wyłapuje błędy planu wcześniej', config: { critic_enabled: true } },
+    });
+    expect(valid.statusCode).toBe(201);
+    const proposalId = valid.json().id as string;
+    // Nothing applied yet.
+    const before = await db.query<{ c: string }>("SELECT COUNT(*) AS c FROM planning_strategies");
+    const decide = await app.inject({
+      method: 'POST',
+      url: `/v1/learning/proposals/${proposalId}/decide`,
+      headers,
+      payload: { decision: 'approved' },
+    });
+    expect(decide.statusCode).toBe(200);
+    const after = await db.query<{ c: string }>("SELECT COUNT(*) AS c FROM planning_strategies");
+    expect(Number(after.rows[0]!.c)).toBe(Number(before.rows[0]!.c) + 1);
+    const exp = await db.query<{ results: { source_failure_id?: string } }>('SELECT results FROM experiments WHERE id = $1', [proposalId]);
+    expect(exp.rows[0]!.results.source_failure_id).toBe(fid);
+  });
+
+  it('mission feedback: rating lands in the user_feedback layer and in template effectiveness', async () => {
+    const { session } = await register('learn-feedback@example.com');
+    const headers = await mutHeaders(session);
+    const mid = await startedMission(session, 'Przeanalizuj rynek narzędzi SaaS w Polsce', 'feedback-1');
+    const result = await runMission(db, mid);
+    expect(result.status).toBe('completed');
+
+    const fb = await app.inject({
+      method: 'POST',
+      url: `/v1/missions/${mid}/feedback`,
+      headers,
+      payload: { rating: 'useful', reason: 'Raport kompletny' },
+    });
+    expect(fb.statusCode).toBe(201);
+    const missing = await app.inject({
+      method: 'POST',
+      url: '/v1/missions/00000000-0000-0000-0000-000000000000/feedback',
+      headers,
+      payload: { rating: 'useful', reason: '' },
+    });
+    expect(missing.statusCode).toBe(404);
+
+    const memories = await app.inject({ method: 'GET', url: '/v1/learning/memories?layer=user_feedback', headers: authHeaders(session) });
+    expect((memories.json().items as unknown[]).length).toBe(1);
+    const metrics = await app.inject({ method: 'GET', url: '/v1/learning/metrics', headers: authHeaders(session) });
+    const templates = metrics.json().templates as { missions: number; feedback_useful_rate: { sample: number; value: number | null } }[];
+    const mine = templates.find((t) => t.missions >= 1);
+    expect(mine).toBeDefined();
+    expect(mine!.feedback_useful_rate.sample).toBe(1);
+    expect(mine!.feedback_useful_rate.value).toBe(1);
+    await db.query(`UPDATE jobs SET status = 'succeeded' WHERE mission_id = $1`, [mid]);
+  });
 });

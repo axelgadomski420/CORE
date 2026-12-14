@@ -5,12 +5,13 @@ import { api, getActiveOrganizationId, setActiveOrganizationId, type Organizatio
 import { AgentsPage } from './pages/AgentsPage.js';
 import { AuthPage } from './pages/AuthPage.js';
 import { HomePage } from './pages/HomePage.js';
+import { LearningPage } from './pages/LearningPage.js';
 import { MissionsPage } from './pages/MissionsPage.js';
 import { SecurityPage } from './pages/SecurityPage.js';
 
 ensureUiStyles();
 
-type View = 'home' | 'missions' | 'agents' | 'security';
+type View = 'home' | 'missions' | 'agents' | 'learning' | 'security';
 
 export function App() {
   const [locale, setLocale] = useState<Locale>(() => detectLocale(navigator.language));
@@ -108,6 +109,9 @@ export function App() {
           <Button variant={view === 'agents' ? 'primary' : 'secondary'} onClick={() => setView('agents')}>
             NEXUS
           </Button>
+          <Button variant={view === 'learning' ? 'primary' : 'secondary'} onClick={() => setView('learning')}>
+            {locale === 'pl' ? 'Uczenie' : 'Learning'}
+          </Button>
           <Button variant={view === 'security' ? 'primary' : 'secondary'} onClick={() => setView('security')}>
             Control Center
           </Button>
@@ -158,6 +162,7 @@ export function App() {
         {view === 'home' ? <HomePage locale={locale} online={online} onNavigate={(v) => setView(v as View)} /> : null}
         {view === 'missions' ? <MissionsPage locale={locale} /> : null}
         {view === 'agents' ? <AgentsPage locale={locale} /> : null}
+        {view === 'learning' ? <LearningPage locale={locale} /> : null}
         {view === 'security' ? <SecurityPage locale={locale} user={user} onUserChange={setUser} /> : null}
       </main>
     </div>

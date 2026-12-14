@@ -228,3 +228,108 @@ export interface ProviderStatusDto {
   last_verified_at: string | null;
   metadata: { phase?: number; note?: string };
 }
+
+// ---------- Learning Engine (Etap 4) ----------
+export interface FailureAttemptDto {
+  id: string;
+  strategy_key: string;
+  strategy: string;
+  outcome: 'succeeded' | 'failed' | 'partial' | 'abandoned';
+  evidence: Record<string, unknown>;
+  duration_ms: number;
+  cost_amount: string;
+  actor: 'system' | 'user';
+  created_at: string;
+}
+
+export interface FailureHypothesisDto {
+  id: string;
+  text: string;
+  provenance: string;
+  status: string;
+  created_at: string;
+  decided_at: string | null;
+}
+
+export interface FailureDto {
+  id: string;
+  fingerprint: string;
+  agent_id: string;
+  step_key: string | null;
+  strategy_key: string;
+  error_class: string;
+  description: string;
+  context: Record<string, unknown>;
+  root_cause: string | null;
+  root_cause_status: string;
+  cycle_state: string;
+  solution: string | null;
+  retry_justification: string | null;
+  occurrence_count: number;
+  total_duration_ms: number;
+  confidence: string | null;
+  first_seen_at: string;
+  last_seen_at: string;
+  resolved_at: string | null;
+  attempts?: FailureAttemptDto[];
+  hypotheses?: FailureHypothesisDto[];
+  regression_cases?: { id: string; name: string; status: string; last_run_status: string | null }[];
+}
+
+export interface RegressionCaseDto {
+  id: string;
+  failure_id: string;
+  name: string;
+  agent_id: string;
+  step_key: string | null;
+  expected: { status?: string };
+  status: string;
+  last_run_status: 'pass' | 'fail' | null;
+  last_run_at: string | null;
+  created_at: string;
+}
+
+export interface RateDto {
+  value: number | null;
+  sample: number;
+  insufficient_data: boolean;
+}
+
+export interface LearningMetricsDto {
+  min_sample: number;
+  note: string;
+  failures: {
+    total: number;
+    resolved: number;
+    recurrent: number;
+    by_state: Record<string, number>;
+    total_cost_amount: string;
+    avg_resolution_seconds: number | null;
+    recurrence_rate: RateDto;
+    attempts_per_failure: RateDto;
+  };
+  solutions: { attempts_total: number; attempts_succeeded: number; attempts_failed: number; success_rate: RateDto };
+  hypotheses: { decided: number; rejected: number; false_hypothesis_rate: RateDto };
+  agents: { agent_id: string; runs: number; succeeded: number; success_rate: RateDto; avg_latency_ms: number | null }[];
+  models: { provider: string; model_ref: string | null; calls: number; succeeded: number; success_rate: RateDto }[];
+  regression: { cases: number; runs: number; failed_runs: number; failure_rate: RateDto };
+  templates: {
+    template: string;
+    missions: number;
+    completed: number;
+    completion_rate: RateDto;
+    feedback_useful_rate: RateDto;
+    avg_completed_seconds: number | null;
+  }[];
+}
+
+export interface MemoryDto {
+  id: string;
+  organization_id: string | null;
+  layer: string;
+  kind: string;
+  subject_key: string;
+  content: Record<string, unknown>;
+  provenance: string;
+  created_at: string;
+}

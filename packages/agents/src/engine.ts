@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { assertMissionTransition } from '@radar/domain';
 import { agentRegistry } from './contracts.js';
+import { checkAntiRepeat, recordFailure } from './learning.js';
 import { missionPlanSchema, type MissionPlan, type PlanStep } from './planner.js';
 
 /**
@@ -328,6 +329,86 @@ function runLocalStep(
   }
 }
 
+/** Public wrapper over the deterministic local step executor — used by
+ * the regression harness to execute data regression cases (Learning
+ * Engine) against exactly the code production missions run. */
+export function executeDeterministicLocalStep(
+  step: PlanStep,
+  mission: { goal: string; plan: MissionPlan | null },
+  priorOutputs: { agent_id: string; status: string; output: Record<string, unknown> | null; blocked_reason: string | null }[],
+): Record<string, unknown> {
+  return runLocalStep(step, mission as MissionRow, priorOutputs);
+}
+
+export interface RegressionCaseShape {
+  id: string;
+  organization_id: string;
+  agent_id: string;
+  step_key: string | null;
+  step_definition: { agent_id: string; kind: string; title?: string; input?: Record<string, unknown> };
+  expected: { status?: string; output_subset?: Record<string, unknown> };
+}
+
+export interface RegressionRunOutcome {
+  status: 'pass' | 'fail';
+  actual_status: string;
+  detail: Record<string, unknown>;
+}
+
+/**
+ * Execute one regression CASE (a data scenario generated from a failure —
+ * not generated code) against the deterministic local step executor and
+ * compare with the expected outcome. Provider steps expect `blocked`
+ * (no_provider), exactly as in a real mission.
+ */
+export async function runRegressionCase(caseRow: RegressionCaseShape): Promise<RegressionRunOutcome> {
+  const def = caseRow.step_definition;
+  const expectedStatus = caseRow.expected.status ?? 'succeeded';
+  if (def.kind === 'provider') {
+    const actual = 'blocked';
+    return {
+      status: actual === expectedStatus ? 'pass' : 'fail',
+      actual_status: actual,
+      detail: { reason_code: 'no_provider', expected_status: expectedStatus },
+    };
+  }
+  if (def.kind !== 'local') {
+    return {
+      status: 'fail',
+      actual_status: 'unsupported',
+      detail: { note: `Regression cases support local/provider steps; kind '${def.kind}' cannot be replayed deterministically.` },
+    };
+  }
+  const step: PlanStep = {
+    key: caseRow.step_key ?? 'regression',
+    agent_id: def.agent_id,
+    kind: 'local',
+    title: def.title ?? 'regression case',
+    requires_approval: false,
+    input: def.input ?? {},
+    depends_on: [],
+    condition: null,
+    retry: { max_attempts: 1, backoff_ms: 0 },
+  };
+  try {
+    const output = executeDeterministicLocalStep(step, { goal: '', plan: null }, []);
+    const subset = caseRow.expected.output_subset ?? {};
+    const mismatches = Object.entries(subset).filter(([k, v]) => JSON.stringify(output[k]) !== JSON.stringify(v));
+    if (expectedStatus !== 'succeeded') {
+      return { status: 'fail', actual_status: 'succeeded', detail: { expected_status: expectedStatus, output } };
+    }
+    return mismatches.length === 0
+      ? { status: 'pass', actual_status: 'succeeded', detail: { output } }
+      : { status: 'fail', actual_status: 'succeeded', detail: { mismatches: mismatches.map(([k]) => k), output } };
+  } catch (e) {
+    return {
+      status: expectedStatus === 'failed' ? 'pass' : 'fail',
+      actual_status: 'failed',
+      detail: { error: e instanceof Error ? e.message : String(e), expected_status: expectedStatus },
+    };
+  }
+}
+
 export function buildReport(
   mission: MissionRow,
   steps: { agent_id: string; kind: string; status: string; blocked_reason: string | null; output: Record<string, unknown> | null }[],
@@ -510,6 +591,40 @@ export async function runMission(
   const executeStep = async (task: TaskRow, step: PlanStep): Promise<StepOutcome> => {
     const policy = step.retry ?? { max_attempts: 1, backoff_ms: 0 };
     const maxAttempts = Math.max(1, Math.min(5, policy.max_attempts));
+
+    // LEARNING — anti-repeat (master prompt §6): before a local step runs,
+    // consult Failure Memory. A strategy with >= 2 ineffective attempts in
+    // comparable conditions is blocked until a user records a retry
+    // justification; SECURITY steps are exempt inside checkAntiRepeat.
+    if (step.kind === 'local') {
+      const verdict = await checkAntiRepeat(db, {
+        organizationId: mission!.organization_id,
+        agentId: task.agent_id,
+        stepKey: step.key,
+        kind: step.kind,
+      });
+      if (verdict.blocked) {
+        const output = {
+          summary: `Step blocked by Failure Memory (anti-repeat): ${verdict.reason}`,
+          blocked: true,
+          reason_code: 'anti_repeat',
+          failure_id: verdict.failureId ?? null,
+          failed_attempts: verdict.failedAttempts ?? null,
+          error_class: verdict.errorClass ?? null,
+        };
+        await recordRun(db, task, 'blocked', output, verdict.reason ?? 'anti_repeat', Date.now());
+        await finishTask(db, task, 'blocked', output, verdict.reason ?? 'anti_repeat', 'anti_repeat');
+        await logWorkflowEvent(db, mission!, 'learning.anti_repeat_blocked', {
+          step_key: step.key,
+          agent_id: task.agent_id,
+          failure_id: verdict.failureId ?? null,
+          failed_attempts: verdict.failedAttempts ?? null,
+          error_class: verdict.errorClass ?? null,
+        });
+        return { task, result: 'blocked' };
+      }
+    }
+
     let attempt = 0;
     for (;;) {
       attempt += 1;
@@ -576,6 +691,22 @@ export async function runMission(
             ? `dead_letter: retry policy exhausted after ${attempt} attempt(s): ${message}`
             : `dead_letter: non-retryable error: ${message}`;
         await finishTask(db, task, 'dead', null, deadReason);
+        // LEARNING: a dead step is a failure — record it in Failure Memory
+        // (deduplicated by fingerprint; the execution itself is stored as
+        // an ineffective attempt of this strategy).
+        await recordFailure(db, {
+          organizationId: mission!.organization_id,
+          agentId: task.agent_id,
+          stepKey: step.key,
+          kind: step.kind,
+          errorClass,
+          errorMessage: message,
+          missionId: mission!.id,
+          taskId: task.id,
+          attemptCount: attempt,
+          durationMs: Date.now() - startedAt,
+          context: { step_title: step.title },
+        });
         await logWorkflowEvent(db, mission!, 'workflow.step_dead', {
           step_key: step.key,
           agent_id: task.agent_id,
@@ -797,6 +928,26 @@ export async function runMission(
   );
   const failedSteps = allSteps.rows.filter((s) => s.status === 'failed' || s.status === 'dead');
   await db.query(`UPDATE missions SET report = $2 WHERE id = $1`, [missionId, JSON.stringify(report)]);
+  // LEARNING: report validation rejected by VERIFY (invalid prior outputs
+  // found at validation time) is a failure in its own right — recorded in
+  // Failure Memory with error class 'validation_rejected'.
+  const verifyStep = allSteps.rows.find((s) => s.agent_id === 'VERIFY');
+  const invalidOutputs = Number((verifyStep?.output as { invalid_outputs?: number } | null)?.invalid_outputs ?? 0);
+  if (verifyStep && invalidOutputs > 0) {
+    const verifyTask = finalTasks.find((t) => t.agent_id === 'VERIFY');
+    await recordFailure(db, {
+      organizationId: mission.organization_id,
+      agentId: 'VERIFY',
+      stepKey: verifyTask?.step_key ?? 'verify',
+      kind: 'local',
+      errorClass: 'validation_rejected',
+      errorMessage: `Report validation rejected: ${invalidOutputs} invalid prior step output(s)`,
+      missionId: mission.id,
+      taskId: verifyTask?.id ?? null,
+      recordAttempt: false,
+      context: { invalid_outputs: invalidOutputs },
+    });
+  }
   if (failedSteps.length > 0) {
     await transitionMission(db, mission, 'failed', ', finished_at = now()');
     await closeRun('failed');

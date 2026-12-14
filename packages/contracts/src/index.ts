@@ -272,6 +272,92 @@ export const decideProposalSchema = z.object({
   note: z.string().max(1000).optional(),
 });
 
+// ---------- Learning Engine (Etap 4): Failure Memory, attempts, hypotheses,
+// regression cases, layered memory, mission feedback ----------
+export const failureCycleStateSchema = z.enum([
+  'detected', 'classified', 'reproduced', 'root_cause', 'hypotheses',
+  'solution_proposed', 'verified', 'regression_created', 'resolved', 'monitored',
+]);
+
+export const createFailureSchema = z.object({
+  agent_id: z.string().min(1).max(80),
+  step_key: z.string().min(1).max(120),
+  kind: z.enum(['local', 'provider', 'external_draft']).default('local'),
+  error_class: z.string().min(1).max(80),
+  error_message: z.string().min(1).max(1000),
+  mission_id: z.string().uuid().nullable().optional(),
+  context: z.record(z.string(), z.unknown()).optional(),
+});
+export type CreateFailureInput = z.infer<typeof createFailureSchema>;
+
+export const failureTransitionSchema = z.object({
+  to: failureCycleStateSchema,
+  note: z.string().max(1000).optional(),
+  root_cause: z.string().max(2000).optional(),
+  root_cause_status: z.enum(['unknown', 'hypothesis', 'confirmed']).optional(),
+  solution: z.string().max(2000).optional(),
+  confidence: z.number().min(0).max(1).optional(),
+});
+export type FailureTransitionInput = z.infer<typeof failureTransitionSchema>;
+
+export const retryJustificationSchema = z.object({
+  justification: z.string().min(3).max(2000),
+});
+export type RetryJustificationInput = z.infer<typeof retryJustificationSchema>;
+
+export const createAttemptSchema = z.object({
+  strategy_key: z.string().min(1).max(200).optional(),
+  strategy: z.string().min(1).max(1000),
+  outcome: z.enum(['succeeded', 'failed', 'partial', 'abandoned']),
+  evidence: z.record(z.string(), z.unknown()).optional(),
+  duration_ms: z.number().int().min(0).max(86_400_000).optional(),
+  cost_amount: z.number().min(0).max(1_000_000).optional(),
+});
+export type CreateAttemptInput = z.infer<typeof createAttemptSchema>;
+
+export const createHypothesisSchema = z.object({
+  text: z.string().min(3).max(2000),
+});
+export type CreateHypothesisInput = z.infer<typeof createHypothesisSchema>;
+
+export const decideHypothesisSchema = z.object({
+  decision: z.enum(['accepted', 'rejected', 'confirmed']),
+});
+export type DecideHypothesisInput = z.infer<typeof decideHypothesisSchema>;
+
+export const createRegressionCaseSchema = z.object({
+  name: z.string().min(1).max(200).optional(),
+  /** Expected outcome override; defaults derive from the failure's step
+   * kind (local -> succeeded, provider -> blocked). */
+  expected_status: z.enum(['succeeded', 'blocked', 'failed']).optional(),
+  output_subset: z.record(z.string(), z.unknown()).optional(),
+});
+export type CreateRegressionCaseInput = z.infer<typeof createRegressionCaseSchema>;
+
+export const missionFeedbackSchema = z.object({
+  rating: z.enum(['useful', 'not_useful']),
+  reason: z.string().max(1000).default(''),
+});
+export type MissionFeedbackInput = z.infer<typeof missionFeedbackSchema>;
+
+/** A strategy proposal derived from a failure goes through the SAME gate
+ * as every learning proposal: config is the strict planning-strategy
+ * schema — protected fields (budgets, permissions, security) are rejected. */
+export const failureProposalSchema = z.object({
+  name: z.string().min(3).max(200),
+  hypothesis: z.string().max(2000).default(''),
+  config: z
+    .object({
+      critic_enabled: z.boolean().optional(),
+      verify_enabled: z.boolean().optional(),
+      include_search_step: z.boolean().optional(),
+      max_provider_steps: z.number().int().min(0).max(10).optional(),
+    })
+    .strict(),
+  risk: z.string().max(2000).default(''),
+});
+export type FailureProposalInput = z.infer<typeof failureProposalSchema>;
+
 export const modelTestRunSchema = z.object({
   prompt: z.string().min(1).max(4000),
   purpose: z.string().min(1).max(80).default('arena_test'),

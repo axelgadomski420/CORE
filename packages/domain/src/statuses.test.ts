@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   IllegalTransitionError,
+  assertFailureTransition,
   assertMissionReplay,
   assertMissionTransition,
   assertTaskTransition,
@@ -53,5 +54,32 @@ describe('task state machine (Core Engine)', () => {
     expect(isTaskTerminal('succeeded')).toBe(true);
     expect(isTaskTerminal('dead')).toBe(true);
     expect(isTaskTerminal('queued')).toBe(false);
+  });
+});
+
+describe('failure learning cycle (Learning Engine)', () => {
+  it('allows the full documented cycle and its loops', () => {
+    const chain = [
+      'detected', 'classified', 'reproduced', 'root_cause', 'hypotheses',
+      'solution_proposed', 'verified', 'regression_created', 'resolved', 'monitored',
+    ];
+    for (let i = 0; i + 1 < chain.length; i += 1) {
+      expect(() => assertFailureTransition(chain[i]!, chain[i + 1]!)).not.toThrow();
+    }
+    // Verification failure loops back to a new solution; hypotheses may
+    // send the record back to root-cause work; recurrence reopens.
+    expect(() => assertFailureTransition('verified', 'solution_proposed')).not.toThrow();
+    expect(() => assertFailureTransition('hypotheses', 'root_cause')).not.toThrow();
+    expect(() => assertFailureTransition('monitored', 'detected')).not.toThrow();
+    expect(() => assertFailureTransition('resolved', 'detected')).not.toThrow();
+    expect(() => assertFailureTransition('classified', 'root_cause')).not.toThrow();
+  });
+
+  it('rejects skipping the cycle (no detection -> resolved shortcut)', () => {
+    expect(() => assertFailureTransition('detected', 'resolved')).toThrow(IllegalTransitionError);
+    expect(() => assertFailureTransition('detected', 'verified')).toThrow(/detected -> verified/);
+    expect(() => assertFailureTransition('classified', 'resolved')).toThrow(IllegalTransitionError);
+    expect(() => assertFailureTransition('solution_proposed', 'resolved')).toThrow(IllegalTransitionError);
+    expect(() => assertFailureTransition('monitored', 'resolved')).toThrow(IllegalTransitionError);
   });
 });
