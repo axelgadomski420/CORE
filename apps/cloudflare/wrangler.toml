@@ -1,0 +1,28 @@
+# RADAR — Cloudflare edition slice (Stage CF-1).
+# Local development/testing only until the owner creates a Cloudflare
+# account: database_id below is a placeholder; `wrangler deploy` requires
+# a real D1 database id from the owner's account (see
+# docs/CLOUDFLARE_ARCHITECTURE.md and docs/runbooks/STAGING.md).
+name = "radar-cf"
+main = "src/index.ts"
+compatibility_date = "2025-09-01"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "radar-cf"
+database_id = "00000000-0000-0000-0000-000000000000"
+migrations_dir = "migrations"
+
+# WATCH checks: every 15 minutes the scheduled() handler runs due active
+# watch targets (free Cron Triggers: 5 triggers per account, min interval
+# 1 minute — one trigger is enough for the whole slice).
+[triggers]
+crons = ["*/15 * * * *"]
+
+[vars]
+# SSRF guard override for LOCAL development/tests only (fixture servers on
+# localhost). Never set to "true" in production: production Workers fetch
+# cannot reach private ranges from the edge anyway, and this flag exists
+# solely so Miniflare tests can use a local HTTP fixture server.
+ALLOW_PRIVATE_TARGETS = "false"
+APP_VERSION = "0.1.0-cf1"

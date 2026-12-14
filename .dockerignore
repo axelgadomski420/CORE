@@ -1,0 +1,19 @@
+# RADAR Docker build context exclusions (Stage 9).
+# Secrets first: no env file with real values may ever enter an image.
+.env
+.env.*
+!.env.example
+!.env.production.example
+node_modules
+**/node_modules
+**/dist
+apps/web/dev-dist
+.git
+.github
+coverage
+test-results
+*.log
+.pnpm-store
+backups
+docs
+tests

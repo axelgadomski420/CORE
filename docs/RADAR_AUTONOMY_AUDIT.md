@@ -527,3 +527,165 @@ i Failure Memory (Etap 4), providery wyszukiwania i provenance twierdzeń
 (Etap 5), monitoring WATCH (Etap 5), benchmarki modeli i rejestr polityk
 per model (Etap 6), SDK/webhooki wtyczki (Etap 8), hash-chain audytu,
 OpenTelemetry, RLS (Etap 9/hardening).
+
+---
+
+## 10. ETAP 9 — FINAL READINESS (część kodowa, 2026-12-14)
+
+Zakres wyłącznie kodowy: bez deploya, bez kont, bez pusha. Pełna bramka
+GO/NO-GO z podziałem KOD / WŁAŚCICIEL: docs/FINAL_READINESS.md.
+
+1. **Walidacja środowiska**: wspólny kontrakt fail-fast dla API
+   (`apps/api/src/config.ts`) i workera (nowy `apps/worker/src/config.ts`
+   wydzielony z index.ts). Wymagane zmienne odmawiają startu z listą
+   braków; opcjonalne (klucze providerów, VAPID, MODEL_API_KEY) są
+   raportowane przy starcie jako statusy `unconfigured`/`configured`
+   (`optionalIntegrationStatuses` / `workerIntegrationStatuses`), nigdy
+   jako błędy. Production zaostrza: placeholderowe wartości z plików
+   example (wykrywane po markerach `change-me`/`CHANGE_ME`, zerowy
+   ENCRYPTION_KEY_HEX, placeholder w DATABASE_URL) odrzucane, WEB_ORIGIN
+   i SEARXNG_BASE_URL muszą być https, COOKIE_SECURE=true; worker
+   w production wymaga ENCRYPTION_KEY_HEX i kompletnej pary VAPID.
+   GIT_SHA/APP_VERSION w env (domyślnie `dev`/`0.1.0` — bez wymyślania).
+2. **Health/readiness**: `GET /healthz` (liveness, zero zależności,
+   wersja+commit) i `GET /readyz` (DB + brak pending migracji; metryka
+   kolejki: liczba `queued` i wiek najstarszego joba w sekundach, bez
+   payloadów i danych użytkowników; 503 przy DB down lub pending
+   migracjach). `/v1/health` zostaje dla kompatybilności. Nginx (web)
+   proxy'uje oba endpointy, żeby smoke i LB widziały je przez origin weba.
+3. **Pakiet wdrożeniowy**: jeden wieloetapowy `infra/Dockerfile`
+   (wspólny build stage, targety api/worker/web — uzasadnienie w pliku;
+   per-app Dockerfile z Fazy 2 zostają dla dev compose),
+   `infra/docker-compose.prod.yml` (pgvector/pgvector:pg17, brak portu
+   bazy na hoście, healthcheck readyz dla api, limity CPU/RAM sumujące
+   się do koperty A1 2 OCPU/12 GB), `.dockerignore` (sekrety poza
+   kontekstem), `.env.production.example` (33 zmienne z komentarzami,
+   wyłącznie placeholdery) + wyjątek w `.gitignore`, żeby template mógł
+   trafić do repo, a `.env.production` nigdy. Statyczna walidacja:
+   `infra/check-deploy.py` (YAML obu compose, targety Dockerfile,
+   kompletność example względem schematów zod API i workera — 29/29).
+   **Docker na VM nie istnieje: pakiet niezweryfikowany uruchomieniowo** —
+   pierwszy `docker compose up` należy do wdrożenia u właściciela.
+4. **Backup/restore**: `infra/backup.sh` (pg_dump custom + sidecar
+   SHA-256, retencja domyślnie 14, kasowanie tylko własnych dumpów
+   wewnątrz BACKUP_DIR) i `infra/restore.sh` (wymaga
+   RESTORE_CONFIRM=yes, weryfikuje checksum, tworzy docelową bazę gdy
+   brak). Przetestowane NAPRAWDĘ: `infra/test-backup-restore.sh`
+   (throwaway PG → migracje → marker → backup → restore do świeżej
+   bazy → schema_migrations=10, tabele i marker obecne, retencja,
+   odmowa bez potwierdzenia) → PASSED.
+5. **Migracje produkcyjne**: `infra/migrate.sh` — jedna komenda
+   (opcjonalny RADAR_ENV_FILE), flock przeciw współbieżnym przebiegom,
+   status przed/po; re-run zweryfikowany jako no-op (`applied: (none)`).
+6. **Smoke**: `infra/smoke.sh <BASE_URL> [API_URL]` — healthz, readyz,
+   homepage PWA, manifest, trasa API bez auth = 401. Zweryfikowany
+   przeciw lokalnie uruchomionym API + buildowi PWA (vite preview):
+   5/5 PASSED.
+7. **Runbooki** (`docs/runbooks/`): DEPLOY (backup → migracje → usługi →
+   smoke), ROLLBACK (obraz vs baza; migracje forward-only bez `down`;
+   przerwa w hash-chain po rollbacku przez 0010 nazwana wprost),
+   INCIDENT (kill switch `POST /v1/security/kill-switch`, stop workera,
+   weryfikacja `GET /v1/integrations/audit-chain/verify`), KEYS
+   (generowanie VAPID i sekretów, klucz Muse jako trzy osobne kroki:
+   klucz → budżet → polityka; skutki rotacji per sekret), STAGING
+   (kroki właściciela na Oracle/Cloudflare z limitami zweryfikowanymi
+   w blueprincie: A1 2 OCPU/12 GB, Workers tylko edge).
+
+Dowody: harness `tests/e2e/run-local.sh` — **249 testów passed +
+4 skipped** (baseline 238 + 4; +11 nowych Etapu 9: API config +3,
+worker config +4, health/readiness integration +4), **e2e 99 kroków**
+(+2 stage9: /healthz, /readyz), build i typecheck zielone.
+
+Świadomie NIE zrobiono (poza zakresem części kodowej): deploy/staging
+(konta właściciela D3), weryfikacja uruchomieniowa Dockera, OTEL, RLS,
+egzekwowanie budżetu routera scope `user`, licznik rate-limit w bazie.
+
+## 11. Zmiana planu: WSZYSTKO DARMOWO NA CLOUDFLARE (2026-12-14, etap CF-1)
+
+Decyzja właściciela (2026-12-14 22:22 CET) zastępuje plan Oracle-origin:
+**wszystko darmowo na Cloudflare** + integracje potrzebne, żeby RADAR
+naprawdę pilnował całej sieci. Bez deploya (brak konta Cloudflare),
+bez pusha. Pełny dokument: `docs/CLOUDFLARE_ARCHITECTURE.md`.
+
+### Zweryfikowane limity Free (oficjalne docs CF, dostęp 2026-12-14)
+
+Workers 100k req/dzień i **10 ms CPU/invocation**, 50 subrequestów;
+D1 5M rows read / **100k rows written dziennie**, max 500 MB/baza;
+KV 1k zapisów/dzień; R2 10 GB-month, egress free; Queues 10k operacji
+/dzień (~3,3k dostaw), retencja 24 h; Workflows 3k kroków/dzień;
+Cron Triggers 5/konto, min. 1 min; Durable Objects na Free tylko
+SQLite-backed; Vectorize 5M stored / 30M queried dims/mies.; Workers
+AI **10k Neuronów/dzień na konto**; Browser Run 10 min przeglądarki
+/dzień; Cache Reserve NIE jest free (Tiered Cache jest); Workers Logs
+od 2026-12-01: 0,5 GB/dzień, retencja 7 dni, potem ingest stop.
+WebCrypto: PBKDF2 jest, **scrypt/Argon2 brak w oficjalnej tabeli
+algorytmów**; oficjalnego limitu iteracji PBKDF2 CF nie publikuje.
+Fetch wprost na IP jest niedozwolony; oficjalnej gwarancji blokowania
+RFC-1918 przez Workers fetch NIE ma (tylko errory 1021/1024).
+
+### Werdykt paritetu
+
+**Paritetu z monolitem NIE da się osiągnąć na Free** — sufity są
+ilościowe (zapisy D1/dzień, Neurony/dzień, kroki Workflows/dzień,
+10 ms CPU). Powstaje **edycja CF**: serce monitoringu w parytecie
+funkcjonalnym, reszta z nazwanymi degradacjami (brak sesji/haseł —
+tylko klucze API; SSRF tylko reguły URL bez DNS; rate limit
+per-isolate do czasu licznika na Durable Object; AI jako wspólna
+dzienna racja konta; brak adaptera Białej Listy; Web Push wysyłka
+zaprojektowana na WebCrypto, niezbudowana). Monolit Node/PG zostaje
+edycją pełną i implementacją referencyjną.
+
+### Zbudowano: apps/cloudflare/ (plaster CF-1)
+
+Jeden Worker + D1: schemat (sources, watch_targets, snapshots, alerts,
+api_keys wg Etapu 8, audit_logs z hash-chainem wg 0010 — ten sam
+algorytm kanonizacji co @radar/domain; serializacja przez
+UNIQUE(prev_hash) + retry zamiast FOR UPDATE), Cron */15 min →
+kontrole WATCH (url/rss/krs/eli/bzp/gdelt/nbp/hackernews), API HTTP
+(healthz/readyz, źródła + verify, CRUD watch, alerty, weryfikacja
+łańcucha), providery na fetch Workers z zapisem health. Testy
+Miniflare na lokalnych fixtures HTTP (RSS/strona/KRS): baseline →
+zmiana → alert, dedupe powtórzonej tranzycji, izolacja cross-key,
+tamper-detection łańcucha, reguły SSRF.
+
+**Status testów CF-1: URUCHOMIONE I ZIELONE (2026-12-14, decyzja
+właściciela: przepięcie na Miniflare v5)** — pierwotnie testy nie
+zostały uruchomione (instalacja `miniflare@^4` oznaczona przez
+kontrolę ryzyka). Harness przepisano na natywne API Miniflare v5
+(`miniflare@5.20261208.1`, sygnatury zweryfikowane w typach pakietu
+i oficjalnych docs Workers): konfiguracja `workers[].config`
+(name, compatibilityDate, triggers, typowane bindingi `env` —
+`{type:'d1'}` / `{type:'text', value}`, manifest z treścią modułów
+inline z bundla esbuild), D1 przez `mf.getD1Database('DB')`,
+migracje 0001+0002 aplikowane instrukcja po instrukcji (D1 `exec()`
+wykonuje SQL linia po linii — ograniczenie harnessu, nie produktu;
+produkcyjnie migracje aplikuje `wrangler d1 migrations apply`),
+persystencja w świeżym katalogu tymczasowym per przebieg. Wynik:
+**15/15 testów passed** (14 pierwotnych scenariuszy bez osłabienia
+asercji + 1 nowy: prawdziwy dispatch zdarzenia cron przez API v5
+`getWorker().scheduled()` — w v5 nie ma `mf.dispatchScheduled()`;
+alternatywa HTTP to `/cdn-cgi/local/scheduled?cron=...`), dwa
+przebiegi pod rząd zielone, typecheck pakietu zielony. Żadnych
+błędów produktu nie wykryto — jedyna naprawa dotyczyła harnessu
+(splitter migracji). Plaster CF-1 jest zweryfikowany uruchomieniowo.
+
+### Integracje „cała sieć" — żywa weryfikacja z VM, 2026-12-14
+
+| Integracja | Test na żywo | Status w rejestrze CF |
+|---|---|---|
+| GDELT 2.0 DOC API | dwie serie testów: przeważnie 429 mimo respektowania reguły 1 req/5 s (wspólne IP egress), jeden 200 z artykułami | **unstable** (adapter watch; źródło oportunistyczne, backoff) |
+| NBP Web API | 200, tabela A nr 242/A/NBP/2026 | connected (adapter watch, napisany od zera wg dokumentacji) |
+| Hacker News Algolia + Firebase | 200 / 200 | connected (adapter watch na Algolii) |
+| Wikidata API | 200 (Q270) | connected, tylko rejestr |
+| Wikipedia API | 200 | connected, tylko rejestr |
+| Common Crawl (collinfo + CDX) | collinfo stabilnie 200 (CC-MAIN-2026-47); zapytania CDX: 1 sukces na 4 próby, reszta 504/timeout | **unstable**, tylko rejestr (adapter wymaga retry i timeoutu >15 s) |
+| GitHub REST bez tokenu | 200, /rate_limit: core 60/h | connected, tylko rejestr |
+| Sejm API /sejm/term | 200 | connected, tylko rejestr |
+| dane.gov.pl 1.4 | 200 | connected, tylko rejestr |
+| Open-Meteo | 200 | connected, tylko rejestr — **darmowy tier wyłącznie niekomercyjny** (<10k wywołań/dobę); komercyjny RADAR wymaga płatnego planu (decyzja właściciela) |
+| EUR-Lex CELLAR SPARQL | 200 (trywialny SELECT; format tylko przez nagłówek Accept — parametr format= daje 406) | connected, tylko rejestr |
+| RSSHub (rsshub.app) | 403 / przerwany transfer — wyzwanie Cloudflare z tej VM | unstable, bez adaptera |
+| Cloudflare Radar API | wymaga tokenu (bez tokenu: błąd 9106); dane na licencji CC BY-NC 4.0 | unconfigured |
+| Senat | api.senat.gov.pl: pusta odpowiedź (curl exit 52); brak oficjalnej dokumentacji API | brak wpisu (nie zgadujemy); ewentualnie dane.gov.pl — osobna decyzja |
+
+Wpisy: `apps/cloudflare/migrations/0002_integrations.sql`.

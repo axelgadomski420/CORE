@@ -77,6 +77,12 @@ async function call(method, path, body, extraHeaders = {}) {
 let r = await call('GET', '/v1/health');
 check('health ok with db', r.status === 200 && r.json.db === 'ok', JSON.stringify(r.json));
 
+// 1b. Stage 9 liveness/readiness probes
+r = await call('GET', '/healthz');
+check('stage9 /healthz ok with version and commit', r.status === 200 && r.json.status === 'ok' && typeof r.json.version === 'string' && typeof r.json.commit === 'string', JSON.stringify(r.json));
+r = await call('GET', '/readyz');
+check('stage9 /readyz ready: db ok, no pending migrations, queue metrics present without payload data', r.status === 200 && r.json.status === 'ready' && r.json.checks.database === 'ok' && Array.isArray(r.json.checks.migrations.pending) && r.json.checks.migrations.pending.length === 0 && typeof r.json.checks.queue.queued === 'number', JSON.stringify(r.json));
+
 // 2. register
 r = await call('POST', '/v1/auth/register', { email, password, display_name: 'E2E User', locale: 'pl' });
 check('register 201', r.status === 201, JSON.stringify(r.json));

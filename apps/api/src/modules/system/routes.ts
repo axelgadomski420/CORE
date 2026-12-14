@@ -1,9 +1,66 @@
 import type { FastifyInstance } from 'fastify';
 import { buildOpenApiSpec } from '@radar/contracts';
 import { requireAuth, resolveOrganization } from '../../auth.js';
+import type { Env } from '../../config.js';
 import type { Db } from '../../db/pool.js';
+import { migrationStatus } from '../../db/migrate.js';
 
-export function registerSystemRoutes(app: FastifyInstance, db: Db): void {
+export function registerSystemRoutes(app: FastifyInstance, db: Db, env?: Env): void {
+  const version = env?.APP_VERSION ?? '0.1.0';
+  const commit = env?.GIT_SHA ?? 'dev';
+
+  /**
+   * Liveness (Stage 9): no dependencies on purpose — a process that can
+   * answer /healthz is alive; dependency health belongs to /readyz.
+   * Unversioned paths: probes are deployment tooling, not API contract.
+   */
+  app.get('/healthz', async () => ({ status: 'ok', version, commit }));
+
+  /**
+   * Readiness (Stage 9): ready only when the database answers AND every
+   * migration file is applied. Queue metrics are informational (counts and
+   * the age of the oldest queued job) — no payloads, no user data.
+   */
+  app.get('/readyz', async (_req, reply) => {
+    let database: 'ok' | 'unavailable' = 'ok';
+    let pending: string[] = [];
+    let queue: { queued: number; oldest_queued_age_seconds: number | null } = { queued: 0, oldest_queued_age_seconds: null };
+    try {
+      await db.query('SELECT 1');
+      const status = await migrationStatus(db);
+      pending = status.filter((s) => !s.applied).map((s) => s.file);
+    } catch {
+      database = 'unavailable';
+    }
+    if (database === 'ok' && pending.length === 0) {
+      try {
+        const q = await db.query<{ queued: number; age: string | null }>(
+          `SELECT count(*)::int AS queued,
+                  EXTRACT(EPOCH FROM (now() - min(created_at)))::float AS age
+             FROM jobs WHERE status = 'queued'`,
+        );
+        queue = {
+          queued: q.rows[0]?.queued ?? 0,
+          oldest_queued_age_seconds: q.rows[0]?.age != null ? Math.round(Number(q.rows[0].age)) : null,
+        };
+      } catch {
+        // Queue metrics are informational; a metrics failure never flips
+        // readiness on its own (the jobs table exists iff migrations ran).
+      }
+    }
+    const ready = database === 'ok' && pending.length === 0;
+    return reply.status(ready ? 200 : 503).send({
+      status: ready ? 'ready' : 'not_ready',
+      version,
+      commit,
+      checks: {
+        database,
+        migrations: { pending },
+        queue,
+      },
+    });
+  });
+
   app.get('/v1/health', async () => {
     try {
       await db.query('SELECT 1');

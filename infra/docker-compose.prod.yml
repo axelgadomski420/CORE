@@ -1,0 +1,118 @@
+# RADAR — production compose (Stage 9, FINAL READINESS).
+# Target host: Oracle Always Free A1 (2 OCPU / 12 GB RAM total — verified
+# 2026-12-14, see docs/RADAR_INFRASTRUCTURE.md §2). Resource limits below
+# sum to that envelope with headroom for the OS.
+#
+# Usage (on the host, from the repository root):
+#   cp .env.production.example .env.production   # fill in real values
+#   docker compose -f infra/docker-compose.prod.yml --env-file .env.production up -d postgres
+#   ./infra/migrate.sh                            # explicit migration step
+#   docker compose -f infra/docker-compose.prod.yml --env-file .env.production up -d
+#   ./infra/smoke.sh https://<your-domain>
+#
+# Secrets come from .env.production on the host only — never committed,
+# never baked into images. NOT runtime-verified on the build VM (no Docker
+# there); syntax + env completeness are checked by infra/check-deploy.py.
+name: radar-prod
+
+services:
+  postgres:
+    image: pgvector/pgvector:pg17
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:?POSTGRES_USER is required (see .env.production.example)}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required (see .env.production.example)}
+      POSTGRES_DB: ${POSTGRES_DB:-radar}
+    volumes:
+      - radar-pgdata:/var/lib/postgresql/data
+      - radar-backups:/backups
+    # No host port: the database is reachable only inside the compose network.
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB:-radar}"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 4G
+
+  api:
+    build:
+      context: ..
+      dockerfile: infra/Dockerfile
+      target: api
+      args:
+        GIT_SHA: ${GIT_SHA:-dev}
+    env_file:
+      - ../.env.production
+    environment:
+      NODE_ENV: production
+      PORT: "4000"
+      HOST: "0.0.0.0"
+      DATABASE_URL: postgres://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-radar}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://localhost:4000/readyz').then(r=>process.exit(r.status===200?0:1)).catch(()=>process.exit(1))"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 2G
+
+  worker:
+    build:
+      context: ..
+      dockerfile: infra/Dockerfile
+      target: worker
+      args:
+        GIT_SHA: ${GIT_SHA:-dev}
+    env_file:
+      - ../.env.production
+    environment:
+      NODE_ENV: production
+      DATABASE_URL: postgres://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-radar}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      api:
+        condition: service_healthy
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 3G
+
+  web:
+    build:
+      context: ..
+      dockerfile: infra/Dockerfile
+      target: web
+      args:
+        GIT_SHA: ${GIT_SHA:-dev}
+    ports:
+      # Behind Cloudflare (edge TLS) in the target topology; the origin port
+      # must be firewalled to Cloudflare ranges / the operator's network.
+      - "${RADAR_WEB_PORT:-8080}:80"
+    depends_on:
+      api:
+        condition: service_healthy
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits:
+          cpus: "0.25"
+          memory: 256M
+
+volumes:
+  radar-pgdata:
+  radar-backups:

@@ -2253,5 +2253,69 @@ describeDb('API integration (real PostgreSQL)', () => {
       expect(healed.json().ok).toBe(true);
     });
   });
+
+  describe('health & readiness (Stage 9)', () => {
+    it('GET /healthz is dependency-free and reports version + commit', async () => {
+      const res = await app.inject({ method: 'GET', url: '/healthz' });
+      expect(res.statusCode).toBe(200);
+      const body = res.json();
+      expect(body.status).toBe('ok');
+      expect(body.version).toBe('0.1.0');
+      expect(body.commit).toBe('dev');
+    });
+
+    it('GET /readyz is ready when DB answers and migrations are current; queue age is a metric only', async () => {
+      await db.query(
+        `INSERT INTO jobs (type, payload, status, run_after, created_at)
+         VALUES ('health.probe', '{}', 'queued', now() - interval '2 minutes', now() - interval '2 minutes')`,
+      );
+      const res = await app.inject({ method: 'GET', url: '/readyz' });
+      expect(res.statusCode).toBe(200);
+      const body = res.json();
+      expect(body.status).toBe('ready');
+      expect(body.checks.database).toBe('ok');
+      expect(body.checks.migrations.pending).toEqual([]);
+      expect(body.checks.queue.queued).toBeGreaterThanOrEqual(1);
+      expect(body.checks.queue.oldest_queued_age_seconds).toBeGreaterThanOrEqual(100);
+      // No job payloads or user data leak through readiness.
+      expect(JSON.stringify(body)).not.toContain('health.probe');
+      await db.query(`DELETE FROM jobs WHERE type = 'health.probe'`);
+    });
+
+    it('GET /readyz returns 503 when migrations are pending (fresh, unmigrated database)', async () => {
+      const admin = createPool(testDbUrl!.replace(/\/[^/]+$/, '/postgres'));
+      await admin.query('DROP DATABASE IF EXISTS radar_health_pending');
+      await admin.query('CREATE DATABASE radar_health_pending');
+      await admin.end();
+      const freshDb = createPool(testDbUrl!.replace(/\/[^/]+$/, '/radar_health_pending'));
+      const freshApp = buildApp(freshDb, env, { rateLimit: { authMax: 1000, generalMax: 5000 } });
+      await freshApp.ready();
+      const res = await freshApp.inject({ method: 'GET', url: '/readyz' });
+      expect(res.statusCode).toBe(503);
+      const body = res.json();
+      expect(body.status).toBe('not_ready');
+      expect(body.checks.migrations.pending.length).toBe(10);
+      expect(body.checks.migrations.pending).toContain('0010_audit_chain.sql');
+      await freshApp.close();
+      await freshDb.end();
+      const admin2 = createPool(testDbUrl!.replace(/\/[^/]+$/, '/postgres'));
+      await admin2.query('DROP DATABASE IF EXISTS radar_health_pending');
+      await admin2.end();
+    });
+
+    it('GET /readyz returns 503 when the database is unreachable', async () => {
+      const deadDb = createPool('postgres://radar:radar@localhost:59999/radar_dead');
+      const deadApp = buildApp(deadDb, env, { rateLimit: { authMax: 1000, generalMax: 5000 } });
+      await deadApp.ready();
+      const res = await deadApp.inject({ method: 'GET', url: '/readyz' });
+      expect(res.statusCode).toBe(503);
+      expect(res.json().checks.database).toBe('unavailable');
+      // Liveness still answers on the same dead-DB app: it has no dependencies.
+      const live = await deadApp.inject({ method: 'GET', url: '/healthz' });
+      expect(live.statusCode).toBe(200);
+      await deadApp.close();
+      await deadDb.end();
+    });
+  });
 });
 

@@ -70,7 +70,7 @@ export function buildApp(db: Db, env: Env, opts: { rateLimit?: { authMax: number
   // only to routes registered afterwards in the same context).
   registerApiKeyGuard(app);
 
-  registerSystemRoutes(app, db);
+  registerSystemRoutes(app, db, env);
   registerIdentityRoutes(app, db, env);
   registerProjectRoutes(app, db);
   registerSearchRoutes(app, db);

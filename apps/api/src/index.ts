@@ -1,5 +1,5 @@
 import { buildApp } from './app.js';
-import { loadEnv } from './config.js';
+import { loadEnv, optionalIntegrationStatuses } from './config.js';
 import { createPool } from './db/pool.js';
 import { runMigrations } from './db/migrate.js';
 
@@ -11,4 +11,9 @@ if (result.applied.length > 0) {
 }
 const app = buildApp(db, env);
 await app.listen({ port: env.PORT, host: env.HOST });
-console.log(`RADAR API listening on ${env.HOST}:${env.PORT}`);
+console.log(`RADAR API v${env.APP_VERSION} (${env.GIT_SHA}) listening on ${env.HOST}:${env.PORT}`);
+// Stage 9: optional integrations are reported, not required — an absent key
+// means the adapter stays `unconfigured`, never a boot failure.
+for (const s of optionalIntegrationStatuses(env)) {
+  console.log(`integration ${s.name}: ${s.status}`);
+}

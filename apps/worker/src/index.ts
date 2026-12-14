@@ -1,32 +1,25 @@
 import pg from 'pg';
-import { z } from 'zod';
+import { loadWorkerEnv, workerIntegrationStatuses } from './config.js';
 import { processOne, recoverExpiredLeases } from './jobs.js';
 import { enqueueDueWatches } from './watch.js';
 
-const envSchema = z.object({
-  DATABASE_URL: z.string().min(1, 'DATABASE_URL is required'),
-  WORKER_POLL_MS: z.coerce.number().int().min(100).max(60_000).default(1000),
-  // Web Push (Stage 7): without VAPID keys delivery is skipped (unconfigured).
-  VAPID_PUBLIC_KEY: z.string().min(16).optional(),
-  VAPID_PRIVATE_KEY: z.string().min(16).optional(),
-  VAPID_SUBJECT: z.string().min(3).max(256).optional(),
-  // Webhooks (Stage 8): decrypts per-webhook signing secrets at delivery
-  // time. Without it, deliveries fail honestly with a named error.
-  ENCRYPTION_KEY_HEX: z.string().regex(/^[0-9a-fA-F]{64}$/).optional(),
-});
-const parsed = envSchema.safeParse(process.env);
-if (!parsed.success) {
-  console.error('Invalid worker environment:', parsed.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; '));
+let env;
+try {
+  env = loadWorkerEnv();
+} catch (e) {
+  console.error(e instanceof Error ? e.message : e);
   process.exit(1);
 }
-const env = parsed.data;
 const db = new pg.Pool({ connectionString: env.DATABASE_URL, max: 5 });
 
 let stopping = false;
 process.on('SIGINT', () => (stopping = true));
 process.on('SIGTERM', () => (stopping = true));
 
-console.log('RADAR worker started (Phase 3 NEXUS queue: mission.run + foundation jobs)');
+console.log(`RADAR worker started (${env.GIT_SHA}; Phase 3 NEXUS queue: mission.run + foundation jobs)`);
+for (const s of workerIntegrationStatuses(env)) {
+  console.log(`integration ${s.name}: ${s.status}`);
+}
 await recoverExpiredLeases(db);
 let lastWatchSweep = 0;
 while (!stopping) {

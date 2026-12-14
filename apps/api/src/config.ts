@@ -9,6 +9,11 @@ const envSchema = z.object({
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
   PORT: z.coerce.number().int().min(1).max(65535).default(4000),
   HOST: z.string().default('0.0.0.0'),
+  // Build identity (Stage 9): reported by /healthz and /readyz. GIT_SHA is
+  // injected at deploy time (image build arg / env); 'dev' is the honest
+  // local default — never invent a commit.
+  APP_VERSION: z.string().min(1).default('0.1.0'),
+  GIT_SHA: z.string().min(1).default('dev'),
   DATABASE_URL: z.string().min(1, 'DATABASE_URL is required'),
   SESSION_SECRET: z.string().min(32, 'SESSION_SECRET must be at least 32 characters'),
   CSRF_SECRET: z.string().min(32, 'CSRF_SECRET must be at least 32 characters'),
@@ -55,6 +60,15 @@ const envSchema = z.object({
 
 export type Env = z.infer<typeof envSchema>;
 
+/**
+ * Values copied verbatim from .env.example / .env.production.example must
+ * never reach production: a secret is a placeholder when it carries one of
+ * the example markers.
+ */
+export function isPlaceholderSecret(value: string): boolean {
+  return value.startsWith('change-me') || value.includes('CHANGE_ME');
+}
+
 export function loadEnv(source: NodeJS.ProcessEnv = process.env): Env {
   const parsed = envSchema.safeParse(source);
   if (!parsed.success) {
@@ -62,12 +76,65 @@ export function loadEnv(source: NodeJS.ProcessEnv = process.env): Env {
     throw new Error(`Invalid environment configuration:\n${issues}\nSee .env.example for the full list.`);
   }
   if (parsed.data.NODE_ENV === 'production') {
-    if (parsed.data.SESSION_SECRET.startsWith('change-me') || parsed.data.CSRF_SECRET.startsWith('change-me')) {
-      throw new Error('Refusing to start in production with placeholder SESSION_SECRET/CSRF_SECRET.');
+    const problems: string[] = [];
+    if (isPlaceholderSecret(parsed.data.SESSION_SECRET) || isPlaceholderSecret(parsed.data.CSRF_SECRET)) {
+      problems.push('placeholder SESSION_SECRET/CSRF_SECRET (value copied from an example file)');
     }
     if (/^0{64}$/.test(parsed.data.ENCRYPTION_KEY_HEX)) {
-      throw new Error('Refusing to start in production with a zero ENCRYPTION_KEY_HEX.');
+      problems.push('zero ENCRYPTION_KEY_HEX (value copied from an example file)');
+    }
+    if (isPlaceholderSecret(parsed.data.DATABASE_URL)) {
+      problems.push('placeholder DATABASE_URL (value copied from an example file)');
+    }
+    // Public URLs must be HTTPS in production (blueprint: TLS edge + origin).
+    if (!parsed.data.WEB_ORIGIN.startsWith('https://')) {
+      problems.push('WEB_ORIGIN must be an https:// URL in production');
+    }
+    if (parsed.data.SEARXNG_BASE_URL && !parsed.data.SEARXNG_BASE_URL.startsWith('https://')) {
+      problems.push('SEARXNG_BASE_URL must be an https:// URL in production');
+    }
+    if (!parsed.data.COOKIE_SECURE) {
+      problems.push('COOKIE_SECURE must be true in production (session cookie over HTTPS only)');
+    }
+    if (problems.length > 0) {
+      throw new Error(`Refusing to start in production:\n${problems.map((p) => `  - ${p}`).join('\n')}`);
     }
   }
   return parsed.data;
+}
+
+export interface IntegrationStatus {
+  name: string;
+  status: 'configured' | 'unconfigured';
+  /** Env vars that configure this integration (for operator reporting). */
+  env: string[];
+}
+
+/**
+ * Optional integrations (Stage 9 startup report): absence of a key is NOT a
+ * startup error — the matching adapter reports `unconfigured` and is never
+ * called. This list is what the API logs at boot so an operator can see the
+ * deployment's real capability surface without reading the code.
+ */
+export function optionalIntegrationStatuses(env: Env): IntegrationStatus[] {
+  const has = (v: string | undefined) => typeof v === 'string' && v.length > 0;
+  return [
+    { name: 'openrouter', status: has(env.OPENROUTER_API_KEY) ? 'configured' : 'unconfigured', env: ['OPENROUTER_API_KEY'] },
+    { name: 'openai', status: has(env.OPENAI_API_KEY) ? 'configured' : 'unconfigured', env: ['OPENAI_API_KEY'] },
+    {
+      name: 'meta_muse',
+      status: has(env.MODEL_API_KEY) || has(env.META_MODEL_API_KEY) ? 'configured' : 'unconfigured',
+      env: ['MODEL_API_KEY', 'META_MODEL_API_KEY'],
+    },
+    { name: 'tavily', status: has(env.TAVILY_API_KEY) ? 'configured' : 'unconfigured', env: ['TAVILY_API_KEY'] },
+    { name: 'brave', status: has(env.BRAVE_API_KEY) ? 'configured' : 'unconfigured', env: ['BRAVE_API_KEY'] },
+    { name: 'exa', status: has(env.EXA_API_KEY) ? 'configured' : 'unconfigured', env: ['EXA_API_KEY'] },
+    { name: 'ceidg', status: has(env.CEIDG_API_TOKEN) ? 'configured' : 'unconfigured', env: ['CEIDG_API_TOKEN'] },
+    { name: 'searxng', status: has(env.SEARXNG_BASE_URL) ? 'configured' : 'unconfigured', env: ['SEARXNG_BASE_URL'] },
+    {
+      name: 'web_push',
+      status: has(env.VAPID_PUBLIC_KEY) && has(env.VAPID_PRIVATE_KEY) ? 'configured' : 'unconfigured',
+      env: ['VAPID_PUBLIC_KEY', 'VAPID_PRIVATE_KEY'],
+    },
+  ];
 }
