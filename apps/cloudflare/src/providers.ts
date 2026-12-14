@@ -1,4 +1,4 @@
-import { extractHtml, parseFeed, stringifySorted } from './util.js';
+import { canonicalJson, extractHtml, parseFeed, sha256Hex, stringifySorted } from './util.js';
 
 /**
  * Providers for the Cloudflare edition, ported from @radar/providers
@@ -58,6 +58,18 @@ export interface Env {
    * are shared with other tenants, so the upstream bucket is never
    * exclusively ours) and 4,500/hour with a token. */
   GITHUB_HOURLY_BUDGET?: string;
+  // CF-5 watch adapters (Wikidata, Wikipedia, EUR-Lex CELLAR SPARQL).
+  WIKIDATA_BASE_URL?: string;
+  /** Wikipedia Action API URL template; `{lang}` is replaced with the
+   * target's language code. Default 'https://{lang}.wikipedia.org/w/api.php'. */
+  WIKIPEDIA_API_URL?: string;
+  EURLEX_BASE_URL?: string;
+  /** Adapter timeout for the EUR-Lex SPARQL endpoint, ms. Default
+   * 20,000, clamped to [1,000, 30,000]: the endpoint's slow query
+   * classes take 50+ s (live evidence in the CF-5 docs), far beyond
+   * what a cron check may wait — a timeout is an honest error, never
+   * a hung cron invocation. */
+  EURLEX_TIMEOUT_MS?: string;
 }
 
 export class ProviderError extends Error {
@@ -489,6 +501,7 @@ export async function fetchHackerNews(env: Env, _query: string): Promise<WatchCo
 // segments below are regex-constrained before interpolation.
 
 export const CF4_WATCH_TYPES = ['sejm', 'dane-gov-pl', 'github'] as const;
+export const CF5_WATCH_TYPES = ['wikidata', 'wikipedia', 'eur-lex'] as const;
 
 function invalidTarget(message: string): ProviderError {
   return new ProviderError('invalid_target', message);
@@ -522,6 +535,73 @@ export function validateWatchTarget(type: string, rawTarget: string): string {
         throw invalidTarget('github target_ref must be "owner/repo" optionally suffixed with #releases, #commits, #issues or #repo');
       }
       return m[3] ? `${m[1]}/${m[2]}#${m[3]}` : `${m[1]}/${m[2]}`;
+    }
+    case 'wikidata': {
+      // "<QID>" or "<QID>#P<id>,P<id>" (property filter). QIDs start
+      // at Q1; Q0 does not exist.
+      const m = /^Q([1-9]\d{0,9})(?:#((?:P[1-9]\d{0,9})(?:,P[1-9]\d{0,9})*))?$/.exec(target);
+      if (!m) {
+        throw invalidTarget('wikidata target_ref must be "<QID>" optionally followed by "#P<id>,P<id>", e.g. "Q270" or "Q270#P31,P625"');
+      }
+      if (m[2] === undefined) return `Q${m[1]}`;
+      const props = [...new Set(m[2].split(','))];
+      return `Q${m[1]}#${props.join(',')}`;
+    }
+    case 'wikipedia': {
+      // "[lang:]Title" (default lang pl) or "[lang:]Title#content".
+      // MediaWiki title rules: no # < > [ ] { } | and no control
+      // characters; the first colon segment counts as a language only
+      // when it matches the language-code shape, so ordinary titles
+      // containing a colon keep working.
+      let rest = target;
+      let mode = '';
+      if (rest.endsWith('#content')) {
+        mode = '#content';
+        rest = rest.slice(0, -'#content'.length);
+      } else if (rest.includes('#')) {
+        throw invalidTarget('wikipedia target_ref supports only the "#content" suffix, e.g. "pl:Warszawa#content"');
+      }
+      let lang = 'pl';
+      let title = rest;
+      const colon = rest.indexOf(':');
+      if (colon > 0) {
+        const candidate = rest.slice(0, colon);
+        if (/^[a-z]{2,10}(?:-[a-z]{2,8})?$/.test(candidate)) {
+          if (rest.slice(colon + 1).trim().length === 0) {
+            throw invalidTarget('wikipedia target_ref has a language prefix but no title, e.g. "pl:Warszawa"');
+          }
+          lang = candidate;
+          title = rest.slice(colon + 1);
+        }
+      }
+      title = title.trim();
+      if (title.length < 1 || title.length > 300 || /[#<>\[\]{}|\u0000-\u001f\u007f]/.test(title)) {
+        throw invalidTarget('wikipedia target_ref must be "[lang:]Title" with a valid MediaWiki title (1-300 chars, no #<>[]{}|)');
+      }
+      return `${lang}:${title}${mode}`;
+    }
+    case 'eur-lex': {
+      // The target IS a user-supplied SPARQL SELECT template against
+      // the CELLAR endpoint. Guardrails (the endpoint is slow and the
+      // query runs unattended from cron): read-only SELECT only, no
+      // SPARQL Update, no SERVICE federation (the query must stay on
+      // this one endpoint), and a mandatory LIMIT <= 1000 so a check
+      // can never pull an unbounded result set.
+      if (target.length < 10 || target.length > 4000) {
+        throw invalidTarget('eur-lex target_ref must be a SPARQL SELECT query of 10-4000 characters');
+      }
+      if (/\b(INSERT|DELETE|LOAD|CLEAR|DROP|CREATE|COPY|MOVE|ADD|SERVICE)\b/i.test(target)) {
+        throw invalidTarget('eur-lex SPARQL must be read-only: SPARQL Update keywords and SERVICE federation are not allowed');
+      }
+      const stripped = target.replace(/^\s*(PREFIX\s+\S+\s+<[^>]*>\s*|BASE\s+<[^>]*>\s*)+/i, '');
+      if (!/^\s*SELECT\b/i.test(stripped)) {
+        throw invalidTarget('eur-lex target_ref must be a SPARQL SELECT query (PREFIX/BASE declarations allowed before SELECT)');
+      }
+      const limitMatch = /\bLIMIT\s+(\d+)\b/i.exec(target);
+      if (!limitMatch || Number(limitMatch[1]) < 1 || Number(limitMatch[1]) > 1000) {
+        throw invalidTarget('eur-lex SPARQL must contain "LIMIT n" with 1 <= n <= 1000');
+      }
+      return target;
     }
     default:
       return target;
@@ -836,4 +916,276 @@ export async function fetchGithub(env: Env, targetRef: string): Promise<WatchCon
   }
   if (upstreamRemaining !== undefined) summary['upstream_remaining'] = Number(upstreamRemaining);
   return { content: lines.join('\n'), summary, sourceId: 'github', latencyMs: Date.now() - started };
+}
+
+// ------------------------------------------- CF-5 watch adapters
+// Wikidata, Wikipedia and EUR-Lex — registry-only since CF-1,
+// promoted in CF-5 after live endpoint verification from the RADAR VM
+// on 2026-12-14 (evidence: docs/RADAR_AUTONOMY_AUDIT.md §11, CF-5
+// subsection). Target grammar:
+//
+//   wikidata:  "Q270"              whole entity (labels PL/EN,
+//                                  descriptions, ALL main claims in
+//                                  canonical form, sitelink count)
+//              "Q270#P31,P625"     only the listed properties
+//   wikipedia: "Warszawa"          pl.wikipedia, latest revision
+//              "en:Warsaw"          explicit language
+//              "pl:Warszawa#content"  + extract (lead) hash
+//   eur-lex:   a SPARQL SELECT template (user-supplied, LIMIT <=
+//              1000 mandatory) against the CELLAR SPARQL endpoint
+//
+// Wikimedia fair use (applies to the first two): both adapters send
+// the descriptive User-Agent below — application name, project URL
+// and a contact slot. The contact is a PLACEHOLDER ("not-configured"):
+// the production operator must put a real contact there before
+// deployment (Wikimedia's User-Agent policy asks for a way to reach
+// the operator); no production contact is invented here. Each check
+// is exactly one request.
+
+export const WIKIMEDIA_USER_AGENT =
+  'RADAR-CF/0.5 (+https://github.com/axelgadomski420/RADAR; contact: not-configured)';
+
+// ------------------------------------------------------------ Wikidata
+// Live-verified 2026-12-14: GET /w/api.php?action=wbgetentities&
+// ids=Q270&props=labels|descriptions|claims|sitelinks&languages=pl|en
+// -> HTTP 200 (265 KB, 391 statements for Warsaw — the canonical form
+// below keeps only mainsnak values, ~an order of magnitude smaller);
+// an unknown QID returns HTTP 200 with a "missing" marker on the
+// entity, NOT a 404 — the adapter must check for it explicitly.
+
+interface WikidataSnak {
+  snaktype?: string;
+  datavalue?: { value: unknown; type: string };
+  datatype?: string;
+}
+
+interface WikidataStatement {
+  mainsnak?: WikidataSnak;
+  rank?: string;
+}
+
+/** Canonical one-line form of one statement's mainsnak value, so a
+ * snapshot diffs on MEANING (value, rank) and not on Wikidata's
+ * volatile serialization (statement ids, hashes, references). */
+function wikidataValueString(snak: WikidataSnak): string {
+  if (snak.snaktype === 'novalue') return '(novalue)';
+  if (snak.snaktype === 'somevalue' || !snak.datavalue) return '(somevalue)';
+  const { value, type } = snak.datavalue;
+  switch (type) {
+    case 'wikibase-entityid': {
+      const v = value as { id?: string; 'numeric-id'?: number };
+      return v.id ?? `Q${v['numeric-id']}`;
+    }
+    case 'wikibase-property': {
+      return String((value as { id?: string }).id ?? '');
+    }
+    case 'string':
+      return String(value);
+    case 'time': {
+      const v = value as { time?: string; precision?: number };
+      return `${String(v.time ?? '')}/${String(v.precision ?? '')}`;
+    }
+    case 'quantity': {
+      const v = value as { amount?: string; unit?: string };
+      return v.unit && v.unit !== '1' ? `${String(v.amount ?? '')} ${v.unit}` : String(v.amount ?? '');
+    }
+    case 'globecoordinate': {
+      const v = value as { latitude?: number; longitude?: number };
+      return `${String(v.latitude ?? '')},${String(v.longitude ?? '')}`;
+    }
+    case 'monolingualtext': {
+      const v = value as { text?: string; language?: string };
+      return `${String(v.text ?? '')}@${String(v.language ?? '')}`;
+    }
+    default:
+      return canonicalJson(value);
+  }
+}
+
+function wikidataStatementString(statement: WikidataStatement): string {
+  const base = wikidataValueString(statement.mainsnak ?? {});
+  const rank = statement.rank ?? 'normal';
+  return rank === 'normal' ? base : `${base} [rank:${rank}]`;
+}
+
+export async function fetchWikidata(env: Env, targetRef: string): Promise<WatchContent & { latencyMs: number }> {
+  const target = validateWatchTarget('wikidata', targetRef);
+  const [qid, propsRaw] = target.split('#') as [string, string | undefined];
+  const wanted = propsRaw ? new Set(propsRaw.split(',')) : null;
+  const params = new URLSearchParams({
+    action: 'wbgetentities',
+    ids: qid,
+    props: 'labels|descriptions|claims|sitelinks',
+    languages: 'pl|en',
+    redirects: 'yes',
+    format: 'json',
+  });
+  const url = `${base(env.WIKIDATA_BASE_URL, 'https://www.wikidata.org')}/w/api.php?${params}`;
+  const { json, latencyMs } = await jsonRequest(url, env, { headers: { 'user-agent': WIKIMEDIA_USER_AGENT } });
+  const entities = (json as { entities?: Record<string, Record<string, unknown>> }).entities ?? {};
+  const entity = entities[qid] ?? Object.values(entities)[0];
+  if (!entity || 'missing' in entity) throw new ProviderError('not_found', `Wikidata entity ${qid} not found`);
+  const labels = (entity['labels'] ?? {}) as Record<string, { value?: string }>;
+  const descriptions = (entity['descriptions'] ?? {}) as Record<string, { value?: string }>;
+  const claims = (entity['claims'] ?? {}) as Record<string, WikidataStatement[]>;
+  const sitelinks = (entity['sitelinks'] ?? {}) as Record<string, unknown>;
+
+  const record: Record<string, unknown> = {
+    entity: qid,
+    label_pl: labels['pl']?.value ?? null,
+    label_en: labels['en']?.value ?? null,
+    description_pl: descriptions['pl']?.value ?? null,
+    description_en: descriptions['en']?.value ?? null,
+    sitelinks_count: Object.keys(sitelinks).length,
+  };
+  let claimsCount = 0;
+  const propertyIds = Object.keys(claims).filter((pid) => !wanted || wanted.has(pid)).sort();
+  for (const pid of propertyIds) {
+    const values = [...new Set((claims[pid] ?? []).map(wikidataStatementString))].sort();
+    claimsCount += values.length;
+    record[`claim_${pid}`] = values;
+  }
+  record['claims_count'] = claimsCount;
+  const summary: Record<string, unknown> = {
+    entity: qid,
+    label: labels['pl']?.value ?? labels['en']?.value ?? null,
+    sitelinks: Object.keys(sitelinks).length,
+    properties: propertyIds.length,
+    claims: claimsCount,
+    ...(wanted ? { properties_filter: [...wanted] } : {}),
+  };
+  return { content: stringifySorted(record), summary, sourceId: 'wikidata', latencyMs };
+}
+
+// ------------------------------------------------------------ Wikipedia
+// Live-verified 2026-12-14: one Action API request carries
+// prop=revisions|categories (plus extracts in content mode) —
+// GET /w/api.php?action=query&prop=revisions&titles=Warszawa&
+// rvprop=ids|timestamp|user|comment|size&rvlimit=1&formatversion=2
+// -> HTTP 200 with the latest revision; a missing page returns a
+// "missing" marker (HTTP 200), checked explicitly. The default mode
+// deliberately EXCLUDES the extract: article text churns with every
+// edit, and the revision metadata (id/timestamp/editor/comment) is
+// the change signal; content mode adds the lead extract's hash for
+// targets where the text itself is what matters.
+
+export async function fetchWikipedia(env: Env, targetRef: string): Promise<WatchContent & { latencyMs: number }> {
+  const target = validateWatchTarget('wikipedia', targetRef);
+  const contentMode = target.endsWith('#content');
+  const bare = contentMode ? target.slice(0, -'#content'.length) : target;
+  const sep = bare.indexOf(':');
+  const lang = bare.slice(0, sep);
+  const title = bare.slice(sep + 1);
+  const apiTemplate = env.WIKIPEDIA_API_URL ?? 'https://{lang}.wikipedia.org/w/api.php';
+  const params = new URLSearchParams({
+    action: 'query',
+    prop: contentMode ? 'revisions|extracts|categories' : 'revisions|categories',
+    titles: title,
+    rvprop: 'ids|timestamp|user|comment|size',
+    rvlimit: '1',
+    cllimit: '100',
+    clshow: '!hidden',
+    format: 'json',
+    formatversion: '2',
+    ...(contentMode ? { exintro: '1', explaintext: '1' } : {}),
+  });
+  const url = `${apiTemplate.replace('{lang}', lang)}?${params}`;
+  const { json, latencyMs } = await jsonRequest(url, env, { headers: { 'user-agent': WIKIMEDIA_USER_AGENT } });
+  const pages = ((json as { query?: { pages?: Record<string, unknown>[] } }).query?.pages ?? []) as Record<string, unknown>[];
+  const page = pages[0];
+  if (!page || 'missing' in page) throw new ProviderError('not_found', `Wikipedia article "${title}" (${lang}) not found`);
+  const revisions = (page['revisions'] ?? []) as Record<string, unknown>[];
+  const revision = revisions[0];
+  if (!revision) throw new ProviderError('not_found', `Wikipedia article "${title}" (${lang}) has no revisions`);
+  const categories = ((page['categories'] ?? []) as Record<string, unknown>[])
+    .map((c) => String(c['title'] ?? ''))
+    .filter((t) => t.length > 0)
+    .sort();
+  const record: Record<string, unknown> = {
+    page: String(page['title'] ?? title),
+    lang,
+    page_id: page['pageid'] ?? null,
+    revision_id: revision['revid'] ?? null,
+    parent_id: revision['parentid'] ?? null,
+    revised_at: revision['timestamp'] ?? null,
+    editor: revision['user'] ?? null,
+    comment: revision['comment'] ?? '',
+    size: revision['size'] ?? null,
+    categories,
+  };
+  const summary: Record<string, unknown> = {
+    page: record['page'],
+    lang,
+    revision_id: record['revision_id'],
+    revised_at: record['revised_at'],
+    comment: record['comment'],
+    mode: contentMode ? 'content' : 'revisions',
+  };
+  if (contentMode) {
+    const extract = typeof page['extract'] === 'string' ? page['extract'] : '';
+    record['extract_hash'] = await sha256Hex(extract);
+    record['extract_length'] = extract.length;
+    summary['extract_hash'] = record['extract_hash'];
+  }
+  return { content: stringifySorted(record), summary, sourceId: 'wikipedia', latencyMs };
+}
+
+// ------------------------------------------------------------ EUR-Lex
+// CELLAR SPARQL endpoint (publications.europa.eu/webapi/rdf/sparql).
+// CF-5 live evidence, 2026-12-14 — the reason this adapter is ONLY a
+// guarded SPARQL-template mode and the source stays 'unstable':
+//  * subject-bound queries (a known CELLAR work URI in the pattern)
+//    answer correctly in ~0.55-0.8 s — the viable template class;
+//  * a literal pattern match on cdm:work_id_document returns ZERO
+//    rows for an existing CELEX number (false negative — the triple
+//    demonstrably exists), so CELEX->work resolution by pattern is
+//    broken on this endpoint;
+//  * STR()/CONTAINS() filter scans over the same predicate take
+//    52.6 s / 57.1 s — far beyond any cron budget;
+//  * CELLAR REST content negotiation on /resource/celex/{celex}
+//    redirects to /rdf/object/full: 62,364,518 bytes in 26.3 s —
+//    over the 2 MB response cap of this stack and of Workers fetch
+//    budgets. A direct "watch CELEX document" mode was therefore
+//    REJECTED (see docs); the SPARQL template mode below is what
+//    remains viable, with a hard adapter timeout so a slow query
+//    class fails as an honest error instead of hanging the cron.
+// The result format must be negotiated with the Accept header
+// (a format= parameter answered 406 in CF-1 and 200 once in CF-5 —
+// inconsistent; Accept is the documented path).
+
+export const EURLEX_PROBE_QUERY = [
+  'PREFIX cdm: <http://publications.europa.eu/ontology/cdm#>',
+  'SELECT ?dateDoc ?inForce ?eif WHERE {',
+  '  <http://publications.europa.eu/resource/cellar/3e485e15-11bd-11e6-ba9a-01aa75ed71a1> cdm:work_date_document ?dateDoc ; cdm:resource_legal_in-force ?inForce ; cdm:resource_legal_date_entry-into-force ?eif .',
+  '} LIMIT 10',
+].join('\n');
+
+export function eurlexTimeoutMs(env: Env): number {
+  const configured = Number(env.EURLEX_TIMEOUT_MS);
+  if (Number.isFinite(configured) && configured > 0) return Math.min(30_000, Math.max(1_000, Math.floor(configured)));
+  return 20_000;
+}
+
+export async function fetchEurLex(env: Env, targetRef: string): Promise<WatchContent & { latencyMs: number }> {
+  const query = validateWatchTarget('eur-lex', targetRef);
+  const endpoint = env.EURLEX_BASE_URL ?? 'https://publications.europa.eu/webapi/rdf/sparql';
+  const url = `${endpoint}?query=${encodeURIComponent(query)}`;
+  const { json, latencyMs } = await jsonRequest(url, env, {
+    timeoutMs: eurlexTimeoutMs(env),
+    headers: { accept: 'application/sparql-results+json' },
+  });
+  const root = json as { head?: { vars?: string[] }; results?: { bindings?: Record<string, { value?: string }>[] } };
+  const bindings = root.results?.bindings;
+  if (!Array.isArray(bindings)) throw new ProviderError('bad_response', 'EUR-Lex SPARQL response has no results.bindings');
+  const vars = root.head?.vars ?? [...new Set(bindings.flatMap((row) => Object.keys(row)))].sort();
+  const lines = bindings
+    .slice(0, 1000)
+    .map((row) => vars.map((v) => `${v}=${row[v]?.value ?? ''}`).join(' | '))
+    .sort();
+  return {
+    content: lines.join('\n'),
+    summary: { rows: bindings.length, vars },
+    sourceId: 'eur-lex-cellar',
+    latencyMs,
+  };
 }

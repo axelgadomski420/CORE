@@ -16,13 +16,16 @@ import { fileURLToPath } from 'node:url';
 import { buildSync } from 'esbuild';
 import { Miniflare } from 'miniflare';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { runDueChecks } from '../src/watch.js';
+import { runDueChecks, runWatchCheck } from '../src/watch.js';
 import { notifyMissionTerminal, notifyWatchAlert } from '../src/push.js';
 import {
   assertPublicUrl,
   fetchDaneGovPl,
+  fetchEurLex,
   fetchGithub,
   fetchSejm,
+  fetchWikidata,
+  fetchWikipedia,
   ProviderError,
   reserveProviderBudget,
   validateWatchTarget,
@@ -85,6 +88,85 @@ let githubIssueTitle = 'Fixture issue one';
 let githubUpstreamRateLimited = false;
 let githubRequestCount = 0;
 let githubLastAuthorization: string | undefined;
+
+// CF-5 fixture state (Wikidata / Wikipedia / EUR-Lex). Shapes mirror
+// the live APIs verified 2026-12-14: wbgetentities entities/claims,
+// MediaWiki formatversion=2 pages/revisions, SPARQL results JSON.
+let wikidataLabelPl = 'Fixture Miasto';
+let wikidataPopulation = '+573000';
+let wikidataExtraClaim = false;
+let wikiRevid = 800001;
+let wikiComment = 'fixture edit one';
+let wikiExtract = 'Fixture lead version one.';
+let eurlexEif = '2018-05-25';
+
+function wikidataEntityJson(id: string): string {
+  const claims: Record<string, unknown> = {
+    P31: [
+      {
+        mainsnak: {
+          snaktype: 'value',
+          property: 'P31',
+          datavalue: { value: { 'entity-type': 'item', 'numeric-id': 515, id: 'Q515' }, type: 'wikibase-entityid' },
+          datatype: 'wikibase-item',
+        },
+        type: 'statement',
+        rank: 'normal',
+        id: `${id.toLowerCase()}$p31`,
+      },
+    ],
+    P1082: [
+      {
+        mainsnak: {
+          snaktype: 'value',
+          property: 'P1082',
+          datavalue: { value: { amount: wikidataPopulation, unit: '1' }, type: 'quantity' },
+          datatype: 'quantity',
+        },
+        type: 'statement',
+        rank: 'normal',
+        id: `${id.toLowerCase()}$p1082`,
+      },
+    ],
+  };
+  if (wikidataExtraClaim) {
+    claims['P17'] = [
+      {
+        mainsnak: {
+          snaktype: 'value',
+          property: 'P17',
+          datavalue: { value: { 'entity-type': 'item', 'numeric-id': 36, id: 'Q36' }, type: 'wikibase-entityid' },
+          datatype: 'wikibase-item',
+        },
+        type: 'statement',
+        rank: 'normal',
+        id: `${id.toLowerCase()}$p17`,
+      },
+    ];
+  }
+  return JSON.stringify({
+    entities: {
+      [id]: {
+        type: 'item',
+        id,
+        labels: {
+          pl: { language: 'pl', value: wikidataLabelPl },
+          en: { language: 'en', value: 'Fixture City' },
+        },
+        descriptions: {
+          pl: { language: 'pl', value: 'fikcyjne miasto testowe' },
+          en: { language: 'en', value: 'fixture test city' },
+        },
+        claims,
+        sitelinks: {
+          plwiki: { site: 'plwiki', title: 'Fixture Miasto', badges: [] },
+          enwiki: { site: 'enwiki', title: 'Fixture City', badges: [] },
+        },
+      },
+    },
+    success: 1,
+  });
+}
 let server: Server;
 let fixtureBase = '';
 
@@ -280,6 +362,80 @@ beforeAll(async () => {
           },
         ]),
       );
+    } else if (req.url?.startsWith('/wikidata/')) {
+      // CF-5 fixture: wbgetentities. Unknown fixture QID Q404 answers
+      // exactly like the live API — HTTP 200 with a "missing" marker.
+      const ids = new URL(req.url, 'http://fixture.local').searchParams.get('ids') ?? '';
+      res.writeHead(200, { 'content-type': 'application/json' });
+      if (ids === 'Q404') {
+        res.end(JSON.stringify({ entities: { Q404: { id: 'Q404', missing: '' } }, success: 1 }));
+      } else {
+        res.end(wikidataEntityJson(ids));
+      }
+    } else if (req.url?.startsWith('/wikipedia/')) {
+      // CF-5 fixture: MediaWiki action API (formatversion=2).
+      const u = new URL(req.url, 'http://fixture.local');
+      const titles = u.searchParams.get('titles') ?? '';
+      const prop = u.searchParams.get('prop') ?? '';
+      res.writeHead(200, { 'content-type': 'application/json' });
+      if (titles.toLowerCase().includes('missing')) {
+        res.end(JSON.stringify({ batchcomplete: true, query: { pages: [{ ns: 0, title: titles, missing: true }] } }));
+      } else {
+        const page: Record<string, unknown> = {
+          pageid: 4242,
+          ns: 0,
+          title: titles,
+          revisions: [
+            {
+              revid: wikiRevid,
+              parentid: wikiRevid - 10,
+              user: 'FixtureEditor',
+              timestamp: '2026-12-14T10:00:00Z',
+              size: 12345,
+              comment: wikiComment,
+            },
+          ],
+          categories: [
+            { ns: 14, title: 'Kategoria:Fixture' },
+            { ns: 14, title: 'Kategoria:Miasta' },
+          ],
+        };
+        if (prop.includes('extracts')) page['extract'] = wikiExtract;
+        res.end(JSON.stringify({ batchcomplete: true, query: { pages: [page] } }));
+      }
+    } else if (req.url?.startsWith('/eurlex/')) {
+      // CF-5 fixture: CELLAR SPARQL results JSON. Query text selects
+      // the behaviour: HANG = slow endpoint (adapter timeout must
+      // fire), BOOM = HTTP 500, anything else = one data row.
+      const q = new URL(req.url, 'http://fixture.local').searchParams.get('query') ?? '';
+      if (q.includes('HANG')) {
+        setTimeout(() => {
+          try {
+            res.writeHead(200, { 'content-type': 'application/sparql-results+json' });
+            res.end(JSON.stringify({ head: { vars: [] }, results: { bindings: [] } }));
+          } catch {
+            /* client already aborted (adapter timeout) */
+          }
+        }, 5000);
+      } else if (q.includes('BOOM')) {
+        res.writeHead(500);
+        res.end('fixture boom');
+      } else {
+        res.writeHead(200, { 'content-type': 'application/sparql-results+json' });
+        res.end(
+          JSON.stringify({
+            head: { vars: ['work', 'eif'] },
+            results: {
+              bindings: [
+                {
+                  work: { type: 'uri', value: 'http://publications.europa.eu/resource/cellar/fixture-work' },
+                  eif: { type: 'literal', datatype: 'http://www.w3.org/2001/XMLSchema#date', value: eurlexEif },
+                },
+              ],
+            },
+          }),
+        );
+      }
     } else if (req.url?.startsWith('/sejm/') || req.url?.startsWith('/dane/') || req.url?.startsWith('/github/')) {
       // CF-4 fixtures. Response shapes copy the live APIs (verified
       // 2026-12-14): Sejm votings index/proceeding/votings, dane.gov.pl
@@ -436,6 +592,9 @@ beforeAll(async () => {
             SEJM_BASE_URL: { type: 'text', value: `${fixtureBase}/sejm` },
             DANE_GOV_PL_BASE_URL: { type: 'text', value: `${fixtureBase}/dane` },
             GITHUB_BASE_URL: { type: 'text', value: `${fixtureBase}/github` },
+            WIKIDATA_BASE_URL: { type: 'text', value: `${fixtureBase}/wikidata` },
+            WIKIPEDIA_API_URL: { type: 'text', value: `${fixtureBase}/wikipedia/{lang}` },
+            EURLEX_BASE_URL: { type: 'text', value: `${fixtureBase}/eurlex/sparql` },
             // Low daily step budget so the suite exercises real
             // accounting; the exhaustion test drives the counter to
             // the limit directly (see the step-budget describe).
@@ -1701,6 +1860,343 @@ describe('watch adapters CF-4 (Sejm / dane.gov.pl / GitHub)', () => {
 
     // The expanded CHECK is live and the audit chain still verifies.
     const id = await createWatch('sejm', '10/71');
+    await api(`/v1/watch/${id}/pause`, KEY_A, { method: 'POST' });
+    const verify = await api('/v1/audit/verify', KEY_A);
+    expect(verify.status).toBe(200);
+    expect(verify.body['ok']).toBe(true);
+  });
+});
+
+// ------------------------------------------------------------ CF-5
+// Wikidata / Wikipedia / EUR-Lex watch adapters. Fixture shapes copy
+// the live APIs verified 2026-12-14 (wbgetentities, MediaWiki
+// formatversion=2, SPARQL results JSON); EUR-Lex's live quirks that
+// shaped the adapter (SPARQL false negatives, 52-57 s filter scans,
+// 62 MB CELLAR object) are documented in providers.ts and cannot be
+// fixture-tested — what IS tested here is the adapter contract:
+// canonical snapshots, structured diffs, honest errors, timeouts.
+
+const SPARQL_FIXTURE_QUERY = [
+  'PREFIX cdm: <http://publications.europa.eu/ontology/cdm#>',
+  'SELECT ?work ?eif WHERE {',
+  '  <http://publications.europa.eu/resource/cellar/fixture-work> cdm:resource_legal_date_entry-into-force ?eif .',
+  '  BIND(<http://publications.europa.eu/resource/cellar/fixture-work> AS ?work)',
+  '} LIMIT 10',
+].join('\n');
+
+describe('watch adapters CF-5 (Wikidata / Wikipedia / EUR-Lex)', () => {
+  beforeAll(async () => {
+    // The CF-4 block's last test re-applies migration 0005 over live
+    // data, which rebuilds watch_targets with the CF-4-era CHECK
+    // constraint. Re-applying 0006 (idempotent by design, like 0005)
+    // restores the final schema before any CF-5 watch is created.
+    const sql = readFileSync(join(appDir, 'migrations', '0006_cf5_watch_adapters.sql'), 'utf8');
+    for (const statement of splitSqlStatements(sql)) {
+      await db.prepare(statement).run();
+    }
+  });
+
+  const envCf5 = (extra: Record<string, unknown> = {}): Env =>
+    ({
+      DB: db,
+      ALLOW_PRIVATE_TARGETS: 'true',
+      WIKIDATA_BASE_URL: `${fixtureBase}/wikidata`,
+      WIKIPEDIA_API_URL: `${fixtureBase}/wikipedia/{lang}`,
+      EURLEX_BASE_URL: `${fixtureBase}/eurlex/sparql`,
+      SEJM_BASE_URL: `${fixtureBase}/sejm`,
+      DANE_GOV_PL_BASE_URL: `${fixtureBase}/dane`,
+      GITHUB_BASE_URL: `${fixtureBase}/github`,
+      KRS_BASE_URL: `${fixtureBase}/krsapi`,
+      GDELT_BASE_URL: `${fixtureBase}/gdelt`,
+      HN_BASE_URL: `${fixtureBase}/hn`,
+      NBP_BASE_URL: `${fixtureBase}/nbp`,
+      ...extra,
+    }) as unknown as Env;
+
+  async function createWatch(type: string, targetRef: string, extra: Record<string, unknown> = {}): Promise<string> {
+    const res = await api('/v1/watch', KEY_A, {
+      method: 'POST',
+      body: JSON.stringify({ type, target_ref: targetRef, title: `CF-5 ${type}`, ...extra }),
+    });
+    expect(res.status, JSON.stringify(res.body)).toBe(201);
+    return String(res.body['id']);
+  }
+
+  async function checkWatch(id: string): Promise<{ status: number; body: Record<string, unknown> }> {
+    return api(`/v1/watch/${id}/check`, KEY_A, { method: 'POST' });
+  }
+
+  async function alertsFor(id: string): Promise<Record<string, unknown>[]> {
+    const res = await api('/v1/alerts', KEY_A);
+    return (res.body['items'] as Record<string, unknown>[]).filter((a) => a['watch_id'] === id);
+  }
+
+  async function sourceRow(id: string): Promise<Record<string, unknown>> {
+    const row = await db.prepare('SELECT * FROM sources WHERE id = ?').bind(id).first<Record<string, unknown>>();
+    expect(row, id).toBeTruthy();
+    return row!;
+  }
+
+  it('validates and normalizes CF-5 targets at creation; rejects malformed ones with 400', async () => {
+    expect(validateWatchTarget('wikidata', ' Q270 ')).toBe('Q270');
+    expect(validateWatchTarget('wikidata', 'Q270#P31,P625,P31')).toBe('Q270#P31,P625');
+    expect(validateWatchTarget('wikipedia', 'Warszawa')).toBe('pl:Warszawa');
+    expect(validateWatchTarget('wikipedia', 'en:Warsaw#content')).toBe('en:Warsaw#content');
+    expect(validateWatchTarget('eur-lex', SPARQL_FIXTURE_QUERY)).toBe(SPARQL_FIXTURE_QUERY);
+    for (const [type, target] of [
+      ['wikidata', 'X270'],
+      ['wikidata', 'Q0'],
+      ['wikidata', 'Q270#X31'],
+      ['wikidata', 'Q270#P0'],
+      ['wikipedia', 'pl:'],
+      ['wikipedia', 'Bad [Title]'],
+      ['wikipedia', 'pl:Warszawa#full'],
+      ['eur-lex', 'SELECT ?s WHERE { ?s ?p ?o }'],
+      ['eur-lex', 'SELECT ?s WHERE { ?s ?p ?o } LIMIT 5000'],
+      ['eur-lex', 'DELETE WHERE { ?s ?p ?o }'],
+      ['eur-lex', 'SELECT ?s WHERE { SERVICE <https://example.org/sparql> { ?s ?p ?o } } LIMIT 5'],
+    ] as const) {
+      expect(() => validateWatchTarget(type, target), `${type}:${target.slice(0, 40)}`).toThrow(ProviderError);
+      const res = await api('/v1/watch', KEY_A, { method: 'POST', body: JSON.stringify({ type, target_ref: target }) });
+      expect(res.status, `${type}:${target.slice(0, 40)}`).toBe(400);
+      expect((res.body['error'] as Record<string, unknown>)['code']).toBe('invalid_target');
+    }
+  });
+
+  it('wikidata watch: canonical snapshot, claim change = 1 structured alert, dedupe on repeated transition, label + claim-add changes alert', async () => {
+    const id = await createWatch('wikidata', 'Q123');
+    expect((await checkWatch(id)).body['status']).toBe('baseline');
+    expect((await checkWatch(id)).body['status']).toBe('unchanged');
+    expect(await alertsFor(id)).toHaveLength(0);
+
+    const snapshot = await db
+      .prepare('SELECT content, summary FROM snapshots WHERE watch_id = ? ORDER BY fetched_at DESC, rowid DESC LIMIT 1')
+      .bind(id)
+      .first<{ content: string; summary: string }>();
+    const record = JSON.parse(snapshot!.content) as Record<string, unknown>;
+    expect(record['entity']).toBe('Q123');
+    expect(record['label_pl']).toBe('Fixture Miasto');
+    expect(record['claim_P31']).toEqual(['Q515']);
+    expect(record['claim_P1082']).toEqual(['+573000']);
+    expect(record['sitelinks_count']).toBe(2);
+    expect(JSON.parse(snapshot!.summary)['claims']).toBe(2);
+
+    wikidataPopulation = '+574000';
+    const changed = await checkWatch(id);
+    expect(changed.body['status']).toBe('changed');
+    expect(changed.body['alert_id']).toBeTruthy();
+    const [alert] = await alertsFor(id);
+    const diff = alert!['diff'] as { kind: string; changed_fields: { field: string }[] };
+    expect(diff.kind).toBe('structured');
+    expect(diff.changed_fields.map((f) => f.field)).toContain('claim_P1082');
+    expect(await alertsFor(id)).toHaveLength(1);
+
+    // Same (prev,new) transition again -> changed, but dedupe blocks
+    // a second alert for the identical pair.
+    wikidataPopulation = '+573000';
+    expect((await checkWatch(id)).body['alert_id']).toBeTruthy();
+    wikidataPopulation = '+574000';
+    const again = await checkWatch(id);
+    expect(again.body['status']).toBe('changed');
+    expect(again.body['alert_id']).toBeFalsy();
+    expect(await alertsFor(id)).toHaveLength(2);
+    wikidataPopulation = '+573000';
+    expect((await checkWatch(id)).body['status']).toBe('changed');
+
+    // Label change and claim addition are first-class diff fields.
+    wikidataLabelPl = 'Fixture Miasto Nowe';
+    const labelChange = await checkWatch(id);
+    expect(labelChange.body['alert_id']).toBeTruthy();
+    const [labelAlert] = await alertsFor(id); // alerts list is newest-first
+    expect((labelAlert!['diff'] as { changed_fields: { field: string }[] }).changed_fields.map((f) => f.field)).toContain('label_pl');
+    wikidataExtraClaim = true;
+    const claimAdd = await checkWatch(id);
+    expect(claimAdd.body['alert_id']).toBeTruthy();
+    wikidataExtraClaim = false;
+    wikidataLabelPl = 'Fixture Miasto';
+    await api(`/v1/watch/${id}/pause`, KEY_A, { method: 'POST' });
+
+    // Property-filtered target: only the listed property is snapshotted.
+    const filtered = await fetchWikidata(envCf5(), 'Q123#P31');
+    const filteredRecord = JSON.parse(filtered.content) as Record<string, unknown>;
+    expect(filteredRecord['claim_P31']).toEqual(['Q515']);
+    expect(filteredRecord['claim_P1082']).toBeUndefined();
+    expect(filtered.summary['claims']).toBe(1);
+  });
+
+  it('wikidata missing entity: honest error, health recorded as error, no false alert', async () => {
+    const id = await createWatch('wikidata', 'Q404');
+    const failed = await checkWatch(id);
+    expect(failed.status).toBe(502);
+    expect(failed.body['status']).toBe('error');
+    expect(String(failed.body['error'])).toContain('not found');
+    expect(await alertsFor(id)).toHaveLength(0);
+    const source = await sourceRow('wikidata');
+    expect(source['last_status']).toBe('error');
+    expect(String(source['last_error'])).toContain('not found');
+    const watch = await api(`/v1/watch/${id}`, KEY_A);
+    expect(String(watch.body['last_error'])).toContain('not found');
+    await api(`/v1/watch/${id}/pause`, KEY_A, { method: 'POST' });
+    await expect(fetchWikidata(envCf5(), 'Q404')).rejects.toMatchObject({ code: 'not_found' });
+  });
+
+  it('wikipedia revisions mode: new revision alerts; extract-only change does not; content mode: extract change alerts', async () => {
+    const id = await createWatch('wikipedia', 'Warszawa');
+    const created = await api(`/v1/watch/${id}`, KEY_A);
+    expect(created.body['target_ref']).toBe('pl:Warszawa');
+    expect((await checkWatch(id)).body['status']).toBe('baseline');
+
+    wikiRevid = 800002;
+    wikiComment = 'fixture edit two';
+    const changed = await checkWatch(id);
+    expect(changed.body['status']).toBe('changed');
+    expect(changed.body['alert_id']).toBeTruthy();
+    const snapshot = await db
+      .prepare('SELECT content FROM snapshots WHERE watch_id = ? ORDER BY fetched_at DESC, rowid DESC LIMIT 1')
+      .bind(id)
+      .first<{ content: string }>();
+    const record = JSON.parse(snapshot!.content) as Record<string, unknown>;
+    expect(record['revision_id']).toBe(800002);
+    expect(record['comment']).toBe('fixture edit two');
+    expect(record['extract_hash']).toBeUndefined();
+
+    // Revisions mode excludes the extract: a text-only change is not
+    // a signal here.
+    wikiExtract = 'Fixture lead version two.';
+    expect((await checkWatch(id)).body['status']).toBe('unchanged');
+    expect(await alertsFor(id)).toHaveLength(1);
+    await api(`/v1/watch/${id}/pause`, KEY_A, { method: 'POST' });
+
+    // Content mode hashes the lead: the same extract change alerts.
+    const contentId = await createWatch('wikipedia', 'pl:Warszawa#content');
+    expect((await checkWatch(contentId)).body['status']).toBe('baseline');
+    wikiExtract = 'Fixture lead version three.';
+    const contentChanged = await checkWatch(contentId);
+    expect(contentChanged.body['status']).toBe('changed');
+    expect(contentChanged.body['alert_id']).toBeTruthy();
+    wikiExtract = 'Fixture lead version one.';
+    wikiRevid = 800001;
+    wikiComment = 'fixture edit one';
+    await api(`/v1/watch/${contentId}/pause`, KEY_A, { method: 'POST' });
+
+    await expect(fetchWikipedia(envCf5(), 'pl:Missing Article')).rejects.toMatchObject({ code: 'not_found' });
+  });
+
+  it('eur-lex watch: SPARQL rows snapshot, value change alerts; upstream 500 and slow endpoint are honest errors without false alerts', async () => {
+    const id = await createWatch('eur-lex', SPARQL_FIXTURE_QUERY);
+    expect((await checkWatch(id)).body['status']).toBe('baseline');
+    expect((await checkWatch(id)).body['status']).toBe('unchanged');
+    eurlexEif = '2018-05-26';
+    const changed = await checkWatch(id);
+    expect(changed.body['status']).toBe('changed');
+    expect(changed.body['alert_id']).toBeTruthy();
+    expect(await alertsFor(id)).toHaveLength(1);
+    const snapshot = await db
+      .prepare('SELECT content, summary FROM snapshots WHERE watch_id = ? ORDER BY fetched_at DESC, rowid DESC LIMIT 1')
+      .bind(id)
+      .first<{ content: string; summary: string }>();
+    expect(snapshot!.content).toContain('eif=2018-05-26');
+    expect(JSON.parse(snapshot!.summary)['rows']).toBe(1);
+    eurlexEif = '2018-05-25';
+    await api(`/v1/watch/${id}/pause`, KEY_A, { method: 'POST' });
+
+    // Upstream 500: check errors, health shows it, nothing alerts.
+    const boomId = await createWatch('eur-lex', SPARQL_FIXTURE_QUERY.replace('fixture-work', 'fixture-work BOOM'));
+    const boom = await checkWatch(boomId);
+    expect(boom.status).toBe(502);
+    expect(boom.body['status']).toBe('error');
+    expect(await alertsFor(boomId)).toHaveLength(0);
+    const source = await sourceRow('eur-lex-cellar');
+    expect(source['last_status']).toBe('error');
+    await api(`/v1/watch/${boomId}/pause`, KEY_A, { method: 'POST' });
+
+    // Slow endpoint class: the adapter timeout fires as a named
+    // 'timeout' error instead of hanging the check.
+    const slowQuery = SPARQL_FIXTURE_QUERY.replace('fixture-work', 'fixture-work HANG');
+    await expect(fetchEurLex(envCf5({ EURLEX_TIMEOUT_MS: '1500' }), slowQuery)).rejects.toMatchObject({ code: 'timeout' });
+  });
+
+  it('wikidata alert delivers exactly one Web Push across replayed notification attempts (CF-3 claim-then-send)', async () => {
+    pushResponseStatus = 201;
+    const envPushCf5 = envCf5({
+      VAPID_PUBLIC_KEY: VAPID_PUBLIC,
+      VAPID_PRIVATE_KEY_JWK: VAPID_JWK_JSON,
+      VAPID_SUBJECT,
+    });
+    await db
+      .prepare(
+        `INSERT INTO push_subscriptions (id, organization_id, api_key_id, endpoint, p256dh_key, auth_key, user_agent, created_at, updated_at)
+         VALUES (?, 'org-a', NULL, ?, ?, ?, 'cf5-test', ?, ?)`,
+      )
+      .bind(crypto.randomUUID(), `${fixtureBase}/push/cf5-device`, UA_P256DH, UA_AUTH, new Date().toISOString(), new Date().toISOString())
+      .run();
+    try {
+      const id = await createWatch('wikidata', 'Q123');
+      const baseline = await runWatchCheck(envPushCf5, id);
+      expect(baseline.status).toBe('baseline');
+      const before = pushRequests.length;
+      wikidataPopulation = '+575000';
+      const changed = await runWatchCheck(envPushCf5, id);
+      expect(changed.status).toBe('changed');
+      expect(changed.alert_id).toBeTruthy();
+      expect(pushRequests.length).toBe(before + 1);
+      // Replay of the same alert's notification (cron re-run, Workflow
+      // replay) must not deliver again: the claim marker is consumed.
+      await notifyWatchAlert(envPushCf5, changed.alert_id!);
+      expect(pushRequests.length).toBe(before + 1);
+      wikidataPopulation = '+573000';
+      await api(`/v1/watch/${id}/pause`, KEY_A, { method: 'POST' });
+    } finally {
+      await db.prepare("DELETE FROM push_subscriptions WHERE endpoint = ?").bind(`${fixtureBase}/push/cf5-device`).run();
+    }
+  });
+
+  it('source registry + verify probes cover the three CF-5 sources (EUR-Lex honestly unstable)', async () => {
+    const sources = await api('/v1/sources', KEY_A);
+    const items = sources.body['items'] as Record<string, unknown>[];
+    const expectations: Record<string, { watch_type: string; status: string }> = {
+      wikidata: { watch_type: 'wikidata', status: 'connected' },
+      wikipedia: { watch_type: 'wikipedia', status: 'connected' },
+      'eur-lex-cellar': { watch_type: 'eur-lex', status: 'unstable' },
+    };
+    for (const [id, expected] of Object.entries(expectations)) {
+      const row = items.find((s) => s['id'] === id);
+      expect(row, id).toBeTruthy();
+      expect(row!['watch_type'], id).toBe(expected.watch_type);
+      expect(row!['status'], id).toBe(expected.status);
+    }
+    for (const id of ['wikidata', 'wikipedia', 'eur-lex-cellar']) {
+      const probe = await api(`/v1/sources/${id}/verify`, KEY_A, { method: 'POST' });
+      expect(probe.status, `${id}: ${JSON.stringify(probe.body)}`).toBe(200);
+      expect(probe.body['ok']).toBe(true);
+    }
+  });
+
+  it('migration 0006 re-applied over live data preserves snapshots and alerts (D1 CASCADE trap)', async () => {
+    const countsBefore = await db
+      .prepare(
+        `SELECT (SELECT COUNT(*) FROM watch_targets) AS watches,
+                (SELECT COUNT(*) FROM snapshots) AS snapshots,
+                (SELECT COUNT(*) FROM alerts) AS alerts`,
+      )
+      .first<{ watches: number; snapshots: number; alerts: number }>();
+    expect(countsBefore!.snapshots).toBeGreaterThan(0);
+    expect(countsBefore!.alerts).toBeGreaterThan(0);
+
+    const sql = readFileSync(join(appDir, 'migrations', '0006_cf5_watch_adapters.sql'), 'utf8');
+    for (const statement of splitSqlStatements(sql)) {
+      await db.prepare(statement).run();
+    }
+    const countsAfter = await db
+      .prepare(
+        `SELECT (SELECT COUNT(*) FROM watch_targets) AS watches,
+                (SELECT COUNT(*) FROM snapshots) AS snapshots,
+                (SELECT COUNT(*) FROM alerts) AS alerts`,
+      )
+      .first<{ watches: number; snapshots: number; alerts: number }>();
+    expect(countsAfter).toEqual(countsBefore);
+
+    const id = await createWatch('wikidata', 'Q270');
     await api(`/v1/watch/${id}/pause`, KEY_A, { method: 'POST' });
     const verify = await api('/v1/audit/verify', KEY_A);
     expect(verify.status).toBe(200);

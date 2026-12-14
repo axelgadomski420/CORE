@@ -1,4 +1,4 @@
-# RADAR — Cloudflare edition (Stages CF-1 + CF-2 + CF-3 + CF-4).
+# RADAR — Cloudflare edition (Stages CF-1 + CF-2 + CF-3 + CF-4 + CF-5).
 # Local development/testing only until the owner creates a Cloudflare
 # account: database_id below is a placeholder; `wrangler deploy` requires
 # a real D1 database id from the owner's account (see
@@ -45,7 +45,7 @@ crons = ["*/15 * * * *"]
 # cannot reach private ranges from the edge anyway, and this flag exists
 # solely so Miniflare tests can use a local HTTP fixture server.
 ALLOW_PRIVATE_TARGETS = "false"
-APP_VERSION = "0.4.0-cf4"
+APP_VERSION = "0.5.0-cf5"
 # Daily Workflow step budget enforced by the mission engine (D1
 # step_budget_days). 3000 = the Free plan's Workflows allowance.
 WORKFLOW_STEPS_DAILY_LIMIT = "3000"
@@ -72,3 +72,12 @@ WORKFLOW_STEPS_DAILY_LIMIT = "3000"
 #                           a token. Exhaustion skips checks with an
 #                           audit entry (watch.check_skipped).
 # GITHUB_HOURLY_BUDGET = "50"
+# CF-5 watch adapters — all optional operator vars:
+#   WIKIDATA_BASE_URL   -> default https://www.wikidata.org
+#   WIKIPEDIA_API_URL   -> URL template with {lang},
+#                          default https://{lang}.wikipedia.org/w/api.php
+#   EURLEX_BASE_URL     -> default https://publications.europa.eu/webapi/rdf/sparql
+#   EURLEX_TIMEOUT_MS   -> SPARQL adapter timeout, default 20000
+#                          (clamped 1000-30000; the endpoint's slow
+#                          query classes take 50+ s — see migration
+#                          0006 and docs/CLOUDFLARE_ARCHITECTURE.md)

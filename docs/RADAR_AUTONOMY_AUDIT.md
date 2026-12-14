@@ -941,3 +941,110 @@ Common Crawl/RSSHub (unstable), Cloudflare Radar (unconfigured).
 adaptery Wikidata/Wikipedia/EUR-Lex (ostatnie connected
 registry-only) albo fan-out push przez Queues. CF-2+CF-3+CF-4
 czekają na wspólną zgodę właściciela na push.
+
+### CF-5: adaptery watch Wikidata / Wikipedia / EUR-Lex (2026-12-14)
+
+Ostatnie trzy źródła registry-only (Wikidata, Wikipedia, EUR-Lex
+CELLAR) dostają adaptery watch na tej samej ścieżce snapshot →
+diff → alert z dedupe → push. Migracja 0006 rozszerza CHECK typów
+`watch_targets` o `wikidata`, `wikipedia`, `eur-lex` tą samą
+procedurą przebudowy z backupem snapshots/alerts co 0005 (pułapka
+D1 CASCADE); bez nowych tabel — konfiguracja w `target_ref`.
+
+**Weryfikacja na żywo PRZED kodem (z tej VM, 2026-12-14):**
+Wikidata `wbgetentities` Q270 (Warszawa): HTTP 200, 265 255 B,
+391 statementów / 200 właściwości, 289 sitelinków; nieznany QID →
+HTTP 200 z markerem `"missing"` (nie 404 — adapter sprawdza go
+jawnie). Wikipedia PL Action API: rewizje `Warszawa` HTTP 200
+(revid 81486159, 2026-12-10), extracts w tej samej odpowiedzi,
+brakująca strona → marker `"missing"`. EUR-Lex — patrz decyzja
+niżej (pomiary SPARQL i CELLAR REST).
+
+**Wikidata** (target `Q<id>` lub `Q<id>#P<id>,P<id>`): jeden
+request `wbgetentities` na check. Snapshot kanoniczny: etykiety
+i opisy PL/EN, liczba sitelinków oraz osobne pole `claim_P…` na
+właściwość z posortowanymi kanonicznymi wartościami mainsnaków —
+diff strukturalny wskazuje dokładnie zmienioną właściwość, a ids
+statementów i referencje (czysty churn serializacji) nie robią
+alertów; ranga inna niż `normal` zostaje jako sygnał. Zmiana
+wartości, dodanie/usunięcie claimu i zmiana etykiety/opisu są
+wykrywane (testy fixture). **Wikipedia** (target `[lang:]Tytuł`,
+domyślnie pl, opcjonalnie `#content`): jeden request
+(`prop=revisions|categories`, w trybie content dodatkowo
+`extracts`). Tryb revisions snapshotuje metadane najnowszej
+rewizji (id/rodzic/czas/autor/komentarz), rozmiar i kategorie —
+ekstrakt celowo NIE wchodzi do snapshotu, więc sama zmiana
+tekstu nie alertuje; tryb `#content` dokłada hash SHA-256 leadu
+i alertuje na zmianę treści. **EUR-Lex** (target = szablon
+SPARQL użytkownika): wyłącznie SELECT z obowiązkowym
+`LIMIT ≤ 1000`, słowa SPARQL Update i federacja `SERVICE`
+odrzucane przy tworzeniu; wiersze serializowane kanonicznie;
+timeout adaptera `EURLEX_TIMEOUT_MS` (domyślnie 20 s, clamp
+1–30 s) — wolna klasa zapytań kończy check uczciwym błędem
+`timeout` z evidencją health, nigdy zawieszonym cronem i nigdy
+fałszywym alertem.
+
+**Decyzja EUR-Lex (dowody na żywo, 2026-12-14).** Tryb
+bezpośredni „watch dokumentu CELEX" ODRZUCONY: negocjacja treści
+CELLAR REST na `/resource/celex/32016R0679` (Accept:
+application/rdf+xml) przekierowuje na `/rdf/object/full` —
+**62 364 518 B w 26,3 s**, ponad 2 MB cap odpowiedzi tego stosu.
+Rozwiązanie CELEX → work przez SPARQL jest równie niewykonalne:
+pattern match literału na `cdm:work_id_document` zwraca **0
+wierszy w 0,57 s** dla CELEX-a, którego trójka demonstracyjnie
+istnieje (false negative), a skany filtrów `STR()`/`CONTAINS()`
+odpowiadają poprawnie, ale w **52,6 s / 57,1 s**. Działa —
+wielokrotnie zweryfikowane — zapytanie z podmiotem związanym
+(znany URI work CELLAR): **0,55–0,8 s** z poprawnymi metadanymi
+RODO; tę klasę szablonów obsługują adapter i probe verify.
+Status źródła w rejestrze OBNIŻONY `connected` → **`unstable`**
+(„connected" z CF-1 opierało się na trywialnym SELECT; status ma
+opisywać użytek watch). Negocjacja `format=` niespójna (406 w
+CF-1, raz 200 w CF-5) — adapter używa dokumentowanego nagłówka
+`Accept: application/sparql-results+json`.
+
+**Smoke na żywo PO budowie** (zbudowane adaptery, prawdziwe
+endpointy): Wikidata Q270 pełna — 391 claimów → snapshot
+kanoniczny 8 792 znaki w 1,6 s; `Q270#P31,P625` — 10 claimów,
+399 znaków; nieznany QID → `not_found`. Wikipedia `pl:Warszawa`
+— revid 81486159 w obu trybach, tryb content z hashem ekstraktu.
+EUR-Lex zapytanie podmiotowe RODO — 2 wiersze w 0,68 s.
+
+**Testy: 53/53 zielone** (45 regresji CF-1..CF-4 bez osłabienia
++ 8 nowych CF-5); typecheck zielony; `wrangler deploy --dry-run`
+waliduje bindingi (APP_VERSION 0.5.0-cf5, 115,78 KiB). Nowe
+scenariusze: walidacja/normalizacja gramatyk trzech typów (w tym
+odrzucenie SPARQL bez LIMIT, z Update i z SERVICE); wikidata
+baseline→zmiana claimu→1 alert z diffem strukturalnym
+(`claim_P1082`)→dedupe powtórzonej tranzycji→alert na etykietę
+i na dodanie claimu; filtr właściwości; ścieżka `missing`
+(błąd + health error + brak alertu); wikipedia: alert na nową
+rewizję, cisza przy samej zmianie ekstraktu w trybie revisions
+i alert na nią w trybie `#content`; eur-lex: alert na zmianę
+wiersza, upstream 500 i timeout adaptera jako uczciwe błędy bez
+alertów; dokładnie jedna dostawa Web Push dla alertu wikidaty
+przy ponowionych próbach notyfikacji (wspólny claim-then-send
+CF-3); rejestr + probe'y trzech źródeł; re-aplikacja migracji
+0006 na żywych danych. Uwaga porządkowa w suicie: blok CF-4
+kończy się re-aplikacją migracji 0005, więc blok CF-5 najpierw
+re-aplikuje 0006, przywracając finalny CHECK przed tworzeniem
+watchy.
+
+**Ograniczenia nazwane:** fair-use Wikimedia — 1 request na
+check i opisowy User-Agent, którego kontakt jest PLACEHOLDEREM
+(`contact: not-configured`); operator musi podstawić prawdziwy
+kontakt przed produkcją (polityka UA Wikimedia), nic nie jest
+prezentowane jako skonfigurowany kontakt. Watch całej encji
+Wikidaty ograniczony capem odpowiedzi 2 MB i snapshotu 200 000
+znaków — forma kanoniczna jest ~30× mniejsza od surowej (Q270:
+8,8 KB), ale ekstremalna encja mogłaby się obciąć; narzędziem
+jest wtedy filtr właściwości, a obcięcie objawiłoby się
+wiecznymi diffami, nie ciszą. EUR-Lex zostaje `unstable`:
+udowodniona szybka jest tylko klasa szablonów podmiotowych.
+Registry-only zostają: Open-Meteo (connected), Common
+Crawl/RSSHub (unstable), Cloudflare Radar (unconfigured), Senat
+(bez zweryfikowanego API).
+
+**Werdykt CF-5: GO lokalnie.** Następny plaster wg wartości:
+fan-out push przez Queues. CF-5 czeka na zgodę właściciela na
+push (CF-2+CF-3+CF-4 wypchnięte wcześniej jako 4f282c4).

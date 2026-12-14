@@ -3,6 +3,7 @@ import {
   fetchBzp,
   fetchDaneGovPl,
   fetchEli,
+  fetchEurLex,
   fetchGdelt,
   fetchGithub,
   fetchHackerNews,
@@ -11,6 +12,8 @@ import {
   fetchRss,
   fetchSejm,
   fetchWebPage,
+  fetchWikidata,
+  fetchWikipedia,
   ProviderError,
   withHealth,
   type Env,
@@ -132,6 +135,30 @@ async function fetchWatchContent(env: Env, watch: WatchRow): Promise<WatchConten
     case 'github': {
       const r = await withHealth(env.DB, 'github', async () => {
         const value = await fetchGithub(env, watch.target_ref);
+        return { value, latencyMs: value.latencyMs };
+      });
+      return r;
+    }
+    // CF-5 adapters. Health source ids match the registry rows:
+    // 'wikidata'/'wikipedia' are the row ids; the EUR-Lex registry
+    // row is 'eur-lex-cellar' while the watch type is 'eur-lex'.
+    case 'wikidata': {
+      const r = await withHealth(env.DB, 'wikidata', async () => {
+        const value = await fetchWikidata(env, watch.target_ref);
+        return { value, latencyMs: value.latencyMs };
+      });
+      return r;
+    }
+    case 'wikipedia': {
+      const r = await withHealth(env.DB, 'wikipedia', async () => {
+        const value = await fetchWikipedia(env, watch.target_ref);
+        return { value, latencyMs: value.latencyMs };
+      });
+      return r;
+    }
+    case 'eur-lex': {
+      const r = await withHealth(env.DB, 'eur-lex-cellar', async () => {
+        const value = await fetchEurLex(env, watch.target_ref);
         return { value, latencyMs: value.latencyMs };
       });
       return r;

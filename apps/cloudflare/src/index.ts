@@ -11,15 +11,19 @@ import {
   type MissionRow,
 } from './missions.js';
 import {
+  EURLEX_PROBE_QUERY,
   fetchBzp,
   fetchDaneGovPl,
   fetchEli,
+  fetchEurLex,
   fetchGdelt,
   fetchGithub,
   fetchHackerNews,
   fetchKrs,
   fetchNbp,
   fetchSejm,
+  fetchWikidata,
+  fetchWikipedia,
   ProviderError,
   validateWatchTarget,
   type Env,
@@ -31,7 +35,7 @@ export { MissionWorkflow } from './workflow.js';
 export { RateLimiter } from './ratelimit.js';
 
 /**
- * RADAR — Cloudflare edition (Stages CF-1 + CF-2 + CF-3 + CF-4).
+ * RADAR — Cloudflare edition (Stages CF-1 + CF-2 + CF-3 + CF-4 + CF-5).
  *
  * RADAR's monitoring heart and mission engine as a single Worker:
  *  - scheduled() (Cron Trigger): due WATCH checks -> snapshot/diff/alert;
@@ -69,7 +73,7 @@ function errorResponse(e: unknown): Response {
   return json({ error: { code: 'internal_error', message } }, 500);
 }
 
-const WATCH_TYPES = ['url', 'rss', 'krs', 'eli', 'bzp', 'gdelt', 'nbp', 'hackernews', 'sejm', 'dane-gov-pl', 'github'] as const;
+const WATCH_TYPES = ['url', 'rss', 'krs', 'eli', 'bzp', 'gdelt', 'nbp', 'hackernews', 'sejm', 'dane-gov-pl', 'github', 'wikidata', 'wikipedia', 'eur-lex'] as const;
 
 function watchDto(w: WatchRow & Record<string, unknown>): Record<string, unknown> {
   return {
@@ -137,6 +141,17 @@ async function probeSource(env: Env, sourceId: string): Promise<void> {
       // One request through the same budget guard as watch checks —
       // a probe must never spend quota the guard would refuse.
       await fetchGithub(env, 'axelgadomski420/RADAR#repo');
+      return;
+    case 'wikidata':
+      await fetchWikidata(env, 'Q270'); // Warsaw — the CF-1/CF-5 live-check fixture
+      return;
+    case 'wikipedia':
+      await fetchWikipedia(env, 'pl:Warszawa');
+      return;
+    case 'eur-lex-cellar':
+      // Subject-bound template — the only SPARQL query class that
+      // answered within budget in the CF-5 live verification.
+      await fetchEurLex(env, EURLEX_PROBE_QUERY);
       return;
     default:
       throw new HttpError(400, 'no_probe', `Source '${sourceId}' has no standalone probe; it is verified by watch runs`);
@@ -227,10 +242,12 @@ async function handleFetch(req: Request, env: Env, ctx?: ExecutionContext): Prom
         throw new HttpError(400, 'invalid_type', `type must be one of: ${WATCH_TYPES.join(', ')}`);
       }
       if (!rawTargetRef) throw new HttpError(400, 'invalid_target', 'target_ref is required');
-      // CF-4 types validate + normalize their target grammar at
+      // CF-4/CF-5 types validate + normalize their target grammar at
       // creation (sejm "10"/"10/71", dane-gov-pl "dataset:<id>"/query,
-      // github "owner/repo[#feed]") so a malformed target fails here
-      // with a 400, not at the first cron check.
+      // github "owner/repo[#feed]", wikidata "Q<id>[#P<id>,...]",
+      // wikipedia "[lang:]Title[#content]", eur-lex a guarded SPARQL
+      // SELECT) so a malformed target fails here with a 400, not at
+      // the first cron check.
       let targetRef = rawTargetRef;
       try {
         targetRef = validateWatchTarget(type, rawTargetRef);

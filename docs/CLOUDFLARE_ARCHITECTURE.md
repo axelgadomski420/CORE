@@ -408,3 +408,90 @@ Named CF-4 limits/degradations:
   (unstable), Cloudflare Radar (unconfigured, token + CC BY-NC
   licensing decision). Next slice by value: adapters for
   Wikidata/Wikipedia/EUR-Lex, or push fan-out via Queues.
+
+## 9. What CF-5 built (Wikidata / Wikipedia / EUR-Lex watch adapters)
+
+Promoted the last three registry-only knowledge/government sources
+to watch types on the same snapshot → structuredDiff → alert →
+dedupe → push path (migration `0006_cf5_watch_adapters.sql` widens
+the `watch_targets` CHECK with the same backup/restore rebuild as
+0005; no new tables — configuration lives in `target_ref`):
+
+- **Wikidata** (`wikidata`, target `Q<id>` or `Q<id>#P<id>,…`): one
+  `wbgetentities` request per check (labels|descriptions|claims|
+  sitelinks, languages pl|en). The snapshot is a canonical record:
+  PL/EN labels and descriptions, sitelink count, and one top-level
+  `claim_P…` field per property holding the sorted canonical
+  mainsnak values — so the structured diff names the exact property
+  that changed, and statement ids/references (pure serialization
+  churn) cannot manufacture alerts. A non-`normal` rank is kept as
+  signal. Unknown QIDs return HTTP 200 with a `missing` marker —
+  checked explicitly, surfaced as `not_found` + health error.
+- **Wikipedia** (`wikipedia`, target `[lang:]Title`, default `pl`,
+  optional `#content`): one Action API request per check
+  (`prop=revisions|categories`, plus `extracts` in content mode).
+  Revisions mode snapshots the latest revision's
+  id/parent/timestamp/editor/comment, size and categories — the
+  extract is deliberately excluded, so a text-only edit does not
+  alert there; `#content` mode adds the lead extract's SHA-256 and
+  length, where the text itself is the signal. Missing pages carry
+  a `missing` marker, checked explicitly.
+- **EUR-Lex** (`eur-lex`, registry row `eur-lex-cellar`): a guarded
+  SPARQL-template mode ONLY — see the decision box below. The
+  target is the user's SELECT query; creation requires `LIMIT n`
+  (1–1000) and rejects SPARQL Update keywords and `SERVICE`
+  federation. Rows serialize canonically (`var=value`, sorted) into
+  the standard text-diff path. The adapter timeout
+  (`EURLEX_TIMEOUT_MS`, default 20 s, clamped 1–30 s) turns the
+  endpoint's slow query classes into an honest `timeout` error with
+  health evidence; the cron can never hang on this source.
+
+**EUR-Lex decision (live evidence, 2026-12-14).** The direct
+"watch a CELEX document" mode was REJECTED, on measurements taken
+from the RADAR VM before coding: CELLAR REST content negotiation
+on `/resource/celex/32016R0679` (Accept: application/rdf+xml)
+redirects to `/rdf/object/full` — **62,364,518 bytes in 26.3 s**,
+over this stack's 2 MB response cap. Resolving CELEX → work over
+SPARQL is equally unviable: a literal pattern match on
+`cdm:work_id_document` returns **0 rows in 0.57 s** for a CELEX
+whose triple demonstrably exists (false negative), while
+`STR()`/`CONTAINS()` filter scans answer correctly but take
+**52.6 s / 57.1 s**. What does work, verified repeatedly:
+subject-bound queries against a known CELLAR work URI
+(**0.55–0.8 s**, correct GDPR metadata), which is exactly the
+template class the adapter and the verify probe use. The registry
+status is therefore downgraded `connected` → **`unstable`** (the
+CF-1 "connected" rested on a trivial SELECT; watch-grade usage is
+what the status must describe), and `format=` negotiation remains
+inconsistent (406 in CF-1, 200 once in CF-5) — the adapter uses the
+documented `Accept: application/sparql-results+json` header.
+
+**Post-build live smoke** (built adapters, real endpoints,
+2026-12-14): Wikidata Q270 full — 391 claims / 200 properties →
+8,792-char canonical snapshot in 1.6 s (vs the 265 KB raw entity);
+`Q270#P31,P625` — 10 claims, 399 chars; unknown QID → `not_found`;
+Wikipedia `pl:Warszawa` — revision 81486159 (2026-12-10) in both
+modes, content mode with extract hash; EUR-Lex subject-bound GDPR
+query — 2 rows in 0.68 s.
+
+Named CF-5 limits/degradations:
+
+- **Wikimedia fair use**: one request per check and a descriptive
+  User-Agent whose contact is a placeholder
+  (`contact: not-configured`) — the operator must substitute a real
+  contact before production (Wikimedia's UA policy); nothing about
+  the placeholder is presented as a configured contact.
+- A whole-entity Wikidata watch on a very large entity is bounded
+  by the 2 MB response cap and the 200,000-char snapshot cap: the
+  canonical form is ~30× smaller than raw (Q270: 8.8 KB), but an
+  extreme entity could still truncate — the property filter is the
+  intended tool there, and truncation would show as perpetual
+  diffs, not silence.
+- EUR-Lex stays `unstable`: only the subject-bound template class
+  is proven fast; any other user template may hit the adapter
+  timeout and fail checks honestly until rewritten.
+- Registry-only sources remain: Open-Meteo (connected, no
+  adapter), Common Crawl/RSSHub (unstable), Cloudflare Radar
+  (unconfigured, token + CC BY-NC licensing decision), Senat (no
+  verified API, no row). Next slice by value: push fan-out via
+  Queues.

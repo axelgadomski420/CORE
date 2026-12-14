@@ -1,4 +1,4 @@
-# @radar/cloudflare — RADAR Cloudflare edition (slices CF-1 + CF-2 + CF-3 + CF-4)
+# @radar/cloudflare — RADAR Cloudflare edition (slices CF-1 + CF-2 + CF-3 + CF-4 + CF-5)
 
 The monitoring heart and the mission engine of RADAR as a single
 Cloudflare Worker + D1:
@@ -57,6 +57,12 @@ Cloudflare Worker + D1:
   (`status: 'skipped'`, manual check answers 429 with `retry_at`,
   next run moves to the window reset) and writes a
   `watch.check_skipped` audit entry — never a silent success.
+- **Watch adapters (CF-5)**: Wikidata, Wikipedia and EUR-Lex promoted
+  from registry-only (grammar below), same snapshot/diff/alert/dedupe
+  path and push events. EUR-Lex is the guarded exception: the source
+  is seeded **`unstable`** and the adapter runs only user-supplied
+  SPARQL SELECT templates — the direct CELEX mode was rejected on
+  live evidence (details below the grammar table).
 
 ## Watch target grammar (CF-4 types)
 
@@ -69,6 +75,47 @@ Cloudflare Worker + D1:
 Targets are validated and normalized at creation (400 `invalid_target`
 on malformed input); GitHub watches additionally require
 `schedule_minutes >= 15`.
+
+## Watch target grammar (CF-5 types)
+
+| type | `target_ref` | requests/check | content |
+|---|---|---|---|
+| `wikidata` | `"Q270"` or `"Q270#P31,P625"` (property filter) | 1 | labels PL/EN, descriptions PL/EN, sitelink count, and per-property canonical mainsnak values (one top-level `claim_P…` field per property, so a structured diff names the changed property; statement ids/references/rank churn are excluded, a non-`normal` rank is kept as signal) |
+| `wikipedia` | `"Warszawa"` (= `pl:`), `"en:Warsaw"`, optional `#content` suffix | 1 | revisions mode: latest revision id/parent/timestamp/editor/comment, size, categories (hidden excluded) — the extract is deliberately NOT included, so text churn alone does not alert; content mode adds the lead extract's SHA-256 + length |
+| `eur-lex` | a SPARQL SELECT query (PREFIX/BASE allowed) | 1 | canonical result rows (`var=value` lines, sorted); the query must contain `LIMIT n` with 1 ≤ n ≤ 1000, SPARQL Update keywords and `SERVICE` federation are rejected at creation |
+
+Examples:
+
+```json
+{ "type": "wikidata", "target_ref": "Q270#P31,P625" }
+{ "type": "wikipedia", "target_ref": "pl:Warszawa#content" }
+{ "type": "eur-lex", "target_ref": "PREFIX cdm: <http://publications.europa.eu/ontology/cdm#>\nSELECT ?dateDoc ?inForce WHERE { <http://publications.europa.eu/resource/cellar/3e485e15-11bd-11e6-ba9a-01aa75ed71a1> cdm:work_date_document ?dateDoc ; cdm:resource_legal_in-force ?inForce } LIMIT 10" }
+```
+
+**Wikimedia fair use** (Wikidata + Wikipedia): one request per
+check, and the adapters send a descriptive User-Agent —
+`RADAR-CF/0.5 (+https://github.com/axelgadomski420/RADAR; contact:
+not-configured)`. The contact is a **placeholder**: Wikimedia's
+User-Agent policy asks for a reachable operator contact, so put a
+real one in `WIKIMEDIA_USER_AGENT` (`src/providers.ts`) before any
+production deployment; no production contact is invented here.
+
+**EUR-Lex honesty box.** Live verification on 2026-12-14 (full table
+in `docs/RADAR_AUTONOMY_AUDIT.md` §11) showed: subject-bound SPARQL
+queries answer in ~0.55–0.8 s, but a literal pattern match on
+`cdm:work_id_document` returns **0 rows for an existing CELEX**
+(false negative), `STR()`/`CONTAINS()` filter scans take
+**52.6 s / 57.1 s**, and CELLAR REST content negotiation on
+`/resource/celex/{celex}` redirects to a **62,364,518-byte**
+full-object RDF (26.3 s) — over the 2 MB response cap. A direct
+"watch this CELEX document" mode is therefore **not implemented**;
+watch a known CELLAR work URI with a subject-bound SPARQL template
+instead (as in the example). The adapter enforces a hard timeout
+(`EURLEX_TIMEOUT_MS`, default 20,000 ms, clamped 1,000–30,000): a
+slow query class fails the check as an honest `timeout` error with
+health evidence, never hangs the cron, and never produces a false
+alert. The registry status stays `unstable` for exactly these
+reasons.
 
 ### GitHub budget and token
 
@@ -103,14 +150,14 @@ pnpm --filter @radar/cloudflare typecheck
 pnpm --filter @radar/cloudflare dev         # wrangler dev (needs a local D1)
 ```
 
-The test suite (`test/worker.test.ts`, 45 tests: 15 CF-1 + 12 CF-2 +
-8 CF-3 + 10 CF-4) runs on the Miniflare v5 API: the Worker is constructed with
+The test suite (`test/worker.test.ts`, 53 tests: 15 CF-1 + 12 CF-2 +
+8 CF-3 + 10 CF-4 + 8 CF-5) runs on the Miniflare v5 API: the Worker is constructed with
 the config-based `workers[].config` options (typed `env` binding
 objects — D1, plus the CF-2 `durable-object` and `workflow` bindings
 pointing at the Worker's own `config.exports` — and an inline module
 manifest built by esbuild into `.test-dist`, with
 `cloudflare:workers` kept external), D1 is reached through
-`mf.getD1Database('DB')` with migrations 0001–0005 applied
+`mf.getD1Database('DB')` with migrations 0001–0006 applied
 statement-by-statement (D1's `exec()` is
 line-based), persistence is isolated in a fresh temp directory per
 run, and the cron handler is exercised both directly (`runDueChecks`)
@@ -146,7 +193,20 @@ upstream 403 rate-limit mapping, token Authorization + raised
 ceiling, atomic parallel budget reservations, verify probes, and
 re-applying migration 0005 over live data to prove snapshots/alerts
 survive the table rebuild (the D1 `ON DELETE CASCADE` trap — see the
-migration header).
+migration header). CF-5 scenarios add fixture routes shaped like the
+live Wikidata / Wikipedia / SPARQL APIs: grammar validation for all
+three types, canonical Wikidata snapshots with structured diffs
+naming the changed `claim_P…` field, dedupe on a repeated
+transition, the property filter, the `missing`-marker error path
+with health evidence, Wikipedia revision alerts vs extract-only
+silence in revisions mode (and the opposite in `#content` mode),
+EUR-Lex row-change alerts, upstream-500 and adapter-timeout errors
+without false alerts, one Web Push delivery for a Wikidata alert
+across replayed notification attempts (shared CF-3 claim-then-send),
+registry/probe coverage, and re-applying migration 0006 over live
+data. One ordering note: the CF-4 block re-applies migration 0005
+as its final scenario, so the CF-5 block first re-applies 0006 to
+restore the final `watch_targets` CHECK before creating watches.
 
 ## Web Push (CF-3): generating the VAPID keys
 
