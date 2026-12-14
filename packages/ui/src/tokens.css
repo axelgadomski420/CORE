@@ -1,0 +1,91 @@
+/*
+ * RADAR design tokens — RADAR_DESIGN_SYSTEM.md §1.
+ * Obsidian (dark) / Pearl (light), accent Muse Violet, Signal Green.
+ * Theme selection: [data-theme="dark"|"light"] on <html>; without the
+ * attribute the system preference applies (DESIGN_SYSTEM §8: system default,
+ * no flash of wrong theme — the web app sets the attribute before paint).
+ * Every text/background pair below is chosen for >= 4.5:1 contrast (WCAG AA);
+ * the contrast test in src/contrast.test.ts verifies the pairs numerically.
+ */
+:root {
+  --radar-font: "Inter", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --radar-font-mono: ui-monospace, "SF Mono", "Cascadia Mono", Menlo, monospace;
+
+  --radar-space-1: 4px;
+  --radar-space-2: 8px;
+  --radar-space-3: 12px;
+  --radar-space-4: 16px;
+  --radar-space-5: 24px;
+  --radar-space-6: 32px;
+  --radar-space-7: 48px;
+
+  --radar-radius-sm: 8px;
+  --radar-radius-md: 12px;
+  --radar-radius-lg: 18px;
+
+  --radar-motion-fast: 120ms;
+  --radar-motion-base: 200ms;
+  --radar-ease: cubic-bezier(0.2, 0, 0, 1);
+
+  /* Pearl (light) — defaults */
+  --radar-bg: #f4f4f6;
+  --radar-surface: #ffffff;
+  --radar-surface-muted: #e9e9ee;
+  --radar-text: #17171c;
+  --radar-muted: #4c4c55;
+  --radar-border: #c9c9d2;
+  --radar-accent: #5b21b6; /* Muse Violet, darkened for AA on light surfaces */
+  --radar-accent-strong: #4c1d95;
+  --radar-on-accent: #ffffff;
+  --radar-success: #0c6b34; /* Signal Green, darkened for AA text use */
+  --radar-warning: #8a5a00;
+  --radar-danger: #b3261e;
+  --radar-focus: #5b21b6;
+  --radar-shadow: 0 8px 28px rgba(23, 23, 28, 0.12);
+  color-scheme: light;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --radar-bg: #0a0a0e;
+    --radar-surface: #15151c;
+    --radar-surface-muted: #1e1e28;
+    --radar-text: #f2f2f5;
+    --radar-muted: #b9b9c4;
+    --radar-border: #34343f;
+    --radar-accent: #c4b5fd;
+    --radar-accent-strong: #ddd0ff;
+    --radar-on-accent: #1d1038;
+    --radar-success: #4ade80;
+    --radar-warning: #fbbf24;
+    --radar-danger: #f87171;
+    --radar-focus: #c4b5fd;
+    --radar-shadow: 0 8px 28px rgba(0, 0, 0, 0.55);
+    color-scheme: dark;
+  }
+}
+
+:root[data-theme="dark"] {
+  --radar-bg: #0a0a0e;
+  --radar-surface: #15151c;
+  --radar-surface-muted: #1e1e28;
+  --radar-text: #f2f2f5;
+  --radar-muted: #b9b9c4;
+  --radar-border: #34343f;
+  --radar-accent: #c4b5fd;
+  --radar-accent-strong: #ddd0ff;
+  --radar-on-accent: #1d1038;
+  --radar-success: #4ade80;
+  --radar-warning: #fbbf24;
+  --radar-danger: #f87171;
+  --radar-focus: #c4b5fd;
+  --radar-shadow: 0 8px 28px rgba(0, 0, 0, 0.55);
+  color-scheme: dark;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --radar-motion-fast: 0ms;
+    --radar-motion-base: 0ms;
+  }
+}

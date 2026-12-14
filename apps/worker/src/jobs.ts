@@ -1,0 +1,147 @@
+import type pg from 'pg';
+
+/**
+ * PostgreSQL job queue foundation (ADR-2): claim with FOR UPDATE SKIP LOCKED,
+ * lease + heartbeat, cooperative cancellation, bounded attempts with a
+ * dead-letter state. Phase 2 registers only foundation handlers:
+ *  - 'mission.skeleton': acknowledges a Phase 2 mission skeleton. It does
+ *    NOT plan or execute the mission (NEXUS is Phase 3) — it records that
+ *    the queue plumbing saw the job and finishes it.
+ *  - 'maintenance.cleanup_sessions': deletes expired/revoked sessions
+ *    older than 30 days (DATABASE.md §7 retention).
+ *  - 'system.ping': internal liveness job used by tests.
+ */
+export interface JobRow {
+  id: string;
+  type: string;
+  payload: Record<string, unknown>;
+  status: string;
+  attempts: number;
+  max_attempts: number;
+  mission_id: string | null;
+  organization_id: string | null;
+  cancel_requested_at: Date | null;
+}
+
+export type JobHandler = (db: pg.Pool, job: JobRow) => Promise<Record<string, unknown>>;
+
+export const handlers: Record<string, JobHandler> = {
+  'system.ping': async () => ({ pong: true }),
+  'mission.skeleton': async (db, job) => {
+    // Honest no-op beyond bookkeeping: verify the mission still exists and
+    // is a draft; never change its status in Phase 2.
+    const mission = await db.query<{ status: string }>('SELECT status FROM missions WHERE id = $1', [
+      job.mission_id,
+    ]);
+    return { acknowledged: true, mission_status: mission.rows[0]?.status ?? 'missing', executed: false };
+  },
+  'maintenance.cleanup_sessions': async (db) => {
+    const removed = await db.query(
+      `DELETE FROM sessions WHERE (expires_at < now() - interval '30 days')
+          OR (revoked_at IS NOT NULL AND revoked_at < now() - interval '30 days')`,
+    );
+    return { sessions_removed: removed.rowCount ?? 0 };
+  },
+};
+
+export async function claimJob(db: pg.Pool, leaseSeconds = 60): Promise<JobRow | null> {
+  const client = await db.connect();
+  try {
+    await client.query('BEGIN');
+    const rows = await client.query<JobRow>(
+      `SELECT * FROM jobs
+        WHERE status = 'queued' AND run_after <= now()
+        ORDER BY priority ASC, created_at ASC
+        FOR UPDATE SKIP LOCKED
+        LIMIT 1`,
+    );
+    const job = rows.rows[0];
+    if (!job) {
+      await client.query('COMMIT');
+      return null;
+    }
+    await client.query(
+      `UPDATE jobs SET status = 'running', attempts = attempts + 1,
+              lease_expires_at = now() + ($2 || ' seconds')::interval, heartbeat_at = now()
+        WHERE id = $1`,
+      [job.id, String(leaseSeconds)],
+    );
+    await client.query('COMMIT');
+    return { ...job, status: 'running', attempts: job.attempts + 1 };
+  } catch (e) {
+    await client.query('ROLLBACK');
+    throw e;
+  } finally {
+    client.release();
+  }
+}
+
+export async function heartbeat(db: pg.Pool, jobId: string, leaseSeconds = 60): Promise<void> {
+  await db.query(
+    `UPDATE jobs SET heartbeat_at = now(), lease_expires_at = now() + ($2 || ' seconds')::interval
+      WHERE id = $1 AND status = 'running'`,
+    [jobId, String(leaseSeconds)],
+  );
+}
+
+export async function isCancelRequested(db: pg.Pool, jobId: string): Promise<boolean> {
+  const rows = await db.query<{ status: string; cancel_requested_at: Date | null }>(
+    'SELECT status, cancel_requested_at FROM jobs WHERE id = $1',
+    [jobId],
+  );
+  const row = rows.rows[0];
+  return !row || row.status === 'cancelled' || row.cancel_requested_at !== null;
+}
+
+/** Requeue jobs whose lease expired (worker crash) or mark them dead. */
+export async function recoverExpiredLeases(db: pg.Pool): Promise<number> {
+  const dead = await db.query(
+    `UPDATE jobs SET status = 'dead', last_error = 'lease_expired_max_attempts', finished_at = now()
+      WHERE status = 'running' AND lease_expires_at < now() AND attempts >= max_attempts`,
+  );
+  const requeued = await db.query(
+    `UPDATE jobs SET status = 'queued', lease_expires_at = NULL, last_error = 'lease_expired_requeued'
+      WHERE status = 'running' AND lease_expires_at < now() AND attempts < max_attempts`,
+  );
+  return (dead.rowCount ?? 0) + (requeued.rowCount ?? 0);
+}
+
+export async function processOne(db: pg.Pool): Promise<boolean> {
+  const job = await claimJob(db);
+  if (!job) return false;
+  const handler = handlers[job.type];
+  try {
+    if (!handler) throw new Error(`unknown_job_type:${job.type}`);
+    if (await isCancelRequested(db, job.id)) {
+      await db.query(`UPDATE jobs SET status = 'cancelled', finished_at = now() WHERE id = $1`, [job.id]);
+      return true;
+    }
+    const heartbeatTimer = setInterval(() => void heartbeat(db, job.id).catch(() => undefined), 15_000);
+    let output: Record<string, unknown>;
+    try {
+      output = await handler(db, job);
+    } finally {
+      clearInterval(heartbeatTimer);
+    }
+    if (await isCancelRequested(db, job.id)) {
+      await db.query(`UPDATE jobs SET status = 'cancelled', finished_at = now() WHERE id = $1`, [job.id]);
+      return true;
+    }
+    await db.query(
+      `UPDATE jobs SET status = 'succeeded', finished_at = now(), last_error = NULL WHERE id = $1`,
+      [job.id],
+    );
+    void output;
+    return true;
+  } catch (e) {
+    const message = e instanceof Error ? e.message : String(e);
+    const exhausted = job.attempts >= job.max_attempts;
+    await db.query(
+      `UPDATE jobs SET status = $2, last_error = $3, finished_at = CASE WHEN $2 = 'dead' THEN now() ELSE NULL END,
+              run_after = now() + interval '30 seconds'
+        WHERE id = $1`,
+      [job.id, exhausted ? 'dead' : 'queued', message],
+    );
+    return true;
+  }
+}

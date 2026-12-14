@@ -1,0 +1,33 @@
+import pg from 'pg';
+import { z } from 'zod';
+import { processOne, recoverExpiredLeases } from './jobs.js';
+
+const envSchema = z.object({
+  DATABASE_URL: z.string().min(1, 'DATABASE_URL is required'),
+  WORKER_POLL_MS: z.coerce.number().int().min(100).max(60_000).default(1000),
+});
+const parsed = envSchema.safeParse(process.env);
+if (!parsed.success) {
+  console.error('Invalid worker environment:', parsed.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; '));
+  process.exit(1);
+}
+const env = parsed.data;
+const db = new pg.Pool({ connectionString: env.DATABASE_URL, max: 5 });
+
+let stopping = false;
+process.on('SIGINT', () => (stopping = true));
+process.on('SIGTERM', () => (stopping = true));
+
+console.log('RADAR worker started (Phase 2 foundation queue)');
+await recoverExpiredLeases(db);
+while (!stopping) {
+  let worked = false;
+  try {
+    worked = await processOne(db);
+  } catch (e) {
+    console.error('worker loop error:', e instanceof Error ? e.message : e);
+  }
+  if (!worked) await new Promise((r) => setTimeout(r, env.WORKER_POLL_MS));
+}
+await db.end();
+console.log('RADAR worker stopped');

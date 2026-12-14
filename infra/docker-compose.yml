@@ -1,0 +1,72 @@
+# RADAR — Docker Compose (INFRASTRUCTURE.md §4).
+# Core: PostgreSQL+pgvector, API, worker, static web behind a proxy profile.
+# Redis is OPTIONAL and disabled by default (ADR-3): start with
+#   docker compose --profile redis up
+# Onion runtime is Phase 6 and intentionally absent here.
+name: radar
+
+services:
+  postgres:
+    image: pgvector/pgvector:pg17
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-radar}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-radar}
+      POSTGRES_DB: ${POSTGRES_DB:-radar}
+    ports:
+      - "${RADAR_PG_PORT:-55432}:5432"
+    volumes:
+      - radar-pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-radar} -d ${POSTGRES_DB:-radar}"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+  api:
+    build:
+      context: ..
+      dockerfile: infra/Dockerfile.api
+    environment:
+      DATABASE_URL: postgres://${POSTGRES_USER:-radar}:${POSTGRES_PASSWORD:-radar}@postgres:5432/${POSTGRES_DB:-radar}
+      SESSION_SECRET: ${SESSION_SECRET:?SESSION_SECRET is required (see .env.example)}
+      CSRF_SECRET: ${CSRF_SECRET:?CSRF_SECRET is required (see .env.example)}
+      ENCRYPTION_KEY_HEX: ${ENCRYPTION_KEY_HEX:?ENCRYPTION_KEY_HEX is required (see .env.example)}
+      WEB_ORIGIN: ${WEB_ORIGIN:-http://localhost:8080}
+      COOKIE_SECURE: ${COOKIE_SECURE:-false}
+      PORT: "4000"
+    ports:
+      - "${RADAR_API_PORT:-4000}:4000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  worker:
+    build:
+      context: ..
+      dockerfile: infra/Dockerfile.worker
+    environment:
+      DATABASE_URL: postgres://${POSTGRES_USER:-radar}:${POSTGRES_PASSWORD:-radar}@postgres:5432/${POSTGRES_DB:-radar}
+      WORKER_POLL_MS: ${WORKER_POLL_MS:-1000}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      api:
+        condition: service_started
+
+  web:
+    build:
+      context: ..
+      dockerfile: infra/Dockerfile.web
+    ports:
+      - "${RADAR_WEB_PORT:-8080}:80"
+    depends_on:
+      - api
+
+  redis:
+    profiles: ["redis"]
+    image: redis:7-alpine
+    ports:
+      - "${RADAR_REDIS_PORT:-6379}:6379"
+
+volumes:
+  radar-pgdata:
