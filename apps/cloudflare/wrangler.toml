@@ -1,4 +1,4 @@
-# RADAR — Cloudflare edition slice (Stage CF-1).
+# RADAR — Cloudflare edition (Stages CF-1 + CF-2 + CF-3 + CF-4).
 # Local development/testing only until the owner creates a Cloudflare
 # account: database_id below is a placeholder; `wrangler deploy` requires
 # a real D1 database id from the owner's account (see
@@ -13,6 +13,26 @@ database_name = "radar-cf"
 database_id = "00000000-0000-0000-0000-000000000000"
 migrations_dir = "migrations"
 
+# CF-2 rate limiter: one SQLite-backed Durable Object per API key
+# (src/ratelimit.ts). SQLite-backed is the only DO flavour on the Free
+# plan; the migration below declares the class accordingly.
+[[durable_objects.bindings]]
+name = "RATE_LIMITER"
+class_name = "RateLimiter"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["RateLimiter"]
+
+# CF-2 missions: one Workflow instance per mission (src/workflow.ts).
+# Free plan: 3,000 steps/day per account — the engine enforces the
+# same number from D1 (WORKFLOW_STEPS_DAILY_LIMIT below) so a mission
+# is refused honestly instead of dying inside the platform quota.
+[[workflows]]
+name = "radar-missions"
+binding = "MISSIONS_WORKFLOW"
+class_name = "MissionWorkflow"
+
 # WATCH checks: every 15 minutes the scheduled() handler runs due active
 # watch targets (free Cron Triggers: 5 triggers per account, min interval
 # 1 minute — one trigger is enough for the whole slice).
@@ -25,4 +45,30 @@ crons = ["*/15 * * * *"]
 # cannot reach private ranges from the edge anyway, and this flag exists
 # solely so Miniflare tests can use a local HTTP fixture server.
 ALLOW_PRIVATE_TARGETS = "false"
-APP_VERSION = "0.1.0-cf1"
+APP_VERSION = "0.4.0-cf4"
+# Daily Workflow step budget enforced by the mission engine (D1
+# step_budget_days). 3000 = the Free plan's Workflows allowance.
+WORKFLOW_STEPS_DAILY_LIMIT = "3000"
+# CF-3 Web Push (VAPID, RFC 8292) — all three are operator-provided;
+# without them the Worker reports push_unconfigured and stores no
+# subscriptions. Generate the pair as documented in
+# apps/cloudflare/README.md ("Web Push (CF-3)"), then:
+#   VAPID_PUBLIC_KEY       -> plain var below (it is public; it is the
+#                             base64url uncompressed P-256 point)
+#   VAPID_SUBJECT          -> plain var below (mailto: or https: URI)
+#   VAPID_PRIVATE_KEY_JWK  -> SECRET, never a var in this file:
+#                             `wrangler secret put VAPID_PRIVATE_KEY_JWK`
+# VAPID_PUBLIC_KEY = ""
+# VAPID_SUBJECT = "mailto:radar@localhost"
+# CF-4 GitHub watch adapter — operator-provided, both optional:
+#   GITHUB_TOKEN         -> SECRET, never a var in this file:
+#                           `wrangler secret put GITHUB_TOKEN`
+#                           Without it GitHub allows 60 core req/h per
+#                           egress IP (shared with other Workers
+#                           tenants); with it 5,000 req/h per token.
+#   GITHUB_HOURLY_BUDGET -> plain var below: the hard local budget the
+#                           D1 guard enforces before spending quota.
+#                           Default 50/h unauthenticated, 4500/h with
+#                           a token. Exhaustion skips checks with an
+#                           audit entry (watch.check_skipped).
+# GITHUB_HOURLY_BUDGET = "50"

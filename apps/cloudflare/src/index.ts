@@ -1,14 +1,51 @@
-import { HttpError, requireApiKey, type ApiKeyContext } from './auth.js';
+import { HttpError, requireApiKey } from './auth.js';
 import { appendAudit, newId, nowIso, verifyAuditChain } from './db.js';
-import { fetchBzp, fetchEli, fetchGdelt, fetchHackerNews, fetchKrs, fetchNbp, type Env } from './providers.js';
+import { selectExecutor } from './executor.js';
+import {
+  createMissionRecord,
+  decideApproval,
+  getStepBudget,
+  loadMission,
+  loadSteps,
+  missionDto,
+  type MissionRow,
+} from './missions.js';
+import {
+  fetchBzp,
+  fetchDaneGovPl,
+  fetchEli,
+  fetchGdelt,
+  fetchGithub,
+  fetchHackerNews,
+  fetchKrs,
+  fetchNbp,
+  fetchSejm,
+  ProviderError,
+  validateWatchTarget,
+  type Env,
+} from './providers.js';
+import { base64UrlDecode, getPushConfig } from './push.js';
 import { runDueChecks, runWatchCheck, type WatchRow } from './watch.js';
 
+export { MissionWorkflow } from './workflow.js';
+export { RateLimiter } from './ratelimit.js';
+
 /**
- * RADAR — Cloudflare edition slice (Stage CF-1).
+ * RADAR — Cloudflare edition (Stages CF-1 + CF-2 + CF-3 + CF-4).
  *
- * The monitoring heart of RADAR as a single Worker:
+ * RADAR's monitoring heart and mission engine as a single Worker:
  *  - scheduled() (Cron Trigger): due WATCH checks -> snapshot/diff/alert;
- *  - fetch(): a small HTTP API authorized by Stage 8 API keys.
+ *  - fetch(): a small HTTP API authorized by Stage 8 API keys;
+ *  - missions (CF-2): D1 mission/step state machine driven by a real
+ *    Workflow (MissionWorkflow, exported below) with a Durable Object
+ *    rate limiter (RateLimiter, exported below) — see src/missions.ts,
+ *    src/executor.ts, src/ratelimit.ts;
+ *  - Web Push (CF-3): VAPID + aes128gcm implemented on WebCrypto in
+ *    src/push.ts (RFC 8292/8291/8188), claim-then-send notifications
+ *    for watch alerts, terminal missions and parked approval steps;
+ *  - watch adapters (CF-4): Sejm proceedings/votings, dane.gov.pl and
+ *    GitHub promoted from registry-only to real watch types, GitHub
+ *    behind a hard D1 hourly budget guard (src/providers.ts).
  *
  * There are NO user sessions in this slice (named degradation): key
  * creation/revocation is out of band (wrangler d1 / the main stack's
@@ -19,20 +56,20 @@ import { runDueChecks, runWatchCheck, type WatchRow } from './watch.js';
 
 export type { Env };
 
-function json(body: unknown, status = 200): Response {
+function json(body: unknown, status = 200, headers: Record<string, string> = {}): Response {
   return new Response(JSON.stringify(body), {
     status,
-    headers: { 'content-type': 'application/json; charset=utf-8' },
+    headers: { 'content-type': 'application/json; charset=utf-8', ...headers },
   });
 }
 
 function errorResponse(e: unknown): Response {
-  if (e instanceof HttpError) return json({ error: { code: e.code, message: e.message } }, e.status);
+  if (e instanceof HttpError) return json({ error: { code: e.code, message: e.message } }, e.status, e.headers ?? {});
   const message = e instanceof Error ? e.message : String(e);
   return json({ error: { code: 'internal_error', message } }, 500);
 }
 
-const WATCH_TYPES = ['url', 'rss', 'krs', 'eli', 'bzp', 'gdelt', 'nbp', 'hackernews'] as const;
+const WATCH_TYPES = ['url', 'rss', 'krs', 'eli', 'bzp', 'gdelt', 'nbp', 'hackernews', 'sejm', 'dane-gov-pl', 'github'] as const;
 
 function watchDto(w: WatchRow & Record<string, unknown>): Record<string, unknown> {
   return {
@@ -49,6 +86,14 @@ function watchDto(w: WatchRow & Record<string, unknown>): Record<string, unknown
     last_error: w.last_error ?? null,
     created_at: w.created_at,
   };
+}
+
+function safeHost(endpoint: string): string {
+  try {
+    return new URL(endpoint).host;
+  } catch {
+    return 'unknown';
+  }
 }
 
 async function loadWatch(db: D1Database, orgId: string, id: string): Promise<WatchRow & Record<string, unknown>> {
@@ -82,12 +127,23 @@ async function probeSource(env: Env, sourceId: string): Promise<void> {
     case 'hackernews':
       await fetchHackerNews(env, '');
       return;
+    case 'sejm':
+      await fetchSejm(env, '10'); // current term (live-verified 2026-12-14)
+      return;
+    case 'dane-gov-pl':
+      await fetchDaneGovPl(env, 'dataset:1');
+      return;
+    case 'github':
+      // One request through the same budget guard as watch checks —
+      // a probe must never spend quota the guard would refuse.
+      await fetchGithub(env, 'axelgadomski420/RADAR#repo');
+      return;
     default:
       throw new HttpError(400, 'no_probe', `Source '${sourceId}' has no standalone probe; it is verified by watch runs`);
   }
 }
 
-async function handleFetch(req: Request, env: Env): Promise<Response> {
+async function handleFetch(req: Request, env: Env, ctx?: ExecutionContext): Promise<Response> {
   const url = new URL(req.url);
   const path = url.pathname.replace(/\/$/, '') || '/';
   const method = req.method;
@@ -102,9 +158,9 @@ async function handleFetch(req: Request, env: Env): Promise<Response> {
       try {
         const one = await db.prepare('SELECT 1 AS one').first<{ one: number }>();
         const tables = await db
-          .prepare("SELECT COUNT(*) AS n FROM sqlite_master WHERE type = 'table' AND name IN ('watch_targets','snapshots','alerts','api_keys','audit_logs','sources')")
+          .prepare("SELECT COUNT(*) AS n FROM sqlite_master WHERE type = 'table' AND name IN ('watch_targets','snapshots','alerts','api_keys','audit_logs','sources','missions','mission_steps','workflow_templates','step_budget_days','push_subscriptions','provider_budget_hours')")
           .first<{ n: number }>();
-        const ready = one?.one === 1 && (tables?.n ?? 0) === 6;
+        const ready = one?.one === 1 && (tables?.n ?? 0) === 12;
         return json(
           { status: ready ? 'ready' : 'not_ready', db: one?.one === 1, schema_tables: tables?.n ?? 0 },
           ready ? 200 : 503,
@@ -116,13 +172,13 @@ async function handleFetch(req: Request, env: Env): Promise<Response> {
 
     // ---------------------------------------------------------- sources
     if (path === '/v1/sources' && method === 'GET') {
-      await requireApiKey(db, req, 'sources:read');
+      await requireApiKey(env, req, 'sources:read');
       const { results } = await db.prepare('SELECT * FROM sources ORDER BY id ASC').all<Record<string, unknown>>();
       return json({ items: results });
     }
     const verifyMatch = /^\/v1\/sources\/([a-z0-9-]+)\/verify$/.exec(path);
     if (verifyMatch && method === 'POST') {
-      const key = await requireApiKey(db, req, 'sources:write');
+      const key = await requireApiKey(env, req, 'sources:write');
       const sourceId = verifyMatch[1]!;
       const source = await db.prepare('SELECT id FROM sources WHERE id = ?').bind(sourceId).first();
       if (!source) throw new HttpError(404, 'not_found', 'Source not found');
@@ -154,7 +210,7 @@ async function handleFetch(req: Request, env: Env): Promise<Response> {
 
     // ---------------------------------------------------------- watch CRUD
     if (path === '/v1/watch' && method === 'GET') {
-      const key = await requireApiKey(db, req, 'watch:read');
+      const key = await requireApiKey(env, req, 'watch:read');
       const { results } = await db
         .prepare('SELECT * FROM watch_targets WHERE organization_id = ? ORDER BY created_at DESC LIMIT 100')
         .bind(key.organizationId)
@@ -162,16 +218,38 @@ async function handleFetch(req: Request, env: Env): Promise<Response> {
       return json({ items: results.map(watchDto) });
     }
     if (path === '/v1/watch' && method === 'POST') {
-      const key = await requireApiKey(db, req, 'watch:write');
+      const key = await requireApiKey(env, req, 'watch:write');
       const body = (await req.json().catch(() => null)) as Record<string, unknown> | null;
       if (!body) throw new HttpError(400, 'invalid_body', 'JSON body required');
       const type = String(body['type'] ?? '');
-      const targetRef = String(body['target_ref'] ?? '').trim();
+      const rawTargetRef = String(body['target_ref'] ?? '').trim();
       if (!WATCH_TYPES.includes(type as (typeof WATCH_TYPES)[number])) {
         throw new HttpError(400, 'invalid_type', `type must be one of: ${WATCH_TYPES.join(', ')}`);
       }
-      if (!targetRef) throw new HttpError(400, 'invalid_target', 'target_ref is required');
+      if (!rawTargetRef) throw new HttpError(400, 'invalid_target', 'target_ref is required');
+      // CF-4 types validate + normalize their target grammar at
+      // creation (sejm "10"/"10/71", dane-gov-pl "dataset:<id>"/query,
+      // github "owner/repo[#feed]") so a malformed target fails here
+      // with a 400, not at the first cron check.
+      let targetRef = rawTargetRef;
+      try {
+        targetRef = validateWatchTarget(type, rawTargetRef);
+      } catch (e) {
+        if (e instanceof ProviderError) throw new HttpError(400, e.code, e.message);
+        throw e;
+      }
       const scheduleMinutes = Math.max(5, Math.floor(Number(body['schedule_minutes'] ?? 60)) || 60);
+      // GitHub's unauthenticated ceiling is 60 req/h for the whole
+      // edition; a 5-minute composite watch alone would spend 36/h.
+      // The budget guard is the hard stop, this floor is the guardrail
+      // that keeps one watch from starving the rest by default.
+      if (type === 'github' && scheduleMinutes < 15) {
+        throw new HttpError(
+          400,
+          'invalid_schedule',
+          'github watches require schedule_minutes >= 15 (shared 60 req/h unauthenticated budget; see README)',
+        );
+      }
       const thresholdRaw = Number(body['significance_threshold'] ?? 0);
       const threshold = Number.isFinite(thresholdRaw) ? Math.min(1, Math.max(0, thresholdRaw)) : 0;
       const id = newId();
@@ -199,11 +277,11 @@ async function handleFetch(req: Request, env: Env): Promise<Response> {
       const id = watchMatch[1]!;
       const action = watchMatch[2];
       if (method === 'GET' && !action) {
-        const key = await requireApiKey(db, req, 'watch:read');
+        const key = await requireApiKey(env, req, 'watch:read');
         return json(watchDto(await loadWatch(db, key.organizationId, id)));
       }
       if (method === 'GET' && action === 'snapshots') {
-        const key = await requireApiKey(db, req, 'watch:read');
+        const key = await requireApiKey(env, req, 'watch:read');
         await loadWatch(db, key.organizationId, id);
         const { results } = await db
           .prepare('SELECT id, content_hash, summary, fetched_at FROM snapshots WHERE watch_id = ? ORDER BY fetched_at DESC, rowid DESC LIMIT 100')
@@ -212,7 +290,7 @@ async function handleFetch(req: Request, env: Env): Promise<Response> {
         return json({ items: results });
       }
       if (method === 'POST' && (action === 'pause' || action === 'resume')) {
-        const key = await requireApiKey(db, req, 'watch:write');
+        const key = await requireApiKey(env, req, 'watch:write');
         await loadWatch(db, key.organizationId, id);
         const status = action === 'pause' ? 'paused' : 'active';
         await db
@@ -230,13 +308,15 @@ async function handleFetch(req: Request, env: Env): Promise<Response> {
         return json(watchDto(await loadWatch(db, key.organizationId, id)));
       }
       if (method === 'POST' && action === 'check') {
-        const key = await requireApiKey(db, req, 'watch:write');
+        const key = await requireApiKey(env, req, 'watch:write');
         await loadWatch(db, key.organizationId, id);
         const result = await runWatchCheck(env, id);
-        return json(result, result.status === 'error' ? 502 : 200);
+        // skipped = budget guard refused before spending upstream
+        // quota (CF-4): 429, with retry_at in the body.
+        return json(result, result.status === 'error' ? 502 : result.status === 'skipped' ? 429 : 200);
       }
       if (method === 'DELETE' && !action) {
-        const key = await requireApiKey(db, req, 'watch:write');
+        const key = await requireApiKey(env, req, 'watch:write');
         await loadWatch(db, key.organizationId, id);
         await db.prepare('DELETE FROM watch_targets WHERE id = ?').bind(id).run();
         await appendAudit(db, {
@@ -251,9 +331,203 @@ async function handleFetch(req: Request, env: Env): Promise<Response> {
       }
     }
 
+    // ---------------------------------------------------------- missions (CF-2)
+    if (path === '/v1/usage/steps' && method === 'GET') {
+      await requireApiKey(env, req, 'missions:read');
+      return json(await getStepBudget(env));
+    }
+    if (path === '/v1/missions' && method === 'GET') {
+      const key = await requireApiKey(env, req, 'missions:read');
+      const { results } = await db
+        .prepare('SELECT * FROM missions WHERE organization_id = ? ORDER BY created_at DESC LIMIT 100')
+        .bind(key.organizationId)
+        .all<MissionRow>();
+      return json({ items: results.map((m) => missionDto(m)) });
+    }
+    if (path === '/v1/missions' && method === 'POST') {
+      const key = await requireApiKey(env, req, 'missions:write');
+      // Stage 8 idempotency, per-API-key namespace (Stage 8 audit fix):
+      // the stored creation response is replayed verbatim; a unique
+      // race resolves to the stored response, never a 500.
+      const idemKey = req.headers.get('idempotency-key');
+      if (!idemKey || idemKey.length < 8 || idemKey.length > 128) {
+        throw new HttpError(400, 'invalid_idempotency_key', 'Idempotency-Key header is required for mission creation (8-128 chars)');
+      }
+      const endpoint = 'POST /v1/missions';
+      const replay = await db
+        .prepare('SELECT response_status, response_body FROM idempotency_keys WHERE organization_id = ? AND key_id = ? AND idem_key = ? AND endpoint = ?')
+        .bind(key.organizationId, key.keyId, idemKey, endpoint)
+        .first<{ response_status: number; response_body: string }>();
+      if (replay) return json(JSON.parse(replay.response_body) as unknown, replay.response_status);
+      const body = (await req.json().catch(() => null)) as Record<string, unknown> | null;
+      if (!body) throw new HttpError(400, 'invalid_body', 'JSON body required');
+      const { mission, steps } = await createMissionRecord(env, key, {
+        templateKey: typeof body['template_key'] === 'string' ? body['template_key'] : undefined,
+        templateDef: body['template'] ?? undefined,
+        title: typeof body['title'] === 'string' ? body['title'] : undefined,
+        goal: typeof body['goal'] === 'string' ? body['goal'] : undefined,
+        input: (body['input'] ?? {}) as Record<string, unknown>,
+      });
+      const executor = selectExecutor(env);
+      const created = { ...missionDto(mission, steps), executor: executor.kind };
+      await db
+        .prepare(
+          `INSERT INTO idempotency_keys (organization_id, key_id, idem_key, endpoint, response_status, response_body, created_at)
+           VALUES (?, ?, ?, ?, 201, ?, ?) ON CONFLICT (organization_id, key_id, idem_key, endpoint) DO NOTHING`,
+        )
+        .bind(key.organizationId, key.keyId, idemKey, endpoint, JSON.stringify(created), nowIso())
+        .run();
+      const stored = await db
+        .prepare('SELECT response_status, response_body FROM idempotency_keys WHERE organization_id = ? AND key_id = ? AND idem_key = ? AND endpoint = ?')
+        .bind(key.organizationId, key.keyId, idemKey, endpoint)
+        .first<{ response_status: number; response_body: string }>();
+      if (stored && stored.response_body !== JSON.stringify(created)) {
+        // Lost a create race: another request with the same key
+        // committed first. Our mission row exists but was never
+        // started; return the winner's response (Stage 8 semantics).
+        return json(JSON.parse(stored.response_body) as unknown, stored.response_status);
+      }
+      await executor.start(env, mission.id, ctx ? (p) => ctx.waitUntil(p) : undefined);
+      return json(created, 201);
+    }
+    const missionMatch = /^\/v1\/missions\/([0-9a-f-]{36})(?:\/(approve|reject))?$/.exec(path);
+    if (missionMatch) {
+      const missionId = missionMatch[1]!;
+      const action = missionMatch[2];
+      if (method === 'GET' && !action) {
+        const key = await requireApiKey(env, req, 'missions:read');
+        const mission = await loadMission(db, key.organizationId, missionId);
+        const steps = await loadSteps(db, missionId);
+        return json(missionDto(mission, steps));
+      }
+      if (method === 'POST' && (action === 'approve' || action === 'reject')) {
+        const key = await requireApiKey(env, req, 'missions:approve');
+        const body = (await req.json().catch(() => ({}))) as Record<string, unknown>;
+        const result = await decideApproval(
+          env,
+          key,
+          missionId,
+          action === 'approve' ? 'approved' : 'rejected',
+          typeof body['step_key'] === 'string' ? body['step_key'] : undefined,
+        );
+        const executor = selectExecutor(env);
+        const resume = await executor.resume(env, missionId, action === 'approve' ? 'approved' : 'rejected', ctx ? (p) => ctx.waitUntil(p) : undefined);
+        const mission = await loadMission(db, key.organizationId, missionId);
+        const steps = await loadSteps(db, missionId);
+        const dto = missionDto(mission, steps) as Record<string, unknown>;
+        dto['resume'] = { executor: executor.kind, resumed: resume.resumed, ...(resume.error ? { error: resume.error } : {}) };
+        return json(dto);
+      }
+    }
+
+    // ---------------------------------------------------------- push (CF-3)
+    if (path === '/v1/push/config' && method === 'GET') {
+      await requireApiKey(env, req, 'push:read');
+      const config = await getPushConfig(env);
+      return json({
+        configured: config !== null,
+        vapid_public_key: config ? config.publicKey : null,
+        note: config
+          ? 'Web Push is configured (CF edition: VAPID + aes128gcm on WebCrypto, RFC 8292/8291). On iOS, push works only for the web app added to the Home Screen (iOS 16.4+).'
+          : 'push_unconfigured: VAPID keys are not set on this Worker. Generate a P-256 pair and set VAPID_PUBLIC_KEY / VAPID_PRIVATE_KEY_JWK (secret) / VAPID_SUBJECT — see apps/cloudflare/README.md. Subscriptions are refused until then.',
+      });
+    }
+    if (path === '/v1/push/subscriptions' && method === 'GET') {
+      const key = await requireApiKey(env, req, 'push:read');
+      const { results } = await db
+        .prepare('SELECT id, endpoint, user_agent, created_at, updated_at FROM push_subscriptions WHERE organization_id = ? ORDER BY created_at DESC')
+        .bind(key.organizationId)
+        .all<{ id: string; endpoint: string; user_agent: string; created_at: string; updated_at: string }>();
+      // The full endpoint is a delivery capability (RFC 8030) — list
+      // responses expose only its host, exactly like the monolith.
+      return json({
+        items: results.map((r) => ({
+          id: r.id,
+          endpoint_host: safeHost(r.endpoint),
+          user_agent: r.user_agent,
+          created_at: r.created_at,
+          updated_at: r.updated_at,
+        })),
+      });
+    }
+    if (path === '/v1/push/subscriptions' && method === 'POST') {
+      const key = await requireApiKey(env, req, 'push:write');
+      // Monolith parity: without VAPID keys nothing is stored (503).
+      const config = await getPushConfig(env);
+      if (!config) {
+        throw new HttpError(503, 'push_unconfigured', 'Web Push is not configured on this Worker (VAPID keys missing). Subscriptions are not stored.');
+      }
+      const body = (await req.json().catch(() => null)) as Record<string, unknown> | null;
+      if (!body) throw new HttpError(400, 'invalid_body', 'JSON body required');
+      const endpoint = String(body['endpoint'] ?? '');
+      const keys = (body['keys'] ?? {}) as Record<string, unknown>;
+      const p256dh = String(keys['p256dh'] ?? '');
+      const auth = String(keys['auth'] ?? '');
+      let endpointUrl: URL;
+      try {
+        endpointUrl = new URL(endpoint);
+      } catch {
+        throw new HttpError(400, 'invalid_subscription', 'endpoint must be a valid URL');
+      }
+      if (endpointUrl.protocol !== 'https:' && endpointUrl.protocol !== 'http:') {
+        throw new HttpError(400, 'invalid_subscription', 'endpoint must be an http(s) URL');
+      }
+      const p256dhBytes = base64UrlDecode(p256dh);
+      if (!p256dhBytes || p256dhBytes.length !== 65 || p256dhBytes[0] !== 0x04) {
+        throw new HttpError(400, 'invalid_subscription', 'keys.p256dh must be a base64url 65-octet uncompressed P-256 point');
+      }
+      const authBytes = base64UrlDecode(auth);
+      if (!authBytes || authBytes.length < 16) {
+        throw new HttpError(400, 'invalid_subscription', 'keys.auth must be a base64url secret of at least 16 octets');
+      }
+      const now = nowIso();
+      const row = await db
+        .prepare(
+          `INSERT INTO push_subscriptions (id, organization_id, api_key_id, endpoint, p256dh_key, auth_key, user_agent, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT (organization_id, endpoint) DO UPDATE SET
+             p256dh_key = excluded.p256dh_key, auth_key = excluded.auth_key,
+             user_agent = excluded.user_agent, api_key_id = excluded.api_key_id, updated_at = excluded.updated_at
+           RETURNING id`,
+        )
+        .bind(newId(), key.organizationId, key.keyId, endpoint, p256dh, auth, String(body['user_agent'] ?? ''), now, now)
+        .first<{ id: string }>();
+      if (!row) throw new HttpError(500, 'internal_error', 'subscription insert returned no row');
+      await appendAudit(db, {
+        organizationId: key.organizationId,
+        actorType: 'api_key',
+        action: 'push.subscription_upsert',
+        entityType: 'push_subscription',
+        entityId: row.id,
+        metadata: { endpoint_host: safeHost(endpoint) },
+      });
+      return json({ id: row.id, status: 'subscribed' }, 201);
+    }
+    if (path === '/v1/push/unsubscribe' && method === 'POST') {
+      const key = await requireApiKey(env, req, 'push:write');
+      const body = (await req.json().catch(() => null)) as Record<string, unknown> | null;
+      const endpoint = String(body?.['endpoint'] ?? '');
+      if (!endpoint) throw new HttpError(400, 'invalid_body', 'endpoint is required');
+      const res = await db
+        .prepare('DELETE FROM push_subscriptions WHERE organization_id = ? AND endpoint = ?')
+        .bind(key.organizationId, endpoint)
+        .run();
+      return json({ deleted: (res.meta.changes ?? 0) > 0 });
+    }
+    const pushSubMatch = /^\/v1\/push\/subscriptions\/([0-9a-f-]{36})$/.exec(path);
+    if (pushSubMatch && method === 'DELETE') {
+      const key = await requireApiKey(env, req, 'push:write');
+      const res = await db
+        .prepare('DELETE FROM push_subscriptions WHERE organization_id = ? AND id = ?')
+        .bind(key.organizationId, pushSubMatch[1]!)
+        .run();
+      if ((res.meta.changes ?? 0) === 0) throw new HttpError(404, 'not_found', 'Push subscription not found');
+      return json({ deleted: true });
+    }
+
     // ---------------------------------------------------------- alerts
     if (path === '/v1/alerts' && method === 'GET') {
-      const key = await requireApiKey(db, req, 'alerts:read');
+      const key = await requireApiKey(env, req, 'alerts:read');
       const { results } = await db
         .prepare(
           `SELECT a.id, a.watch_id, a.change_type, a.diff, a.status, a.created_at, w.type AS watch_type, w.target_ref
@@ -269,7 +543,7 @@ async function handleFetch(req: Request, env: Env): Promise<Response> {
 
     // ---------------------------------------------------------- audit
     if (path === '/v1/audit/verify' && method === 'GET') {
-      await requireApiKey(db, req, 'audit:read');
+      await requireApiKey(env, req, 'audit:read');
       const verification = await verifyAuditChain(db);
       return json(verification, verification.ok ? 200 : 409);
     }
@@ -281,8 +555,8 @@ async function handleFetch(req: Request, env: Env): Promise<Response> {
 }
 
 export default {
-  async fetch(req: Request, env: Env): Promise<Response> {
-    return handleFetch(req, env);
+  async fetch(req: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
+    return handleFetch(req, env, ctx);
   },
 
   /** Cron Trigger entry point (wrangler.toml [triggers]): run due WATCH
@@ -291,7 +565,9 @@ export default {
     ctx.waitUntil(
       (async () => {
         const summary = await runDueChecks(env);
-        console.log(`radar-cf cron: processed=${summary.processed} alerts=${summary.alerts} errors=${summary.errors}`);
+        console.log(
+          `radar-cf cron: processed=${summary.processed} alerts=${summary.alerts} errors=${summary.errors} skipped=${summary.skipped}`,
+        );
         if (summary.processed > 0) {
           await appendAudit(env.DB, {
             actorType: 'system',

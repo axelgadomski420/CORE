@@ -48,8 +48,8 @@ against the lower value wherever Workflows are involved.
 | Current component | Free-plan collision | Free workaround inside the platform |
 |---|---|---|
 | Password hashing with **scrypt** (`@radar/domain/password.ts`, Node `crypto.scrypt`) | scrypt is not in WebCrypto; a pure-JS/WASM scrypt at production parameters will not fit 10 ms CPU | PBKDF2-HMAC-SHA256 via WebCrypto (hardware-fast, async) with a high iteration count — the count must be benchmarked against the 10 ms CPU budget on the platform (no official cap is published). Sessions in the CF edition should prefer **API keys / passkeys (WebAuthn)** and treat password auth as a degraded path |
-| Web Push payload encryption (AES-128-GCM + ECDH, `web-push` library) | The Node library does not run on Workers; CPU budget is tight but WebCrypto AES-GCM/ECDH are native and fast | Re-implement the RFC 8291/8188 encryption with WebCrypto (small, well-specified); VAPID JWT with ES256 via WebCrypto. Feasible; not yet built in CF-1 |
-| Long missions (multi-step research, provider fan-out) in one request/worker job | 10 ms CPU per invocation (wall-clock waiting on fetch does **not** count as CPU), 50 subrequests per invocation, no long-running process | Decompose into **Workflows steps** (3,000 free steps/day, wall-clock per step unlimited) fed by **Queues** (~3,300 deliveries/day) and Cron Triggers; each step is a fresh 10 ms CPU budget. Total daily throughput is the ceiling, not per-request time |
+| Web Push payload encryption (AES-128-GCM + ECDH, `web-push` library) | The Node library does not run on Workers; CPU budget is tight but WebCrypto AES-GCM/ECDH are native and fast | Re-implement the RFC 8291/8188 encryption with WebCrypto (small, well-specified); VAPID JWT with ES256 via WebCrypto. **Built in CF-3** (`apps/cloudflare/src/push.ts`), proven by independent decryption in tests — see §7 |
+| Long missions (multi-step research, provider fan-out) in one request/worker job | 10 ms CPU per invocation (wall-clock waiting on fetch does **not** count as CPU), 50 subrequests per invocation, no long-running process | Decompose into **Workflows steps** (3,000 free steps/day, wall-clock per step unlimited) fed by **Queues** (~3,300 deliveries/day) and Cron Triggers; each step is a fresh 10 ms CPU budget. Total daily throughput is the ceiling, not per-request time. **Built in CF-2**: one Workflow instance per mission, one engine advance per `step.do`, D1 step budget enforcing the same 3,000/day with reserve-before-start (see §6) |
 | Permanent worker loop polling a PG job queue | No long-running processes exist on Workers | Cron Triggers (≥1 min) + Queues consumers + Workflow instances replace the loop |
 | PostgreSQL `pg_trgm` / full-text / composite FK tenant isolation | D1 is SQLite: no pg_trgm, no composite FKs, no `jsonb` operators | FTS5 (SQLite built-in) for text search; tenant isolation by `organization_id` predicates + tests (same discipline as the CF-1 slice); JSON stored as TEXT with application-side canonicalization |
 | Audit hash chain insert with `SELECT … FOR UPDATE` head lock | D1 has no row locks / pgcrypto | WebCrypto SHA-256 + UNIQUE(prev_hash) constraint + bounded retry (implemented in CF-1, `apps/cloudflare/src/db.ts`) |
@@ -71,7 +71,7 @@ against the lower value wherever Workflows are involved.
 | Model router / AI calls | **Workers AI** free pool + external APIs from Workers | 10,000 Neurons/day total | This is a hard product ceiling: free-tier AI is a daily ration shared by all users, not per-user. BYOK external providers (OpenRouter etc.) remain `unconfigured` without keys, exactly as now |
 | Browser-based fetching (none in core; Browser Rendering was a candidate) | **Browser Run** | 10 browser-minutes/day | Effectively a demo quota — JS-heavy page fetching cannot be a free production path |
 | Logs/observability | **Workers Logs** | 0.5 GB/day, 7-day retention, ingestion stops at the cap | Production debugging on Free is time-boxed by retention |
-| Rate limiting / per-key counters | **Durable Objects (SQLite)** | 100k DO requests/day, shared SQLite pools with D1 class limits | The platform-correct answer; CF-1 keeps a named per-isolate in-memory counter instead |
+| Rate limiting / per-key counters | **Durable Objects (SQLite)** | 100k DO requests/day, shared SQLite pools with D1 class limits | The platform-correct answer — **built in CF-2** (`src/ratelimit.ts`, one DO per API key, atomic fixed-window counter). The CF-1 per-isolate counter remains only as a named fallback for binding-less test envs |
 | SSRF protection with DNS resolution | **URL rules only** (no DNS API in Workers) | — | **Named weakening**: hostname→private-IP rebinding cannot be detected inside a Worker; platform blocks IP-literal fetches and Cloudflare-IP fetches but publishes no RFC-1918 guarantee. See `apps/cloudflare/src/providers.ts` |
 
 ## 4. Verdict — parity is NOT achievable on Free; this is the maximum
@@ -110,12 +110,12 @@ Named degradations of the CF edition (never hidden):
 - No user sessions/passwords in CF-1: API-key auth only; password auth
   would return as PBKDF2 (weaker than scrypt at equal CPU) or passkeys.
 - SSRF guard is URL-rules-only (no DNS pinning/rebinding detection).
-- Rate limiting is per-isolate until a Durable Object counter is built.
+- ~~Rate limiting is per-isolate until a Durable Object counter is built~~ — resolved in CF-2: the counter is a SQLite Durable Object per API key; the per-isolate counter survives only as an explicitly named fallback when the binding is absent (unit-test envs), never in the production config.
 - AI features share one 10k-Neuron daily pool for the whole account.
 - Biała Lista has no CF adapter in CF-1 (the main-stack adapter is
   Node-side; from this VM its host also blocks TLS — from Cloudflare's
   edge the situation may differ, but unverified means unclaimed).
-- Web Push sending is designed (WebCrypto) but not built in CF-1.
+- ~~Web Push sending is designed (WebCrypto) but not built in CF-1~~ — resolved in CF-3: the protocol is implemented on WebCrypto and delivers for watch alerts, terminal missions and approval steps (§7). What remains different from the monolith: subscriptions belong to an API key's organization (there are no user sessions here), and per-event fan-out is capped by the Free plan's subrequest budget (named cap in code, truncation audited).
 - Multi-tenant isolation in D1 rests on `organization_id` predicates
   and tests — SQLite has no composite FKs to enforce it in the schema.
 
@@ -145,3 +145,266 @@ definitions and algorithms; neither pretends to be the other.
 Deploy still needs the owner's Cloudflare account, a real D1 database
 and a domain — see FINAL_READINESS.md (CF gate) and
 docs/runbooks/STAGING.md.
+
+## 6. What CF-2 built (missions + rate-limit counter)
+
+`apps/cloudflare/` grows from the monitoring slice into the mission
+engine, on the same Worker + D1:
+
+- **Missions as Workflows** (`migrations/0003_missions.sql`,
+  `src/missions.ts`, `src/workflow.ts`, `src/executor.ts`): the Core
+  Engine model ported — `workflow_templates` seeded with
+  `company-research` and `market-scan` **as data** (verbatim from the
+  monolith's migration 0004; the DB copy is the runtime source),
+  `missions` + `mission_steps` with the step states
+  queued/running/waiting_approval/blocked/done/failed/dead. The D1
+  rows are the checkpoint: `advanceMission` performs at most one step
+  attempt and persists it before anything else happens, so restarts
+  resume from `mission_steps`, never from memory.
+- **Executor decision — real Workflows, verified locally.** The brief
+  allowed an in-process fallback if Miniflare v5's Workflows support
+  proved immature. It did not: the installed `miniflare@5.20261208.1`
+  ships the full Workflows engine (its type definitions expose the
+  engine service, workflow exporters and instance introspection), the
+  official docs confirm local development support and — decisively
+  for the approval gate — that **an event sent before an instance
+  reaches `waitForEvent` is buffered and delivered when it gets
+  there**. A spike (DO RPC + a two-step Workflow run to `complete`)
+  and then the full suite ran against the real binding:
+  `MissionWorkflow` (one instance per mission, instance id = mission
+  id) calls `advanceMission` inside `step.do`, and approvals resume
+  it via `sendEvent`. The executor abstraction still exists
+  (`src/executor.ts`): production and tests select the Workflow
+  executor; the in-process executor drives the identical engine loop
+  only when the binding is absent, is covered by its own test, and is
+  reported as `executor: 'in-process'` on mission creation so the
+  mode is never ambiguous.
+- **Approval gate parity**: `external_draft` steps (and any step with
+  `requires_approval`) park in `waiting_approval` before any budget
+  consumption or execution. The API records the decision in D1 (the
+  source of truth) and only then wakes the instance; an approved
+  draft step records `drafted: true, sent: false` — nothing is sent,
+  exactly as in the monolith. Rejection blocks the step and the rest
+  of the mission and fails it with `approval_rejected`.
+- **Step budget** (`step_budget_days`): the Free plan's 3,000
+  Workflow steps/day are an **account** limit, so the counter is
+  deliberately account-global, not per-organization. Creation
+  reserves the template's step count atomically (one conditional
+  UPDATE; no partial reservations); first attempts draw the
+  reservation down, retries draw on the day pool; completion/failure
+  releases what is left. A mission that does not fit is refused at
+  creation with `429 step_budget_exhausted` (and mid-run exhaustion
+  parks the mission in `blocked` with the same code) instead of
+  dying inside the platform quota. The limit is env-configurable
+  (`WORKFLOW_STEPS_DAILY_LIMIT`, default 3000); `GET /v1/usage/steps`
+  reports day/limit/reserved/consumed/available.
+- **Rate limiter on a Durable Object** (`src/ratelimit.ts`): one
+  SQLite-backed DO per API key (`idFromName`), fixed 60 s window,
+  per-key limit from the `api_keys` row (600/min default). The
+  increment is a single SQLite `INSERT … ON CONFLICT … RETURNING`
+  inside the single-threaded object — atomic under parallelism
+  (suite proof: 8 parallel requests against a limit of 5 admit
+  exactly 5; the rest get 429 with `Retry-After`). `consume(limit,
+  nowMs)` takes time as a parameter, so the window reset is proven
+  deterministically. Revocation/expiry are still checked in D1 on
+  every request before the DO is consulted.
+- **API**: `POST /v1/missions` (scope `missions:write`, required
+  `Idempotency-Key` with the Stage 8 per-key namespace and stored
+  replay), `GET /v1/missions`, `GET /v1/missions/:id`,
+  `POST /v1/missions/:id/approve|reject` (scope `missions:approve`),
+  `GET /v1/usage/steps` — all mission events in the CF-1 audit hash
+  chain.
+
+Named CF-2 limits/degradations:
+
+- Step **retries consume budget per attempt** (a Workflow `step.do`
+  is the unit the platform counts); the template estimate reserves
+  first attempts only, so a retry-heavy day can still hit the cap —
+  the mission then blocks honestly instead of overrunning it.
+- No backoff sleep between retries in the engine (the monolith's
+  `backoff_ms` is carried in template data but not slept on; Workflow
+  step retries own timing concerns in production, and the checkpoint
+  state — not the delay — is the correctness property).
+- The approval wait uses a 24 h `waitForEvent` timeout that is
+  caught and re-entered; a mission can therefore wait for a decision
+  indefinitely while the instance lives, but completed-instance
+  retention on Free is 3 days — long-parked missions are a rationed
+  resource like everything else here.
+- Provider steps cover the agents the CF adapters can serve
+  (SEARCH→GDELT+HN, BUSINESS→KRS/ELI, MARKET→GDELT+NBP). Any other
+  provider agent fails its step honestly (`no CF provider adapter`)
+  and the mission fails — nothing is faked.
+
+## 7. What CF-3 built (Web Push on WebCrypto)
+
+`apps/cloudflare/src/push.ts` — the Web Push protocol implemented
+from scratch on WebCrypto, because the monolith's `web-push` library
+is Node-only. The implementation was written against the RFC texts
+(verified 2026-12-14, not from memory):
+
+- **VAPID (RFC 8292)**: JWT with header `{"typ":"JWT","alg":"ES256"}`,
+  claims `aud` = the push endpoint's origin (§2, MUST), `exp` 12 h
+  ahead (MUST be ≤ 24 h), `sub` = the configured contact URI;
+  sent as `Authorization: vapid t=<jwt>, k=<base64url public key>`.
+  WebCrypto's ECDSA signature is already the JWS P1363 (R‖S)
+  encoding, so no DER conversion exists to get wrong. The private
+  key is imported from a JWK in env (`VAPID_PRIVATE_KEY_JWK`, a
+  secret); the public key comes from `VAPID_PUBLIC_KEY` or is
+  derived from the JWK's x/y.
+- **Encryption (RFC 8291 + RFC 8188)**: ephemeral P-256 ECDH against
+  the subscription's `p256dh`, then the §3.4 derivation written out
+  as explicit HMAC-SHA-256 steps (PRK_key = HMAC(auth_secret,
+  ecdh_secret); IKM = HMAC(PRK_key, "WebPush: info"‖0x00‖ua_public‖
+  as_public‖0x01); PRK = HMAC(salt, IKM); CEK/NONCE from the
+  "Content-Encoding: aes128gcm"/"nonce" infos) — explicit HMAC
+  instead of `subtle` HKDF, so the code can be audited line-by-line
+  against the RFC pseudocode. Body = RFC 8188 §2.1 header (salt 16 ‖
+  rs=4096 ‖ idlen ‖ 65-octet keyid) + one AES-128-GCM record
+  (plaintext ‖ 0x02).
+- **Data model** (`migrations/0004_push.sql`): `push_subscriptions`
+  owned by the creating key's organization (no user sessions in this
+  edition), plus the monolith's one-shot claim markers ported —
+  `alerts.push_notified_at`, `missions.push_terminal_notified_at`,
+  `mission_steps.push_notified_at`. Every notify path claims its
+  marker with a conditional UPDATE **before** sending, so cron runs,
+  Workflow replays and manual checks can never deliver an event
+  twice.
+- **Events**: new WATCH alert (hooked in `runWatchCheck`, covering
+  both cron and the manual check route), mission done/failed
+  (hooked in the engine's `finalizeMission`), step parked in
+  `waiting_approval` (hooked at the approval gate). Payload is the
+  monolith's minimal `{title, body, type, url}` with generic texts.
+  Delivery is best-effort outside the critical path: 404/410 delete
+  the subscription, other failures are counted and audited
+  (`push.delivered` / `push.subscription_removed` / `push.skipped`),
+  and nothing ever throws into the cron run or Workflow step.
+- **API**: `GET /v1/push/config` (configured state + public key),
+  `POST|GET /v1/push/subscriptions`, `DELETE
+  /v1/push/subscriptions/:id`, `POST /v1/push/unsubscribe` — scopes
+  `push:read`/`push:write`; subscription key material is validated
+  (65-octet uncompressed point, ≥16-octet auth secret); list
+  responses expose only the endpoint host. Without a valid VAPID
+  JWK: config reports unconfigured, subscribe returns 503
+  `push_unconfigured`, sends are skipped with an audit entry —
+  monolith parity.
+- **Proof**: the suite's fake push service captures the raw request;
+  the test verifies the JWT signature with node:crypto against the
+  `k=` key and **decrypts the body with an independent node:crypto
+  implementation of RFC 8291/8188**, recovering the exact payload
+  JSON. That decryptor was additionally cross-checked against the
+  production `web-push` library's own ciphertext (and vice versa)
+  during development, so the WebCrypto implementation is validated
+  against a third-party reference. 410-cleanup, claim-once semantics
+  for all three event types and the unconfigured behaviour are
+  covered; 35/35 Miniflare tests green (15 CF-1 + 12 CF-2 + 8 CF-3).
+
+Named CF-3 limits/degradations:
+
+- **Fan-out cap**: one invocation has 50 subrequests on Free; a
+  single event delivers to at most 40 subscriptions
+  (`MAX_PUSH_SUBSCRIPTIONS_PER_EVENT`), the rest are reported as
+  `truncated` in the audit entry — an organization with more
+  subscriptions than that needs the fan-out moved to a Queue, which
+  is a future slice, not a silent behaviour.
+- **No delivery ordering or retry guarantee**: as in the monolith,
+  a failed delivery is final for that event (the claim marker is
+  already consumed); push services themselves offer no ordering.
+- Push endpoints pass the same URL-level SSRF rules as every other
+  outbound fetch in this edition (public https origins on the
+  default port pass; the named DNS-rebinding caveat of §4 applies
+  here too).
+- The VAPID private key exists only as an env secret; key rotation
+  invalidates existing browser subscriptions' `applicationServerKey`
+  binding operationally (browsers must re-subscribe) — same as any
+  Web Push deployment, stated so it is not discovered by accident.
+
+## 8. What CF-4 built (Sejm / dane.gov.pl / GitHub watch adapters)
+
+The three sources that were registry-only since CF-1 are now real
+watch types (`sejm`, `dane-gov-pl`, `github` — the registry ids),
+on the unchanged snapshot → diff → deduplicated alert → push path.
+Endpoints were live-verified from the RADAR VM on 2026-12-14 before
+any code was written; the adapters were then also smoke-run against
+the live APIs (Sejm term 10: 176 sitting days, latest proceeding 71
+with 145 votings; dane.gov.pl query `powietrze`: 54 datasets; GitHub
+`axelgadomski420/RADAR#repo`: upstream remaining reported).
+
+- **Sejm** (`api.sejm.gov.pl/sejm`): target `"<term>"` fetches the
+  votings index (`/term{n}/votings` → `[{date, proceeding,
+  votingsNum}]`) plus the latest proceeding
+  (`/term{n}/proceedings/{m}` — title, dates, agenda text);
+  `"<term>/<proceeding>"` fetches that proceeding plus all its
+  votings (`/term{n}/votings/{m}` — topic and yes/no/abstain
+  counts). The whole-term `/proceedings` list (~862 KB of agenda
+  HTML) is deliberately never fetched — the index carries the same
+  change signal. Rate-limit headers say `q=60;w=1` (60/s); cron
+  checks are sequential, so no local guard is needed, and a 429
+  still surfaces as `rate_limited`. Unknown term answers `200 []`
+  upstream and is reported as `not_found`; unknown proceeding is a
+  real 404. There is still no verified Senat API — no adapter, no
+  registry row, exactly as in CF-1.
+- **dane.gov.pl** (API 1.4, JSON:API): target `"dataset:<id>"` (bare
+  id normalized) watches one dataset's structured fields
+  (title/modified/resource_modified/resources count/formats —
+  volatile download/view counters excluded so they cannot
+  manufacture alerts); any other text is a catalog search
+  (`q`, `per_page=25`, `sort=-modified`, `<mark>` highlight tags
+  stripped from titles). Unknown dataset id is a 404 →
+  `not_found`. No rate-limit headers were observed upstream; a 429
+  would surface as `rate_limited`.
+- **GitHub** (REST): target `"owner/repo"` watches releases +
+  commits + open issues (3 requests/check; PRs filtered out of the
+  issues feed, author e-mails never stored); a
+  `#releases|#commits|#issues|#repo` suffix narrows to one feed
+  (1 request). Pasted repo URLs are normalized. Targets are
+  validated at creation for all three types (400 `invalid_target`),
+  and GitHub watches require `schedule_minutes >= 15`.
+- **GitHub budget guard** (`provider_budget_hours`, migration 0005):
+  unauthenticated GitHub allows 60 core requests/hour **per egress
+  IP**, and Workers egress IPs are shared with other tenants — the
+  live check showed `x-ratelimit-remaining` moving without our
+  spending, so the upstream bucket is never exclusively ours. The
+  edition therefore enforces its own hard hourly budget in D1
+  (default 50/hour unauthenticated, 4,500/hour with the
+  `GITHUB_TOKEN` secret, `GITHUB_HOURLY_BUDGET` overrides),
+  account-global like the CF-2 step budget because the limit it
+  protects is global. The exact request count is reserved with one
+  conditional UPDATE **before** any upstream call; exhaustion
+  spends nothing, returns `status: 'skipped'` (manual check: 429
+  with `retry_at`), moves the next run to the window reset, and
+  writes a `watch.check_skipped` audit entry. Upstream
+  `x-ratelimit-remaining` is stored in each GitHub snapshot summary
+  as evidence; an upstream 403-with-remaining-0/429 maps to
+  `rate_limited` with `retry_at`, distinct from a local skip.
+  Verify probes (`POST /v1/sources/:id/verify`) exist for all three
+  sources; the GitHub probe spends through the same guard.
+- **Migration 0005** rebuilds `watch_targets` to widen the type
+  CHECK. D1 always enforces foreign keys and
+  `defer_foreign_keys` does not stop `ON DELETE CASCADE` when the
+  parent table is dropped (Cloudflare docs, verified 2026-12-14),
+  so snapshots/alerts are backed up and restored around the swap;
+  the suite re-applies the migration over live data and asserts row
+  counts survive.
+
+Named CF-4 limits/degradations:
+
+- **GitHub unauthenticated monitoring is a ration, not a firehose**:
+  at 50 guarded requests/hour, ~4 composite watches on a 15-minute
+  schedule (or ~16 single-feed watches) exhaust the edition's
+  budget and further checks skip honestly until the next hour. A
+  token (owner decision, secret) lifts this by two orders of
+  magnitude; conditional-request/ETag caching is not implemented
+  (unauthenticated 304s count against the limit anyway).
+- The local budget counts **our** requests only; other tenants on
+  the same egress IP can still exhaust the upstream bucket first —
+  that surfaces as `rate_limited`, never as a fake success.
+- Sejm term watches see the last 25 sitting days plus the latest
+  proceeding's agenda; a retroactive edit to an old proceeding is
+  only caught by a proceeding-specific watch. dane.gov.pl query
+  watches see the 25 most recently modified matches; a new dataset
+  that does not enter that window does not alert.
+- Registry-only sources remain: Wikidata, Wikipedia, EUR-Lex
+  CELLAR, Open-Meteo (connected, no adapter), Common Crawl/RSSHub
+  (unstable), Cloudflare Radar (unconfigured, token + CC BY-NC
+  licensing decision). Next slice by value: adapters for
+  Wikidata/Wikipedia/EUR-Lex, or push fan-out via Queues.

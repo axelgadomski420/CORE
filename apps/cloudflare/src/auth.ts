@@ -1,3 +1,5 @@
+import type { Env } from './providers.js';
+import type { RateLimitResult } from './ratelimit.js';
 import { sha256Hex, timingSafeEqualHex } from './util.js';
 
 /**
@@ -11,11 +13,14 @@ import { sha256Hex, timingSafeEqualHex } from './util.js';
  *  - revoked/expired keys are rejected on every call;
  *  - scopes are per-resource read/write strings (e.g. `watch:read`).
  *
- * Rate limiting difference (named): the main stack counts in-process;
- * here the counter is per-isolate in-memory — a soft guard only. The
- * platform-correct free answer is a Durable Object counter (SQLite DO
- * is available on the Free plan); it is documented in the architecture
- * doc and intentionally not part of this slice.
+ * Rate limiting (Stage CF-2): counted by a SQLite-backed Durable
+ * Object, one object per API key (src/ratelimit.ts) — atomic under
+ * parallel requests, unlike the CF-1 per-isolate counter. The
+ * per-isolate counter remains ONLY as a named fallback for contexts
+ * where the RATE_LIMITER binding is absent (hand-built envs in unit
+ * tests); production wrangler.toml always binds the DO, and the
+ * fallback's 429 message says it is the fallback, so the degradation
+ * is never silent.
  */
 
 export interface ApiKeyContext {
@@ -30,6 +35,7 @@ export class HttpError extends Error {
     public status: number,
     public code: string,
     message: string,
+    public headers?: Record<string, string>,
   ) {
     super(message);
     this.name = 'HttpError';
@@ -54,7 +60,11 @@ interface KeyRow {
 
 const buckets = new Map<string, { count: number; resetAt: number }>();
 
-function consumeRateLimit(keyId: string, limitPerMinute: number): void {
+/** CF-1 per-isolate counter — FALLBACK ONLY, used when the
+ * RATE_LIMITER Durable Object binding is absent (unit-test envs).
+ * Production always binds the DO (wrangler.toml); this path is named
+ * in its error message so it can never pass for the real counter. */
+function consumeRateLimitPerIsolateFallback(keyId: string, limitPerMinute: number): void {
   const now = Date.now();
   let bucket = buckets.get(keyId);
   if (!bucket || bucket.resetAt < now) {
@@ -63,11 +73,30 @@ function consumeRateLimit(keyId: string, limitPerMinute: number): void {
   }
   bucket.count += 1;
   if (bucket.count > limitPerMinute) {
-    throw new HttpError(429, 'rate_limited', 'API key rate limit exceeded (per-isolate counter)');
+    throw new HttpError(429, 'rate_limited', 'API key rate limit exceeded (per-isolate FALLBACK counter — RATE_LIMITER binding missing)', {
+      'retry-after': String(Math.max(1, Math.ceil((bucket.resetAt - now) / 1000))),
+    });
   }
 }
 
-export async function requireApiKey(db: D1Database, req: Request, requiredScope: string): Promise<ApiKeyContext> {
+async function consumeRateLimit(env: Env, keyId: string, limitPerMinute: number): Promise<void> {
+  if (env.RATE_LIMITER) {
+    const stub = env.RATE_LIMITER.getByName(keyId) as unknown as {
+      consume(limit: number, nowMs: number): Promise<RateLimitResult>;
+    };
+    const result = await stub.consume(limitPerMinute, Date.now());
+    if (!result.allowed) {
+      throw new HttpError(429, 'rate_limited', 'API key rate limit exceeded (Durable Object counter)', {
+        'retry-after': String(result.retry_after_seconds),
+      });
+    }
+    return;
+  }
+  consumeRateLimitPerIsolateFallback(keyId, limitPerMinute);
+}
+
+export async function requireApiKey(env: Env, req: Request, requiredScope: string): Promise<ApiKeyContext> {
+  const db = env.DB;
   const header = req.headers.get('authorization');
   if (!header || !header.startsWith('Bearer ')) {
     throw new HttpError(401, 'unauthorized', 'API key required (Authorization: Bearer <key>)');
@@ -86,7 +115,7 @@ export async function requireApiKey(db: D1Database, req: Request, requiredScope:
   if (row.expires_at && new Date(row.expires_at).getTime() < Date.now()) {
     throw new HttpError(401, 'unauthorized', 'API key has expired');
   }
-  consumeRateLimit(row.id, row.rate_limit_per_minute);
+  await consumeRateLimit(env, row.id, row.rate_limit_per_minute);
   const scopes = JSON.parse(row.scopes) as string[];
   if (!scopes.includes(requiredScope)) {
     throw new HttpError(403, 'insufficient_scope', `API key lacks the required scope '${requiredScope}'`);

@@ -689,3 +689,255 @@ błędów produktu nie wykryto — jedyna naprawa dotyczyła harnessu
 | Senat | api.senat.gov.pl: pusta odpowiedź (curl exit 52); brak oficjalnej dokumentacji API | brak wpisu (nie zgadujemy); ewentualnie dane.gov.pl — osobna decyzja |
 
 Wpisy: `apps/cloudflare/migrations/0002_integrations.sql`.
+
+### CF-2: misje jako Workflows + licznik rate-limit na Durable Object (2026-12-14)
+
+Drugi plaster edycji CF, lokalnie, bez pusha/deploya. Szczegóły:
+`docs/CLOUDFLARE_ARCHITECTURE.md` §6.
+
+**Workflows — decyzja z dowodami: PRAWDZIWE, także lokalnie.**
+Zainstalowane `miniflare@5.20261208.1` zawiera pełny silnik Workflows
+(typy pakietu: usługa silnika, `getWorkflowExporters`, introspekcja
+instancji); oficjalne docs potwierdzają wsparcie lokalne oraz
+buforowanie eventów wysłanych przed `waitForEvent` (dostawa przy
+dojściu do waita — brak wyścigu przy approval). Spike (DO RPC +
+dwukrokowy Workflow do statusu `complete`) przeszedł przed pisaniem
+kodu, a cała suita jedzie na prawdziwym bindingu: tworzenie misji
+zwraca `executor: 'workflow'`, approval wznawia instancję przez
+`sendEvent`. Abstrakcja executora istnieje (`src/executor.ts`) —
+executor in-process napędza ten sam silnik wyłącznie przy braku
+bindingu (konteksty unit-testowe), ma własny test i jest jawnie
+raportowany w odpowiedzi tworzenia misji.
+
+**Zbudowano:** migracja `0003_missions.sql` (workflow_templates z
+seedami company-research/market-scan jako DANE — verbatim z migracji
+0004 monolitu; missions + mission_steps ze stanami
+queued/running/waiting_approval/blocked/done/failed/dead;
+step_budget_days; idempotency_keys wg Etapu 8 po audycie — namespace
+per klucz API); silnik `advanceMission` (jedna próba kroku na
+wywołanie, checkpoint w D1 po każdej próbie; kroki providerowe na
+adapterach CF-1: SEARCH→GDELT+HN, BUSINESS→KRS/ELI, MARKET→GDELT+NBP;
+agent bez adaptera = uczciwa porażka kroku); bramka approval —
+external_draft parkuje w waiting_approval PRZED konsumpcją budżetu i
+wykonaniem, decyzja zapisywana w D1 (źródło prawdy) przed sendEvent,
+zatwierdzony draft kończy z `sent: false` (paritet zasady z
+monolitem: nic nie jest wysyłane); budżet kroków — rezerwacja
+szacunku szablonu przed startem (atomowy warunkowy UPDATE), odmowa
+`429 step_budget_exhausted` przy przekroczeniu limitu dnia
+(env `WORKFLOW_STEPS_DAILY_LIMIT`, domyślnie 3000 = Free; licznik
+świadomie globalny dla konta, bo taki jest limit platformy),
+`GET /v1/usage/steps`; licznik rate-limit jako SQLite Durable Object
+per klucz API (atomowy `INSERT … ON CONFLICT … RETURNING` w
+jednowątkowym obiekcie; fallback per-isolate z CF-1 zostaje wyłącznie
+jako nazwany fallback przy braku bindingu, z odrębnym komunikatem
+429); API misji (tworzenie z wymaganym Idempotency-Key i replayem,
+lista/szczegóły, approve/reject ze scope `missions:approve`),
+wszystkie zdarzenia misji w hash-chainie audytu CF-1.
+
+**Testy: 27/27 zielone** (15 CF-1 bez osłabienia + 12 nowych CF-2),
+dwa przebiegi pod rząd, typecheck zielony, `wrangler deploy
+--dry-run` waliduje produkcyjne bindingi (DO + Workflow + D1).
+Nowe scenariusze: company-research do `done` na fixtures (budżet:
+consumed +8, rezerwacja wraca do zera netto), replay idempotencji i
+namespace per klucz (org-b z tą samą wartością nagłówka tworzy własną
+misję market-scan do `done`), izolacja cross-key misji (404 na GET i
+approve), scope 403 dla klucza readonly, approval: parkowanie bez
+wykonania → approve → `done` z `sent:false`; reject → misja `failed`
+(approval_rejected), kroki blocked, nic niewykonane; rate-limit DO:
+8 równoległych żądań przy limicie 5 → dokładnie 5×200 i 3×429 z
+Retry-After; reset okna przy wstrzykniętym czasie (DO RPC);
+odwołany klucz odrzucany mimo licznika; executor in-process do
+`done` na tym samym silniku; wyczerpanie budżetu kroków → 429
+`step_budget_exhausted` i `available: 0` w usage.
+
+**Ograniczenia nazwane:** próby retry konsumują budżet kroków jak
+pierwsze wykonania (rezerwacja pokrywa pierwsze próby; retry dobiera
+z puli dnia, a jej brak blokuje misję uczciwie); brak sleepów
+backoffu między próbami (timing to własność kroków Workflow, nie
+silnika); wait approval to 24-godzinny `waitForEvent` w pętli
+re-enter — misja może czekać bezterminowo za życia instancji, ale
+retencja instancji na Free to 3 dni; providery kroków tylko dla
+agentów z adapterami CF.
+
+**Werdykt CF-2: GO lokalnie.** Następny plaster wg wartości: CF-3 —
+Web Push na WebCrypto (zaprojektowany w CF-1, niezbudowany) albo
+adaptery watch dla źródeł „tylko rejestr" (Sejm proceedings/votings,
+dane.gov.pl, GitHub z budżetem 60/h).
+
+### CF-3: Web Push na WebCrypto (2026-12-14)
+
+Trzeci plaster edycji CF, lokalnie, bez pusha/deploya. Szczegóły:
+`docs/CLOUDFLARE_ARCHITECTURE.md` §7. Zamknięta ostatnia nazwana
+degradacja funkcjonalna rdzenia z CF-1 („push zaprojektowany,
+niezbudowany").
+
+**Protokół od zera na WebCrypto** (`apps/cloudflare/src/push.ts`),
+z detalami zweryfikowanymi w tekstach RFC (2026-12-14), nie z
+pamięci modelu: VAPID (RFC 8292) — JWT ES256 (podpis WebCrypto to
+natywny format JWS P1363 R‖S, bez konwersji DER), nagłówek
+`Authorization: vapid t=…, k=…`, claimy aud = origin endpointu,
+exp +12 h (limit RFC: 24 h), sub z env; szyfrowanie aes128gcm
+(RFC 8291 + 8188) — efemeryczne ECDH P-256 wobec `p256dh`
+subskrypcji, wyprowadzenie kluczy krok w krok wg pseudokodu
+§3.4 RFC 8291 jako jawne wywołania HMAC-SHA-256 (PRK_key =
+HMAC(auth_secret, ecdh_secret); info „WebPush: info"‖0x00‖
+ua_public‖as_public; CEK/NONCE z info „Content-Encoding:
+aes128gcm"/„nonce"‖0x00‖0x01), nagłówek RFC 8188 (salt 16 ‖
+rs=4096 ‖ idlen ‖ keyid 65 B), jeden rekord AES-128-GCM z
+delimitatorem 0x02. Klucz prywatny VAPID jako JWK z env
+(`VAPID_PRIVATE_KEY_JWK` — sekret; `VAPID_PUBLIC_KEY`,
+`VAPID_SUBJECT`); walidacja konfiguracji importuje klucz przy
+odczycie, więc błędny JWK nie przejdzie configu.
+
+**Model i zachowanie (paritet z Etapem 7 monolitu):** migracja
+`0004_push.sql` — `push_subscriptions` należące do organizacji
+klucza API (w edycji CF nie ma sesji użytkownika — nazwana różnica)
+oraz markery claim z 0008: `alerts.push_notified_at`,
+`missions.push_terminal_notified_at`, `mission_steps.push_notified_at`.
+Zdarzenia: nowy alert WATCH (hook w `runWatchCheck` — cron i ręczny
+check), misja done/failed (hook w `finalizeMission`), krok
+zaparkowany w waiting_approval (hook przy bramce approval).
+Claim-then-send warunkowym UPDATE przed wysyłką — replay cronu/
+Workflow/ręczny check nigdy nie dostarcza drugi raz. Payload
+minimalny `{title, body, type, url}` z ogólnymi tekstami (zero
+danych poufnych). 404/410 kasuje subskrypcję; pozostałe błędy są
+liczone i audytowane (`push.delivered`, `push.subscription_removed`,
+`push.skipped`), wysyłka jest best-effort poza ścieżką krytyczną.
+Bez VAPID: config `unconfigured`, subscribe 503, wysyłka pomijana
+z wpisem w audycie — jak w monolicie. API: config/subscribe/list/
+delete/unsubscribe, scopes `push:read`/`push:write`, walidacja
+materiału (punkt 65 B 0x04, auth ≥16 B), listy pokazują tylko host
+endpointu.
+
+**Dowód poprawności (główny):** fałszywy push service w suicie
+przechwytuje surowe żądanie; test (a) weryfikuje podpis JWT
+node:crypto wobec klucza z parametru `k=`, (b) **deszyfruje body
+niezależną implementacją RFC 8291/8188 na node:crypto** i odzyskuje
+dokładny JSON payloadu co do bajta, (c) plaintext nie występuje na
+drucie. Deszyfrator testowy został dodatkowo zweryfikowany
+krzyżowo wobec szyfrogramu produkcyjnej biblioteki `web-push`
+(check developerski poza suitą, w obie strony) — implementacja
+WebCrypto jest więc dowiedziona wobec referencji trzeciej, nie
+tylko wobec własnego deszyfratora.
+
+**Testy: 35/35 zielone** (15 CF-1 + 12 CF-2 bez osłabienia + 8
+nowych CF-3), dwa przebiegi pod rząd; typecheck zielony;
+`wrangler deploy --dry-run` waliduje bindingi (APP_VERSION
+0.3.0-cf3). Nowe scenariusze: config skonfigurowany vs
+unconfigured+503 na instancji bez VAPID; scopes push; walidacja
+materiału subskrypcji i lista bez pełnego endpointu; dostawa
+watch_alert z weryfikacją JWT i deszyfracją; claim-once alerta
+(przy powtórnych przebiegach cron-style); zdarzenia approval i
+terminal misji z dokładnymi payloadami i claim-once; 410 kasuje
+subskrypcję; delete/unsubscribe.
+
+**Ograniczenia nazwane:** fan-out maks. 40 subskrypcji na zdarzenie
+(limit subrequestów Free = 50/invocation; nadwyżka raportowana
+jako `truncated` w audycie — większa skala wymagałaby kolejki,
+osobny plaster); brak gwarancji kolejności i retry dostaw (jak w
+monolicie — marker claim jest już zużyty); endpointy push przechodzą
+te same reguły SSRF co reszta fetcha CF (publiczne originy https
+przechodzą; caveat DNS-rebinding z §11/CF-1 dotyczy też ich);
+rotacja klucza VAPID operacyjnie wymaga ponownych subskrypcji
+przeglądarek (standard Web Push).
+
+**Werdykt CF-3: GO lokalnie.** Następny plaster wg wartości:
+adaptery watch dla źródeł „tylko rejestr" (Sejm proceedings/votings,
+dane.gov.pl, GitHub z budżetem 60/h) albo fan-out push przez Queues
+przy większej liczbie subskrypcji.
+
+### CF-4: adaptery watch Sejm / dane.gov.pl / GitHub (2026-12-14)
+
+Czwarty plaster edycji CF, lokalnie, bez pusha/deploya. Szczegóły:
+`docs/CLOUDFLARE_ARCHITECTURE.md` §8. Trzy źródła „tylko rejestr"
+z CF-1 awansowały na prawdziwe typy watch (`sejm`, `dane-gov-pl`,
+`github` — id z rejestru), na niezmienionej ścieżce
+snapshot → diff → alert z dedupe → push CF-3.
+
+**Żywa weryfikacja przed kodem (2026-12-14, z VM):** Sejm —
+`GET /sejm/term` (kadencja 10 bieżąca), `/sejm/term10/votings`
+(176 dni posiedzeń: date/proceeding/votingsNum),
+`/sejm/term10/proceedings/71` (title/dates/current/agenda HTML),
+`/sejm/term10/votings/71` (145 głosowań z yes/no/abstain);
+nagłówki limitu `q=60;w=1` (60/s); nieznana kadencja → 200 `[]`,
+nieznane posiedzenie → 404; cała lista `/proceedings` to ~862 KB
+HTML agend — świadomie niepobierana. dane.gov.pl API 1.4 —
+`/1.4/datasets?q=powietrze&sort=-modified` (54 wyniki, JSON:API,
+`<mark>` w tytułach), `/1.4/datasets/{id}`, nieznane id → 404,
+brak nagłówków rate-limit. GitHub — `/repos/{o}/{r}`, `/releases`,
+`/commits`, `/issues` (PR-y w feedzie issues do odfiltrowania),
+`/rate_limit` potwierdza core 60/h bez tokenu; `remaining` zmieniał
+się między wywołaniami bez naszego wydatku — egress współdzielony,
+kubełek upstream nigdy nie jest wyłącznie nasz. Po zbudowaniu
+adaptery przeszły też smoke na żywych API (Sejm 10 i 10/71,
+dane.gov.pl zapytanie i dataset:313, GitHub RADAR#repo z
+`upstream_remaining` w summary).
+
+**Zbudowano:** gramatyka targetów walidowana i normalizowana przy
+tworzeniu (400 `invalid_target`; adapter waliduje ponownie) —
+sejm `"<kadencja>"` (indeks głosowań, ostatnie 25 dni + najnowsze
+posiedzenie z agendą) albo `"<kadencja>/<posiedzenie>"` (agenda +
+wszystkie głosowania z liczbami); dane-gov-pl `"dataset:<id>"`
+(pola strukturalne, bez liczników pobrań/wyświetleń — nie mogą
+produkować alertów; diff strukturalny) albo zapytanie (top 25 po
+`-modified`); github `"owner/repo"` (releases+commits+issues,
+3 requesty/check; e-maile autorów nigdy nie zapisywane) albo
+sufiks `#releases|#commits|#issues|#repo` (1 request), wklejony URL
+repo normalizowany, `schedule_minutes >= 15` wymuszane. Twardy
+budżet godzinowy GitHuba w D1 (`provider_budget_hours`, migracja
+0005): rezerwacja dokładnej liczby requestów atomowym warunkowym
+UPDATE **przed** pierwszym wywołaniem upstream; domyślnie 50/h bez
+tokenu (margines pod 60/h/IP), 4500/h z sekretem `GITHUB_TOKEN`
+(upstream 5000/h), override `GITHUB_HOURLY_BUDGET`; licznik
+świadomie globalny dla edycji (limit, który chroni, też jest
+globalny — jak budżet kroków CF-2). Wyczerpanie = zero wydatku
+upstream, status `skipped` (ręczny check 429 z `retry_at`),
+następny run przesunięty na reset okna, wpis audytu
+`watch.check_skipped`, cron liczy `skipped` osobno — nigdy cichy
+sukces. Upstream 403 z remaining=0 / 429 → `rate_limited` z
+`retry_at` (rozróżnialne od lokalnego skipa); `x-ratelimit-remaining`
+zapisywane w summary snapshotu jako dowód. Probe'y verify dla
+trzech źródeł (github przez ten sam guard). Migracja 0005
+przebudowuje `watch_targets` (rozszerzenie CHECK typów) z backupem
+i odtworzeniem snapshots/alerts — na D1 `defer_foreign_keys` nie
+zatrzymuje `ON DELETE CASCADE` przy DROP rodzica (docs CF,
+zweryfikowane 2026-12-14), naiwna przebudowa kasowałaby dzieci;
+suita re-aplikuje migrację na żywych danych i asertuje zachowanie
+wierszy. Rejestr źródeł: `watch_type` ustawiony dla trzech wierszy,
+notatki limitów zaktualizowane.
+
+**Testy: 45/45 zielone** (15 CF-1 + 12 CF-2 + 8 CF-3 bez
+osłabienia + 10 nowych CF-4); typecheck zielony; `wrangler deploy
+--dry-run` waliduje bindingi (APP_VERSION 0.4.0-cf4, 104,57 KiB).
+Nowe scenariusze: walidacja/normalizacja targetów i podłoga
+harmonogramu GitHuba; sejm kadencja baseline→zmiana→alert→dedupe
+i posiedzenie ze zmianą liczby głosów; błędy nieznanej
+kadencji/posiedzenia; dane.gov.pl dataset z diffem strukturalnym,
+zapytanie ze stripowaniem `<mark>`, 404; github composite (PR
+odfiltrowany, brak e-maila w snapshocie, budżet obciążany 3/check);
+wyczerpanie budżetu (429 skipped, zero requestów upstream na
+fixture, audyt, retry_at = reset okna, cron skipped); upstream
+rate-limit i 404; token (nagłówek Authorization, sufit 4500) i
+atomowość rezerwacji przy równoległości (8 prób, limit 5 →
+dokładnie 5); rejestr + probe'y; re-aplikacja migracji 0005.
+
+**Ograniczenia nazwane:** monitoring GitHuba bez tokenu to racja,
+nie strumień — 50 requestów/h na całą edycję to ~4 watchy composite
+co 15 min (albo ~16 jednofeedowych), potem uczciwe skipy do
+następnej godziny; token właściciela podnosi to o dwa rzędy
+wielkości. Lokalny licznik liczy tylko nasze requesty — inni
+tenanci tego samego egress IP mogą wyczerpać kubełek upstream
+wcześniej (wtedy `rate_limited`, nie fałszywy sukces). Brak cache
+ETag/conditional requests (bez tokenu 304 i tak liczy się do
+limitu). Sejm kadencja widzi ostatnie 25 dni posiedzeń + agendę
+najnowszego; wsteczna edycja starego posiedzenia wymaga watcha na
+konkretne posiedzenie. Zapytanie dane.gov.pl widzi 25 ostatnio
+zmodyfikowanych dopasowań. Senat nadal bez zweryfikowanego API —
+bez adaptera i bez wiersza w rejestrze. Registry-only zostają:
+Wikidata, Wikipedia, EUR-Lex CELLAR, Open-Meteo (connected),
+Common Crawl/RSSHub (unstable), Cloudflare Radar (unconfigured).
+
+**Werdykt CF-4: GO lokalnie.** Następny plaster wg wartości:
+adaptery Wikidata/Wikipedia/EUR-Lex (ostatnie connected
+registry-only) albo fan-out push przez Queues. CF-2+CF-3+CF-4
+czekają na wspólną zgodę właściciela na push.

@@ -1,17 +1,22 @@
 import { appendAudit, newId, nowIso } from './db.js';
 import {
   fetchBzp,
+  fetchDaneGovPl,
   fetchEli,
   fetchGdelt,
+  fetchGithub,
   fetchHackerNews,
   fetchKrs,
   fetchNbp,
   fetchRss,
+  fetchSejm,
   fetchWebPage,
+  ProviderError,
   withHealth,
   type Env,
   type WatchContent,
 } from './providers.js';
+import { notifyWatchAlert } from './push.js';
 import { lineDiff, sha256Hex, structuredDiff } from './util.js';
 
 /**
@@ -41,9 +46,14 @@ export interface WatchRow {
 }
 
 export interface WatchCheckResult {
-  status: 'baseline' | 'changed' | 'unchanged' | 'error';
+  /** 'skipped' (CF-4): the check deliberately did not run — a hard
+   * provider budget was exhausted. Distinct from 'error' (the check
+   * ran and failed) and never reported as success; always audited. */
+  status: 'baseline' | 'changed' | 'unchanged' | 'error' | 'skipped';
   alert_id?: string;
   error?: string;
+  /** When a skipped/rate-limited check may retry, when known. */
+  retry_at?: string;
 }
 
 async function fetchWatchContent(env: Env, watch: WatchRow): Promise<WatchContent & { latencyMs?: number }> {
@@ -101,6 +111,31 @@ async function fetchWatchContent(env: Env, watch: WatchRow): Promise<WatchConten
       });
       return r;
     }
+    // CF-4 adapters. Health source ids match the registry rows seeded
+    // in 0002 and promoted to watch types by migration 0005. A GitHub
+    // budget refusal records health 'error' with the budget message —
+    // the registry must show why checks are being skipped.
+    case 'sejm': {
+      const r = await withHealth(env.DB, 'sejm', async () => {
+        const value = await fetchSejm(env, watch.target_ref);
+        return { value, latencyMs: value.latencyMs };
+      });
+      return r;
+    }
+    case 'dane-gov-pl': {
+      const r = await withHealth(env.DB, 'dane-gov-pl', async () => {
+        const value = await fetchDaneGovPl(env, watch.target_ref);
+        return { value, latencyMs: value.latencyMs };
+      });
+      return r;
+    }
+    case 'github': {
+      const r = await withHealth(env.DB, 'github', async () => {
+        const value = await fetchGithub(env, watch.target_ref);
+        return { value, latencyMs: value.latencyMs };
+      });
+      return r;
+    }
     default:
       throw new Error(`unknown watch type: ${watch.type}`);
   }
@@ -153,6 +188,13 @@ export async function runWatchCheck(env: Env, watchId: string): Promise<WatchChe
             entityId: inserted.id,
             metadata: { watch_id: watchId, dedupe_key: dedupeKey },
           });
+          // CF-3: Web Push fan-out for the new alert. Claim-then-send
+          // inside push.ts makes this at-most-once across cron runs,
+          // Workflow replays and manual checks; best-effort — a push
+          // failure never fails the watch check itself.
+          await notifyWatchAlert(env, inserted.id).catch((e: unknown) =>
+            console.error('radar-cf push (watch alert) failed:', e instanceof Error ? e.message : String(e)),
+          );
         }
       } else {
         result = { status: 'changed' };
@@ -165,28 +207,55 @@ export async function runWatchCheck(env: Env, watchId: string): Promise<WatchChe
     return result;
   } catch (e) {
     const message = e instanceof Error ? e.message : String(e);
+    const code = e instanceof ProviderError ? e.code : undefined;
+    const retryAt = e instanceof ProviderError ? e.retryAt : undefined;
+    // A budget/rate-limit refusal must not be retried on the normal
+    // schedule into the same exhausted window: next run is the later
+    // of the schedule and the known reset instant.
+    const effectiveNextRun = retryAt && retryAt > nextRun ? retryAt : nextRun;
     await db
       .prepare('UPDATE watch_targets SET last_run_at = ?, last_error = ?, next_run_at = ? WHERE id = ?')
-      .bind(nowIso(), message.slice(0, 1000), nextRun, watchId)
+      .bind(nowIso(), message.slice(0, 1000), effectiveNextRun, watchId)
       .run();
-    return { status: 'error', error: message };
+    if (code === 'budget_exhausted') {
+      // CF-4: a skipped check is an auditable event, not a silent
+      // no-op — the owner must be able to see that monitoring paused
+      // itself to protect the upstream quota, and when it resumes.
+      await appendAudit(db, {
+        organizationId: watch.organization_id,
+        actorType: 'system',
+        action: 'watch.check_skipped',
+        entityType: 'watch',
+        entityId: watchId,
+        metadata: { type: watch.type, target_ref: watch.target_ref, reason: code, retry_at: retryAt ?? null },
+      }).catch((auditError: unknown) =>
+        console.error('radar-cf audit (watch.check_skipped) failed:', auditError instanceof Error ? auditError.message : String(auditError)),
+      );
+      return { status: 'skipped', error: message, retry_at: retryAt };
+    }
+    return { status: 'error', error: message, ...(retryAt ? { retry_at: retryAt } : {}) };
   }
 }
 
 /** Cron entry point: process due active targets, bounded per run. Each
  * check costs ~1 subrequest (+ D1 calls); 20 targets stay well inside
  * the Free plan's 50 subrequests per invocation. */
-export async function runDueChecks(env: Env, limit = 20): Promise<{ processed: number; alerts: number; errors: number }> {
+export async function runDueChecks(
+  env: Env,
+  limit = 20,
+): Promise<{ processed: number; alerts: number; errors: number; skipped: number }> {
   const { results } = await env.DB
     .prepare("SELECT id FROM watch_targets WHERE status = 'active' AND next_run_at <= ? ORDER BY next_run_at ASC LIMIT ?")
     .bind(nowIso(), limit)
     .all<{ id: string }>();
   let alerts = 0;
   let errors = 0;
+  let skipped = 0;
   for (const row of results) {
     const result = await runWatchCheck(env, row.id);
     if (result.alert_id) alerts += 1;
     if (result.status === 'error') errors += 1;
+    if (result.status === 'skipped') skipped += 1;
   }
-  return { processed: results.length, alerts, errors };
+  return { processed: results.length, alerts, errors, skipped };
 }
