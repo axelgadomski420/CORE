@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { assertMissionTransition } from '@radar/domain';
+import { assertMissionTransition, buildChainedAuditInsert } from '@radar/domain';
 import { agentRegistry } from './contracts.js';
 import { checkAntiRepeat, recordFailure } from './learning.js';
 import { missionPlanSchema, type MissionPlan, type PlanStep } from './planner.js';
@@ -178,26 +178,25 @@ async function transitionMission(db: SqlExecutor, mission: MissionRow, status: s
   mission.status = status;
 }
 
-/** Span-like workflow event in the audit trail (correlation = mission id). */
+/** Span-like workflow event in the audit trail (correlation = mission id).
+ * Uses the shared hash-chained insert (@radar/domain, migration 0010) so
+ * engine events are part of the same tamper-evident chain as API audit. */
 async function logWorkflowEvent(
   db: SqlExecutor,
   mission: MissionRow,
   action: string,
   metadata: Record<string, unknown>,
 ): Promise<void> {
-  await db
-    .query(
-      `INSERT INTO audit_logs (organization_id, user_id, actor_type, action, entity_type, entity_id, metadata)
-       VALUES ($1,$2,'agent',$3,'mission',$4,$5)`,
-      [
-        mission.organization_id,
-        mission.user_id,
-        action,
-        mission.id,
-        JSON.stringify({ correlation_id: mission.id, ...metadata }),
-      ],
-    )
-    .catch(() => undefined); // observability must never break execution
+  const { text, values } = buildChainedAuditInsert({
+    organizationId: mission.organization_id,
+    userId: mission.user_id,
+    actorType: 'agent',
+    action,
+    entityType: 'mission',
+    entityId: mission.id,
+    metadata: { correlation_id: mission.id, ...metadata },
+  });
+  await db.query(text, values).catch(() => undefined); // observability must never break execution
 }
 
 async function recordRun(

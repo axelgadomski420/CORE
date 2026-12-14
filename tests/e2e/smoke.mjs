@@ -386,5 +386,7 @@ r = await call('POST', `/v1/integrations/keys/${smokeKeyId}/revoke`, {}, { 'x-or
 check('stage8 key revoked (200, revoked_at set)', r.status === 200 && r.json.revoked_at !== null, JSON.stringify(r.json).slice(0, 200));
 kr = await keyCall('GET', '/v1/integration/missions', smokeKey);
 check('stage8 revoked key is rejected immediately (401)', kr.status === 401, JSON.stringify(kr.json).slice(0, 200));
+r = await call('GET', '/v1/integrations/audit-chain/verify', undefined, { 'x-organization-id': orgId });
+check('audit hash chain verifies (migration 0010): ok, head matches, chained entries present, no unchained rows after chain start', r.status === 200 && r.json.ok === true && r.json.head_matches === true && r.json.chained_entries > 0 && r.json.unchained_after_chain_start === 0, JSON.stringify(r.json).slice(0, 200));
 
 console.log(`\nE2E SMOKE PASSED: ${steps} steps`);

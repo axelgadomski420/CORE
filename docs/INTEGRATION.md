@@ -47,7 +47,9 @@ POST /v1/integrations/apps/{appId}/keys
 - **Revocation is immediate** (`POST /v1/integrations/keys/{id}/revoke`):
   the next call with a revoked, expired or disabled-app key gets `401`.
 - **Rate limiting is per key** (default 600/min, configurable at
-  creation); exceeding it returns `429 rate_limited`.
+  creation); exceeding it returns `429 rate_limited`. The counter is
+  exact within one API process; running multiple API replicas would
+  multiply the effective limit (the counter is not shared yet).
 - **Usage audit**: every authenticated call updates the key's
   `last_used_at` and `usage_count`; key lifecycle actions are written to
   the organization audit log (the secret itself is never logged).
@@ -84,16 +86,16 @@ generated from the Zod contracts (`GET /v1/openapi.json`).
 
 | Surface | Endpoints | Notes |
 |---|---|---|
-| Workflow | `GET /integration/missions` (cursor page), `POST /integration/missions`, `GET /integration/missions/{id}` | Creation requires the `Idempotency-Key` header and returns a **draft** with the deterministic rule-based plan (provenance `rule_based`); the response `notice` states that approval/start stay with RADAR users. Model enrichment is not applied on this path. |
+| Workflow | `GET /integration/missions` (cursor page), `POST /integration/missions`, `GET /integration/missions/{id}` | Creation requires the `Idempotency-Key` header and returns a **draft** with the deterministic rule-based plan (provenance `rule_based`); the response `notice` states that approval/start stay with RADAR users. Model enrichment is not applied on this path. Idempotency is scoped **per API key**: replaying the same header value with the same key returns the stored response (including under concurrent duplicates — exactly one mission is created), while a different key with the same value creates its own mission. |
 | Task | `GET /integration/missions/{id}/tasks` | Mission steps, read-only. |
 | Verification | `GET /integration/missions/{id}/verification` | Claims with citations + report outcome, read-only. |
 | Agent | `GET /integration/agents` | Versioned agent contracts incl. pyramid tier, read-only. |
 | Search | `POST /integration/search`, `GET /integration/search/{id}` | Real execution over configured providers; provider statuses are returned honestly (unconfigured providers are never faked). |
 | Knowledge | `GET /integration/knowledge/entities?q=` | Own organization only; full-text + trigram (no embeddings). |
-| Watch | `GET /integration/watch`, `POST /integration/watch` | Same validation as the session API. |
+| Watch | `GET /integration/watch`, `POST /integration/watch` | Same validation as the session API, including that a referenced `project_id` must belong to the key's organization (`400 validation_error` otherwise). |
 | Usage | `GET /integration/usage` | Current-month model-call totals + mission cost totals. Budgets are **not** exposed. |
 | Event | `GET /integration/events?type=&cursor=` | Cursor-paginated integration events of the key's organization. |
-| Audit | `GET /integration/audit` | Audit entries of the key's organization only. |
+| Audit | `GET /integration/audit` | Audit entries of the key's organization only. Entries are hash-chained (migration 0010): each entry commits to the previous entry's hash, so post-hoc edits are detectable. Operators verify the chain at `GET /v1/integrations/audit-chain/verify` (session auth, org admin; the chain is global, not per-organization). |
 
 Errors use the standard RADAR envelope:
 `{ "error": { "code", "message", "details", "request_id" } }`.
@@ -130,7 +132,9 @@ Delivery: a `webhook.deliver` job on the existing PostgreSQL queue
 (attempts with exponential backoff; after the job's 5 attempts the
 delivery is dead-lettered). The delivery record (status
 `pending|delivered|failed|dead`, attempts, last HTTP status, last error)
-is visible at `GET /v1/integrations/webhooks/{id}/deliveries`.
+is visible at `GET /v1/integrations/webhooks/{id}/deliveries`. Pausing a
+webhook marks its still-pending deliveries `dead` ('webhook not
+active') at their next attempt — they are not held for resume.
 
 Request format:
 

@@ -375,6 +375,112 @@ Stan uczciwy: bez klucza właściciela adapter jest `unconfigured` (Arena
 pokazuje `verified_docs_unconfigured`), testy przechodzą na fake
 adapterze HTTP; żadne płatne wywołanie nie zostało wykonane.
 
+### 7.8 Audyt Etapu 8 i uzupełnienie braków (poaudytowe, lokalnie bez pushu)
+
+Niezależny audyt kodu Etapu 8 (nie deklaracji): baseline przed zmianami
+226 testów + 4 skip, e2e 96 kroków, `ALL LOCAL CHECKS PASSED`. Po
+naprawach: **238 testów + 4 skip, e2e 97 kroków, build i typecheck
+zielone**.
+
+Zweryfikowane jako poprawne (z dowodami w kodzie/testach):
+
+- **Sekrety kluczy**: sekret wraca wyłącznie w odpowiedzi tworzenia;
+  w bazie tylko hash SHA-256 + prefiks; audyt tworzenia zawiera prefiks
+  i scopes, nigdy sekret; listy używają DTO bez hasha; nic nie loguje
+  nagłówka Authorization. Sekret webhooka: tylko ciphertext AES-256-GCM,
+  pokazywany raz, nieobecny w listach/payloadach (test).
+- **Ogrodzenie powierzchni**: jeden globalny hook `preHandler`
+  rejestrowany w `buildApp` PRZED wszystkimi modułami; pełny inwentarz
+  tras (~127 rejestracji) — kluczem osiągalne jest wyłącznie 13 tras
+  `/v1/integration/*`; żadna trasa nie jest rejestrowana poza
+  `buildApp`. Test audytowy rozszerzono do 32 tras wrażliwych (GET+POST).
+- **Rate limit**: licznik w `requireApiKey` jest w pełni synchroniczny
+  (brak `await` między odczytem a inkrementacją) — atomowy w obrębie
+  procesu Node; test równoległy na granicy: limit 3, 5 równoległych
+  wywołań → dokładnie 3×200 i 2×429. Zastrzeżenie uczciwe: licznik jest
+  per proces (jak circuit breaker z Etapu 6) — wiele replik API
+  mnożyłoby efektywny limit; przeniesienie do bazy to osobna decyzja.
+- **Wygaśnięcie/revoke/wyłączenie aplikacji**: sprawdzane przy każdym
+  wywołaniu w `requireApiKey` (testy: revoke, expiry, disabled app).
+- **Izolacja tenantowa**: wszystkie zapytania powierzchni integracyjnych
+  filtrują `organization_id` klucza; zasoby zagnieżdżone (kroki, claimy)
+  przechodzą przez org-sprawdzone ładowanie misji, a claimy filtrują
+  dodatkowo po organizacji. Audyt dołożył test cross-tenant dla KAŻDEJ
+  powierzchni (misja/kroki/weryfikacja 404 dla obcego klucza, eventy,
+  knowledge, watch, szczegóły searcha).
+- **Webhooki**: podpis HMAC-SHA256 nad `timestamp + '.' + surowe body`
+  dokładnie w tej postaci, w jakiej body jest wysyłane; nagłówki zgodne
+  z kontraktem i helperem SDK (test SDK podpisuje konstrukcją workera
+  przez node:crypto i weryfikuje helperem WebCrypto; test workera
+  przelicza podpis niezależnie); okno anty-replay 300 s po stronie SDK;
+  retry = backoff kolejki (5 s ×2, cap 300 s, jitter), dead-letter po
+  5 próbach (test); SSRF = ten sam `assertPublicUrl` co web-fetch
+  (walidacja po resolve DNS; znany, udokumentowany od Etapu 5 resztkowy
+  TOCTOU bez pinningu DNS); redirecty nigdy nie podążane (3xx = porażka
+  próby); payload minimalny (id/status, approval_id, watch_id/alert_id);
+  fan-out tylko do webhooków własnej organizacji i aktywnej aplikacji.
+  Uwaga operacyjna: dostawy oczekujące w momencie pauzy webhooka są
+  oznaczane `dead` ('webhook not active'), nie czekają na wznowienie.
+
+Znalezione luki i naprawy:
+
+1. **[ŚREDNIA] Wyścig idempotencji** `POST /v1/integration/missions`:
+   sprawdzenie replay odbywało się poza transakcją — dwa równoległe
+   żądania z tym samym `Idempotency-Key` tworzyły misję, a drugie
+   ginęło na PK tabeli `idempotency_keys` z błędem 500 (bez duplikatu
+   misji, ale z błędem zamiast replaya). Naprawa: obsługa 23505 →
+   odczyt i zwrot zapisanego replaya. Dodatkowo przestrzeń idempotencji
+   była per (organizacja, twórca klucza) — dwa klucze tego samego
+   admina odtwarzały sobie odpowiedzi; teraz dyskryminator endpointu
+   zawiera id klucza (przestrzeń per klucz). Testy: współbieżny duplikat
+   → dwa 201 z tym samym id misji i dokładnie jedna misja; drugi klucz
+   z tą samą wartością nagłówka → osobna misja.
+2. **[NISKA] Watch przez klucz API bez walidacji projektu**: obce
+   `project_id` kończyło się 500 z FK zamiast 400 (izolację wymuszał
+   composite FK — brak wycieku, zły kontrakt błędu). Naprawa: walidacja
+   jak na ścieżkach misji/searcha + test (obcy projekt → 400).
+3. **[NISKA] Typy SDK niekompletne** względem DTO serwera: `Mission`
+   bez `plan`/`priority`/`report`, `createMission` bez
+   `requires_approval`, `executeSearch` bez `provider_statuses`.
+   Uzupełnione; fixture testu podpisu ujednolicona co do kształtu body
+   z workerem.
+4. **[LUKA G9 — WDROŻONA] Hash-chain audytu** (migracja 0010):
+   kolumny `seq` (identity), `prev_hash`, `entry_hash` w `audit_logs`
+   oraz tabela `audit_chain_head` z genesis. Wpis:
+   `sha256(prev_hash || '|' || kanoniczna postać pól)` liczony w SQL
+   (pgcrypto) w JEDNYM zapytaniu z `SELECT ... FOR UPDATE` na wierszu
+   head — serializacja współbieżnych zapisów bez przebudowy wywołań.
+   Wszystkie trzy miejsca zapisu audytu używają wspólnego
+   `buildChainedAuditInsert` z `@radar/domain` (API `writeAudit`,
+   silnik `logWorkflowEvent`, learning `recordFailure`). Weryfikacja:
+   `verifyAuditChain` + endpoint operatorski
+   `GET /v1/integrations/audit-chain/verify` (sesja, admin) —
+   przelicza łańcuch z kolumn, sprawdza ciągłość prev_hash, zgodność
+   tipa z head i wykrywa niełańcuchowe wiersze po starcie łańcucha.
+   Wiersze sprzed migracji (NULL) raportowane jako `legacy_entries`,
+   nie jako błąd. Testy: jednostkowe kanonizacji (kolejność kluczy,
+   normalizacja jsonb), integracyjny verify na żywym łańcuchu (wpisy
+   API+silnik+learning), test manipulacji (UPDATE metadata → verify
+   wskazuje dokładny `broken_at_seq`; przywrócenie leczy łańcuch),
+   krok e2e smoke.
+
+Świadomie ODŁOŻONE (decyzja właściciela / większa przebudowa):
+
+- **Budżet routera scope `user`**: ledger `model_calls` nie ma kolumny
+  `user_id`, a jedyny zapis ledgeru jest we wspólnym silniku
+  (`packages/agents/src/engine.ts`) używanym przez API i workera;
+  kontekst użytkownika nie istnieje jednolicie na wszystkich ścieżkach
+  (benchmarki/wywołania systemowe, biegi workera przypisane do
+  właściciela misji). Wdrożenie = migracja ledgeru + przepięcie
+  kontekstu przez silnik/router i guard — przebudowa ścieżki wywołań
+  modeli, nie domknięta zmiana. Stan obecny (nazwany w kodzie nexus.ts):
+  budżety `user` są raportowane w usage, nieegzekwowane w guardzie.
+- **Rate limit kluczy per proces** (jak wyżej) — licznik w bazie to
+  osobna decyzja architektoniczna.
+- Listy knowledge/watch na powierzchni integracyjnej bez paginacji
+  kursorowej (twardy cap 100) — niespójność kosmetyczna z resztą API,
+  bez wpływu na bezpieczeństwo.
+
 ### 8. Plan migracji (kolejność etapów nowego promptu)
 
 Etap 3 CORE ENGINE (ten dokument + kod) → Etap 4 LEARNING ENGINE

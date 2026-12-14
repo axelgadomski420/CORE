@@ -2045,6 +2045,213 @@ describeDb('API integration (real PostgreSQL)', () => {
       });
       expect(unknown.statusCode).toBe(401);
     });
+
+    // ---- Post-Stage-8 audit additions ----
+
+    it('audit: cross-tenant isolation holds on EVERY surface (tasks, verification, events, knowledge, watch, search)', async () => {
+      const a = await register('intaudit-a@example.com');
+      const b = await register('intaudit-b@example.com');
+      const orgA = await orgOf(a.session);
+      const orgB = await orgOf(b.session);
+      const allScopes = [
+        'missions:read', 'missions:write', 'events:read', 'audit:read', 'knowledge:read',
+        'watch:read', 'watch:write', 'search:read', 'search:write', 'usage:read', 'agents:read',
+      ];
+      const keyA = await createAppWithKey(a.session, orgA, allScopes);
+      const keyB = await createAppWithKey(b.session, orgB, allScopes);
+
+      const created = await app.inject({
+        method: 'POST', url: '/v1/integration/missions',
+        headers: { ...keyHeaders(keyA.rawKey), 'idempotency-key': 'audit-surfaces-1' },
+        payload: { goal: 'Powierzchnie audytu etap 8' },
+      });
+      expect(created.statusCode).toBe(201);
+      const missionId = created.json().id as string;
+
+      // Nested resources of A's mission are invisible to B's key.
+      for (const suffix of ['', '/tasks', '/verification']) {
+        const res = await app.inject({ method: 'GET', url: `/v1/integration/missions/${missionId}${suffix}`, headers: keyHeaders(keyB.rawKey) });
+        expect(res.statusCode, suffix).toBe(404);
+      }
+
+      // Events: a fact emitted in A never appears in B's event stream.
+      await db.query(
+        `INSERT INTO integration_events (organization_id, event_type, entity_type, entity_id, dedupe_key, payload)
+         VALUES ($1,'mission.completed','mission',$2,'audit-test:event-1','{}')`,
+        [orgA, missionId],
+      );
+      const eventsB = await app.inject({ method: 'GET', url: '/v1/integration/events', headers: keyHeaders(keyB.rawKey) });
+      expect((eventsB.json().items as Array<{ event_type: string }>).map((e) => e.event_type)).not.toContain('mission.completed');
+      const eventsA = await app.inject({ method: 'GET', url: '/v1/integration/events', headers: keyHeaders(keyA.rawKey) });
+      expect((eventsA.json().items as Array<{ event_type: string }>).map((e) => e.event_type)).toContain('mission.completed');
+
+      // Knowledge: an entity of A is not searchable from B.
+      await db.query(`INSERT INTO entities (organization_id, type, name) VALUES ($1,'company','Audytowa Spółka Testowa')`, [orgA]);
+      const knowB = await app.inject({ method: 'GET', url: '/v1/integration/knowledge/entities?q=Audytowa', headers: keyHeaders(keyB.rawKey) });
+      expect(knowB.json().items).toEqual([]);
+      const knowA = await app.inject({ method: 'GET', url: '/v1/integration/knowledge/entities?q=Audytowa', headers: keyHeaders(keyA.rawKey) });
+      expect((knowA.json().items as Array<{ name: string }>).map((e) => e.name)).toContain('Audytowa Spółka Testowa');
+
+      // Watch: A's watch never lists for B; B's own list is empty.
+      const watch = await app.inject({
+        method: 'POST', url: '/v1/integration/watch', headers: keyHeaders(keyA.rawKey),
+        payload: { type: 'url', target_ref: 'https://example.com/feed', title: 'audit watch', schedule_minutes: 60 },
+      });
+      expect(watch.statusCode).toBe(201);
+      const watchB = await app.inject({ method: 'GET', url: '/v1/integration/watch', headers: keyHeaders(keyB.rawKey) });
+      expect(watchB.json().items).toEqual([]);
+
+      // Search detail: a search executed by A is 404 for B.
+      const search = await app.inject({
+        method: 'POST', url: '/v1/integration/search', headers: keyHeaders(keyA.rawKey),
+        payload: { query: 'audyt powierzchni' },
+      });
+      expect(search.statusCode).toBe(201);
+      const searchB = await app.inject({ method: 'GET', url: `/v1/integration/search/${search.json().id}`, headers: keyHeaders(keyB.rawKey) });
+      expect(searchB.statusCode).toBe(404);
+    });
+
+    it('audit: watch creation via API key rejects a foreign project_id with 400 (not a 500 FK error)', async () => {
+      const a = await register('intaudit-watch@example.com');
+      const b = await register('intaudit-watch-b@example.com');
+      const orgA = await orgOf(a.session);
+      const orgB = await orgOf(b.session);
+      const keyA = await createAppWithKey(a.session, orgA, ['watch:write']);
+      // A project that exists — but in organization B.
+      const headersB = await mutHeaders(b.session, { 'x-organization-id': orgB });
+      const projectB = await app.inject({ method: 'POST', url: '/v1/projects', headers: headersB, payload: { name: 'B project' } });
+      expect(projectB.statusCode).toBe(201);
+      const res = await app.inject({
+        method: 'POST', url: '/v1/integration/watch', headers: keyHeaders(keyA.rawKey),
+        payload: { type: 'url', target_ref: 'https://example.com/x', title: 'x', schedule_minutes: 60, project_id: projectB.json().id },
+      });
+      expect(res.statusCode).toBe(400);
+      expect(res.json().error.code).toBe('validation_error');
+    });
+
+    it('audit: concurrent duplicate mission creation replays instead of 500; idempotency is scoped per key', async () => {
+      const owner = await register('intaudit-idem@example.com');
+      const orgId = await orgOf(owner.session);
+      const key1 = await createAppWithKey(owner.session, orgId, ['missions:write']);
+      const key2 = await createAppWithKey(owner.session, orgId, ['missions:write']);
+      const payload = { goal: 'Idempotencja współbieżna audytu' };
+      const [r1, r2] = await Promise.all([
+        app.inject({ method: 'POST', url: '/v1/integration/missions', headers: { ...keyHeaders(key1.rawKey), 'idempotency-key': 'audit-race-1' }, payload }),
+        app.inject({ method: 'POST', url: '/v1/integration/missions', headers: { ...keyHeaders(key1.rawKey), 'idempotency-key': 'audit-race-1' }, payload }),
+      ]);
+      expect(r1.statusCode).toBe(201);
+      expect(r2.statusCode).toBe(201);
+      expect(r1.json().id).toBe(r2.json().id);
+      // A different key (same org, same creator) with the same
+      // Idempotency-Key value must NOT replay key1's response.
+      const r3 = await app.inject({
+        method: 'POST', url: '/v1/integration/missions',
+        headers: { ...keyHeaders(key2.rawKey), 'idempotency-key': 'audit-race-1' }, payload,
+      });
+      expect(r3.statusCode).toBe(201);
+      expect(r3.json().id).not.toBe(r1.json().id);
+      const count = await db.query<{ n: string }>(
+        `SELECT COUNT(*) AS n FROM missions WHERE organization_id = $1 AND goal = $2`,
+        [orgId, payload.goal],
+      );
+      expect(Number(count.rows[0]!.n)).toBe(2);
+    });
+
+    it('audit: rate limit is exact under parallel load at the boundary', async () => {
+      const owner = await register('intaudit-parallel@example.com');
+      const orgId = await orgOf(owner.session);
+      const limited = await createAppWithKey(owner.session, orgId, ['missions:read'], { rate_limit_per_minute: 3 });
+      const results = await Promise.all(
+        Array.from({ length: 5 }, () =>
+          app.inject({ method: 'GET', url: '/v1/integration/missions', headers: keyHeaders(limited.rawKey) }),
+        ),
+      );
+      expect(results.filter((r) => r.statusCode === 200)).toHaveLength(3);
+      expect(results.filter((r) => r.statusCode === 429)).toHaveLength(2);
+    });
+
+    it('audit: the API-key fence covers the full sensitive surface inventory', async () => {
+      const owner = await register('intaudit-fence@example.com');
+      const orgId = await orgOf(owner.session);
+      const { rawKey } = await createAppWithKey(owner.session, orgId, ['missions:read']);
+      const fencedGet = [
+        '/v1/users/me', '/v1/users/me/activity', '/v1/organizations', '/v1/projects',
+        '/v1/missions', '/v1/agents', '/v1/engine/metrics', '/v1/approvals', '/v1/budgets',
+        '/v1/usage', '/v1/usage/budgets', '/v1/model-policies', '/v1/models', '/v1/model-arena',
+        '/v1/learning/proposals', '/v1/learning/failures', '/v1/learning/memories',
+        '/v1/security/autonomy', '/v1/security/sessions', '/v1/push/config', '/v1/push/subscriptions',
+        '/v1/search', '/v1/searches', '/v1/watch', '/v1/knowledge/entities', '/v1/templates',
+        '/v1/alerts', '/v1/providers', '/v1/status/providers',
+        '/v1/integrations/apps', '/v1/integrations/audit-chain/verify',
+      ];
+      for (const url of fencedGet) {
+        const res = await app.inject({ method: 'GET', url, headers: keyHeaders(rawKey) });
+        expect(res.statusCode, url).toBe(403);
+        expect(res.json().error.code, url).toBe('api_key_surface_forbidden');
+      }
+      const fencedPost = ['/v1/missions', '/v1/approvals/some-id/decide', '/v1/security/kill-switch', '/v1/integrations/apps'];
+      for (const url of fencedPost) {
+        const res = await app.inject({ method: 'POST', url, headers: keyHeaders(rawKey), payload: {} });
+        expect(res.statusCode, url).toBe(403);
+        expect(res.json().error.code, url).toBe('api_key_surface_forbidden');
+      }
+    });
+  });
+
+  describe('Post-Stage-8 audit: audit hash chain (migration 0010)', () => {
+    async function orgOf(session: string): Promise<string> {
+      const orgs = await app.inject({ method: 'GET', url: '/v1/organizations', headers: authHeaders(session) });
+      return orgs.json().items[0].id as string;
+    }
+
+    it('chain verifies end-to-end: genesis-seeded head, chained entries from API, engine and learning writers', async () => {
+      const owner = await register('chain-owner@example.com');
+      const orgId = await orgOf(owner.session);
+      const headers = await mutHeaders(owner.session, { 'x-organization-id': orgId });
+      // One more audited action so this org definitely has chained rows.
+      const appRes = await app.inject({ method: 'POST', url: '/v1/integrations/apps', headers, payload: { name: 'Chain App', description: '' } });
+      expect(appRes.statusCode).toBe(201);
+
+      const verify = await app.inject({ method: 'GET', url: '/v1/integrations/audit-chain/verify', headers: authHeaders(owner.session, { 'x-organization-id': orgId }) });
+      expect(verify.statusCode).toBe(200);
+      const v = verify.json();
+      expect(v.ok).toBe(true);
+      expect(v.head_matches).toBe(true);
+      expect(v.broken_at_seq).toBeNull();
+      expect(v.unchained_after_chain_start).toBe(0);
+      expect(v.chained_entries).toBeGreaterThan(0);
+      // Fresh test schema: migrations ran before any audit write, so
+      // there is no legacy prefix.
+      expect(v.legacy_entries).toBe(0);
+
+      const chained = await db.query<{ n: string }>('SELECT COUNT(*) AS n FROM audit_logs WHERE entry_hash IS NOT NULL');
+      expect(Number(chained.rows[0]!.n)).toBe(v.chained_entries);
+      const head = await db.query<{ last_hash: string }>('SELECT last_hash FROM audit_chain_head WHERE id = 1');
+      const tip = await db.query<{ entry_hash: string }>('SELECT entry_hash FROM audit_logs WHERE entry_hash IS NOT NULL ORDER BY seq DESC LIMIT 1');
+      expect(head.rows[0]!.last_hash).toBe(tip.rows[0]!.entry_hash);
+    });
+
+    it('tampering with a stored audit row breaks verification at that seq (and restoring heals it)', async () => {
+      const owner = await register('chain-tamper@example.com');
+      const orgId = await orgOf(owner.session);
+      const target = await db.query<{ seq: string; metadata_text: string }>(
+        'SELECT seq, metadata::text AS metadata_text FROM audit_logs WHERE entry_hash IS NOT NULL ORDER BY seq DESC LIMIT 1',
+      );
+      const seq = target.rows[0]!.seq;
+      const original = target.rows[0]!.metadata_text;
+      await db.query(`UPDATE audit_logs SET metadata = metadata || '{"tampered":true}'::jsonb WHERE seq = $1`, [seq]);
+      const verify = await app.inject({ method: 'GET', url: '/v1/integrations/audit-chain/verify', headers: authHeaders(owner.session, { 'x-organization-id': orgId }) });
+      expect(verify.statusCode).toBe(200);
+      const v = verify.json();
+      expect(v.ok).toBe(false);
+      expect(v.broken_at_seq).toBe(Number(seq));
+      expect(v.reason).toContain('does not recompute');
+      // Restore the exact original jsonb so the shared test database is
+      // left with a valid chain for the suites that run after this one.
+      await db.query('UPDATE audit_logs SET metadata = $2::jsonb WHERE seq = $1', [seq, original]);
+      const healed = await app.inject({ method: 'GET', url: '/v1/integrations/audit-chain/verify', headers: authHeaders(owner.session, { 'x-organization-id': orgId }) });
+      expect(healed.json().ok).toBe(true);
+    });
   });
 });
 

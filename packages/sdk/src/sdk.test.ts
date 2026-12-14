@@ -67,7 +67,16 @@ describe('RadarClient', () => {
 
 describe('verifyRadarWebhookSignature', () => {
   const secret = 'whsec_test_fixture_secret';
-  const rawBody = JSON.stringify({ id: 'evt_1', type: 'mission.completed', data: { mission_id: 'm1' } });
+  // Byte-shaped exactly like the worker's emitted body
+  // ({ id, type, created_at, data } — apps/worker/src/webhooks.ts) and
+  // signed with node:crypto createHmac exactly as the worker signs, so
+  // this test pins the worker<->SDK signature contract from both sides.
+  const rawBody = JSON.stringify({
+    id: 'evt_1',
+    type: 'mission.completed',
+    created_at: '2025-10-09T12:00:00.000Z',
+    data: { mission_id: 'm1', status: 'completed' },
+  });
   const timestamp = '1760000000';
   const signature = `sha256=${createHmac('sha256', secret).update(`${timestamp}.${rawBody}`).digest('hex')}`;
 

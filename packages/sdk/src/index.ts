@@ -48,11 +48,15 @@ export interface Mission {
   project_id: string | null;
   goal: string;
   status: string;
+  /** The deterministic plan (provenance rule_based on the API-key path). */
+  plan: unknown;
   budget_amount: string | null;
   budget_currency: string | null;
   cost_spent: string;
+  priority: number;
   created_at: string;
   finished_at: string | null;
+  report: unknown;
   [key: string]: unknown;
 }
 
@@ -145,7 +149,7 @@ export class RadarClient {
   createMission(
     input: { goal: string; project_id?: string; budget?: { amount: number; currency: string }; autonomy?: number; priority?: number },
     idempotencyKey: string,
-  ): Promise<Mission & { notice?: string }> {
+  ): Promise<Mission & { notice: string; requires_approval: boolean }> {
     return this.request('POST', '/v1/integration/missions', input, { 'idempotency-key': idempotencyKey });
   }
 
@@ -169,7 +173,16 @@ export class RadarClient {
   }
 
   // ---- Search surface ----
-  executeSearch(input: { query: string; project_id?: string }): Promise<{ id: string; status: string; results: number }> {
+  executeSearch(input: {
+    query: string;
+    project_id?: string;
+  }): Promise<{
+    id: string;
+    query: string;
+    status: string;
+    results: number;
+    provider_statuses: Array<{ provider: string; status: string; error: string | null }>;
+  }> {
     return this.request('POST', '/v1/integration/search', input);
   }
 

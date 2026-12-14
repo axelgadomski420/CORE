@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { buildChainedAuditInsert } from '@radar/domain';
 import type { SqlExecutor } from './engine.js';
 
 /**
@@ -234,25 +235,25 @@ export async function recordFailure(db: SqlExecutor, input: RecordFailureInput):
     );
   }
 
-  await db
-    .query(
-      `INSERT INTO audit_logs (organization_id, actor_type, action, entity_type, entity_id, metadata)
-       VALUES ($1,'system','learning.failure_detected','failure',$2,$3)`,
-      [
-        input.organizationId,
-        failureId,
-        JSON.stringify({
-          correlation_id: input.missionId ?? null,
-          fingerprint,
-          agent_id: input.agentId,
-          step_key: input.stepKey,
-          error_class: input.errorClass,
-          created: row.created,
-          occurrence_count: row.occurrence_count,
-        }),
-      ],
-    )
-    .catch(() => undefined); // observability must never break execution
+  // Hash-chained audit insert (@radar/domain, migration 0010) — same
+  // tamper-evident chain as the API and engine writers.
+  const auditInsert = buildChainedAuditInsert({
+    organizationId: input.organizationId,
+    actorType: 'system',
+    action: 'learning.failure_detected',
+    entityType: 'failure',
+    entityId: failureId,
+    metadata: {
+      correlation_id: input.missionId ?? null,
+      fingerprint,
+      agent_id: input.agentId,
+      step_key: input.stepKey,
+      error_class: input.errorClass,
+      created: row.created,
+      occurrence_count: row.occurrence_count,
+    },
+  });
+  await db.query(auditInsert.text, auditInsert.values).catch(() => undefined); // observability must never break execution
 
   return { failureId, fingerprint, created: row.created, occurrenceCount: row.occurrence_count };
 }

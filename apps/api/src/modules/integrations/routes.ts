@@ -12,7 +12,7 @@ import {
 import { encryptSecret, err, generateApiKey, generateWebhookSecret } from '@radar/domain';
 import { agentRegistry, buildPlan, contractToDto } from '@radar/agents';
 import type { FastifyInstance } from 'fastify';
-import { writeAudit } from '../../audit.js';
+import { verifyAuditChain, writeAudit } from '../../audit.js';
 import { requireAuth, resolveOrganization } from '../../auth.js';
 import type { Env } from '../../config.js';
 import { withTransaction, type Db } from '../../db/pool.js';
@@ -333,6 +333,15 @@ export function registerIntegrationRoutes(app: FastifyInstance, db: Db, env: Env
     };
   });
 
+  // ---------- Audit chain (post-Stage-8 audit, migration 0010) ----------
+  // The chain is global (one chain across organizations, like the audit
+  // log itself); verification is an operator action, so it sits on the
+  // session management surface behind the org admin role.
+  app.get('/v1/integrations/audit-chain/verify', { preHandler: requireAuth(db) }, async (req) => {
+    await resolveOrganization(db, req, 'admin');
+    return verifyAuditChain(db);
+  });
+
   // ================= Integration API (API key auth) =================
 
   const missionDto = (m: Record<string, unknown>) => ({
@@ -408,11 +417,18 @@ export function registerIntegrationRoutes(app: FastifyInstance, db: Db, env: Env
       throw err.validation('Idempotency-Key header is required for mission creation (8-128 chars)');
     }
     const body = createMissionSchema.parse(req.body);
-    const replay = await db.query<{ response_status: number; response_body: unknown }>(
-      `SELECT response_status, response_body FROM idempotency_keys
-        WHERE organization_id = $1 AND user_id = $2 AND key = $3 AND endpoint = 'POST /v1/integration/missions'`,
-      [key.organizationId, key.createdBy, idempotencyKey],
-    );
+    // The idempotency namespace is per API KEY (post-Stage-8 audit): the
+    // shared table keys rows by (org, creator user), so the endpoint
+    // discriminator carries the key id — two keys of the same creator
+    // must never replay each other's responses.
+    const endpoint = `POST /v1/integration/missions#key:${key.keyId}`;
+    const findReplay = async () =>
+      db.query<{ response_status: number; response_body: unknown }>(
+        `SELECT response_status, response_body FROM idempotency_keys
+          WHERE organization_id = $1 AND user_id = $2 AND key = $3 AND endpoint = $4`,
+        [key.organizationId, key.createdBy, idempotencyKey, endpoint],
+      );
+    const replay = await findReplay();
     if (replay.rows[0]) {
       reply.status(replay.rows[0].response_status);
       return replay.rows[0].response_body;
@@ -430,7 +446,9 @@ export function registerIntegrationRoutes(app: FastifyInstance, db: Db, env: Env
     // rule_based and nothing is faked.
     const strategy = await getActiveStrategy(db, key.organizationId);
     const plan = buildPlan({ goal: body.goal, strategy: strategy.config, strategyVersion: strategy.version });
-    const dto = await withTransaction(db, async (client) => {
+    let dto: Awaited<ReturnType<typeof buildMissionDto>>;
+    async function buildMissionDto() {
+      return withTransaction(db, async (client) => {
       const inserted = await client.query(
         `INSERT INTO missions (organization_id, project_id, user_id, goal, status, plan, budget_amount, budget_currency, autonomy_level, priority)
          VALUES ($1,$2,$3,$4,'draft',$5,$6,$7,$8,$9) RETURNING *`,
@@ -478,8 +496,8 @@ export function registerIntegrationRoutes(app: FastifyInstance, db: Db, env: Env
       };
       await client.query(
         `INSERT INTO idempotency_keys (organization_id, user_id, key, endpoint, response_status, response_body)
-         VALUES ($1,$2,$3,'POST /v1/integration/missions',201,$4)`,
-        [key.organizationId, key.createdBy, idempotencyKey, JSON.stringify(out)],
+         VALUES ($1,$2,$3,$4,201,$5)`,
+        [key.organizationId, key.createdBy, idempotencyKey, endpoint, JSON.stringify(out)],
       );
       await writeAudit(client, {
         organizationId: key.organizationId,
@@ -490,7 +508,25 @@ export function registerIntegrationRoutes(app: FastifyInstance, db: Db, env: Env
         metadata: { via: 'api_key', key_id: key.keyId, app_id: key.appId, provenance: plan.provenance },
       });
       return out;
-    });
+      });
+    }
+    try {
+      dto = await buildMissionDto();
+    } catch (e) {
+      // Concurrent duplicate (post-Stage-8 audit): a parallel request
+      // with the same Idempotency-Key committed its idempotency row
+      // first; this transaction hit the primary key and rolled back
+      // (no duplicate mission). Replay the winner's stored response
+      // instead of surfacing a 500.
+      if ((e as { code?: string }).code === '23505') {
+        const winner = await findReplay();
+        if (winner.rows[0]) {
+          reply.status(winner.rows[0].response_status);
+          return winner.rows[0].response_body;
+        }
+      }
+      throw e;
+    }
     reply.status(201);
     return dto;
   });
@@ -656,6 +692,16 @@ export function registerIntegrationRoutes(app: FastifyInstance, db: Db, env: Env
     const body = createWatchSchema.parse(req.body);
     if (body.type !== 'registry_nip' && !/^https?:\/\//i.test(body.target_ref)) {
       throw err.validation('Watch target for url/rss must be an http(s) URL');
+    }
+    // Post-Stage-8 audit: validate the project reference like the
+    // mission/search paths do — a foreign project id used to surface as
+    // a 500 from the composite FK instead of a clean 400.
+    if (body.project_id) {
+      const project = await db.query('SELECT id FROM projects WHERE organization_id = $1 AND id = $2', [
+        key.organizationId,
+        body.project_id,
+      ]);
+      if (!project.rows[0]) throw err.validation('Project does not exist in this organization');
     }
     const inserted = await db.query(
       `INSERT INTO watches (organization_id, user_id, project_id, type, target_ref, title, schedule_minutes, significance_threshold)
