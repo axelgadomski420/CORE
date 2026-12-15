@@ -78,6 +78,30 @@ export interface Env {
   ZADARMA_API_KEY?: string;
   ZADARMA_API_SECRET?: string;
   ZADARMA_BASE_URL?: string;
+  // CF-20: Stripe payments (secret key + webhook secret are Worker
+  // secrets; price ids are deploy-time vars — never in the repo when
+  // they identify a live account) and the declared admin identity.
+  STRIPE_SECRET_KEY?: string;
+  STRIPE_WEBHOOK_SECRET?: string;
+  STRIPE_PRICE_AGENT?: string;
+  STRIPE_PRICE_PACK?: string;
+  STRIPE_BASE_URL?: string;
+  ADMIN_EMAIL?: string;
+  /** CF-21: GUS BIR (REGON) registry for the ecosystem registration
+   * auto-fill (pattern ported from SALDO). GUS_BIR_KEY is a SECRET
+   * (`wrangler secret put GUS_BIR_KEY`) — the production key is free
+   * on request to regon_bir@stat.gov.pl. Absent = the lookup honestly
+   * reports gus_unconfigured and the form falls back to manual entry.
+   * GUS_BIR_ENV='test' selects the public GUS test environment (2014
+   * snapshot, public test key from the BIR instruction) — never set
+   * in production. GUS_BIR_URL overrides the service address (tests).
+   * VAT_WHITELIST_BASE_URL overrides the MF white-list API base
+   * (default https://wl-api.mf.gov.pl/api; the white list needs no
+   * key). */
+  GUS_BIR_KEY?: string;
+  GUS_BIR_ENV?: string;
+  GUS_BIR_URL?: string;
+  VAT_WHITELIST_BASE_URL?: string;
   ALLOW_PRIVATE_TARGETS?: string;
   APP_VERSION?: string;
   // CF-3 Web Push (VAPID, RFC 8292 — see src/push.ts). The public key
@@ -183,6 +207,10 @@ export interface Env {
   GOOGLE_CLOUD_API_KEY?: string;
   GOOGLE_STT_BASE_URL?: string;
   GOOGLE_TTS_BASE_URL?: string;
+  /** Optional override of CORE's server voice. Default (owner
+   * decision 2026-12-15, ECOSYSTEM_IDENTITY.md §8): the Polish
+   * MALE voice pl-PL-Wavenet-G — CORE speaks male; HALO is the
+   * female secretary voice. */
   GOOGLE_TTS_VOICE?: string;
   GOOGLE_TTS_LANGUAGE?: string;
   /** CF-11 operator base-URL overrides for the chat destinations

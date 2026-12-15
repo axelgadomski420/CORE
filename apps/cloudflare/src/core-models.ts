@@ -115,7 +115,7 @@ export function buildCoreSystemPrompt(mode: 'voice' | 'text'): string {
   if (mode === 'voice') {
     return [
       ...common,
-      'Tryb głosowy: odpowiadaj w 1-3 konkretnych zdaniach. Nie czytaj na głos list punktowanych, tabel ani znaków interpunkcyjnych. Jedna myśl na zdanie.',
+      'Tryb głosowy (rozmowa jak przez telefon): odpowiadaj w 1-3 konkretnych zdaniach, ale krótkich — każde do około 20 słów, jedna myśl na zdanie. Zero list punktowanych, tabel i żargonu; nie czytaj na głos znaków interpunkcyjnych. Mów tak, żeby dało się wszystko zrozumieć bez patrzenia na ekran.',
     ].join(' ');
   }
   return [

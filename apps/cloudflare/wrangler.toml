@@ -121,7 +121,7 @@ crons = ["*/15 * * * *", "30 1 * * *"]
 # cannot reach private ranges from the edge anyway, and this flag exists
 # solely so Miniflare tests can use a local HTTP fixture server.
 ALLOW_PRIVATE_TARGETS = "false"
-APP_VERSION = "0.20.0-cf10-reliability-wired"
+APP_VERSION = "0.22.0-cf21-dzien-dobry"
 # CF-12 global D1 write governor (src/governor.ts). Default in code:
 # 90000 = the Free plan's 100,000 rows written/day minus a 10% margin.
 # D1_WRITES_DAILY_LIMIT = "90000"
@@ -239,6 +239,18 @@ WORKFLOW_STEPS_DAILY_LIMIT = "3000"
 #                         absent = provisioning 'unconfigured')
 #   ZADARMA_BASE_URL   -> plain var, default https://api.zadarma.com
 #                         (tests point it at the local fixture).
+# CF-21 GUS BIR (REGON) — sekret Workera, NIE zmienna w tym pliku:
+#   GUS_BIR_KEY        -> `wrangler secret put GUS_BIR_KEY`
+#                         (bezpłatny klucz produkcyjny: wniosek na
+#                         regon_bir@stat.gov.pl; bez niego lookup
+#                         zwraca uczciwy status gus_unconfigured,
+#                         a formularz rejestracji działa ręcznie)
+#   GUS_BIR_ENV        -> plain var 'test' = publiczne środowisko
+#                         testowe GUS (klucz publiczny, migawka
+#                         2014) — NIGDY na produkcji.
+#   GUS_BIR_URL        -> plain var: nadpisanie adresu usługi (testy).
+#   VAT_WHITELIST_BASE_URL -> plain var, default
+#                         https://wl-api.mf.gov.pl/api (bez klucza).
 # CF-5 watch adapters — all optional operator vars:
 #   WIKIDATA_BASE_URL   -> default https://www.wikidata.org
 #   WIKIPEDIA_API_URL   -> URL template with {lang},

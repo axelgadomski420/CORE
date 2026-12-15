@@ -19,84 +19,221 @@
 </header>
 <nav>
   <button data-view="chat" class="on">Rozmowa</button>
-  <button data-view="mission">Mission Control</button>
-  <button data-view="approvals">Potwierdzenia</button>
-  <button data-view="counter">Licznik</button>
-  <button data-view="integrations">Integracje</button>
-  <button data-view="memory">Pamięć i logi</button>
-  <button data-view="dreams">Sny i brief</button>
-  <button data-view="settings">Ustawienia</button>
-  <button data-view="admin">Panel admina</button>
+  <button id="btnMore" title="Wszystkie pozostałe widoki">Więcej</button>
 </nav>
 <main>
+  <!-- ============================================ Dzień dobry: powitanie (CF-21) -->
+  <section class="view" id="view-welcome">
+    <h2 class="view-title">Dzień dobry</h2>
+    <p class="day-thing">CORE to mózg ekosystemu: na nim stoją SALDO (finanse i księgowość) i Halo (sekretarka głosowa). Jedno konto działa we wszystkich aplikacjach — zakładasz je raz, tutaj.</p>
+    <div class="card">
+      <b>Zacznijmy od konta ekosystemu</b>
+      <p class="meta">Rejestracja pyta tylko o to, co potrzebne do umów. Po NIP-ie sami pobierzemy nazwę i adres z rejestru GUS — nie musisz przepisywać tego, co rejestr już wie.</p>
+      <div class="row" style="margin-top:10px">
+        <button class="act" id="btnGoRegister">Załóż konto</button>
+        <button class="ghost" id="btnGoLogin">Mam już konto — loguję się</button>
+      </div>
+      <p class="meta" style="margin-top:10px">Właściciel aplikacji wchodzi jak dotąd: osobistym linkiem startowym albo kluczem w Ustawieniach (widok „Więcej").</p>
+    </div>
+  </section>
+
+  <!-- ============================================ Rejestracja ekosystemu (CF-21) -->
+  <section class="view" id="view-register">
+    <h2 class="view-title">Załóż konto ekosystemu</h2>
+    <p class="day-thing">Te dane podajesz raz — dla CORE, SALDO i Halo naraz.</p>
+    <div class="card">
+      <b>Zakładam konto jako:</b>
+      <div class="row" style="margin-top:10px">
+        <button class="act" id="btnModeFirma">Firma</button>
+        <button class="ghost" id="btnModeOsoba">Osoba prywatna</button>
+      </div>
+      <label id="subjectTypeWrap">Rodzaj firmy
+        <select id="regSubjectType"><option value="jdg">Jednoosobowa działalność (JDG)</option><option value="spolka">Spółka</option><option value="fundacja">Fundacja</option></select>
+      </label>
+      <p class="meta" id="modeNote">Firma występuje w rejestrze GUS — po NIP-ie pobierzemy nazwę i adres sami.</p>
+    </div>
+    <div class="card" id="entityFields">
+      <label>Numer NIP firmy albo działalności — po nim pobierzemy resztę z rejestru</label>
+      <div class="row">
+        <input id="regNip" class="grow" inputmode="numeric" autocomplete="off" placeholder="np. 5261040828">
+        <button class="act" id="btnNipLookup">Pobierz dane z rejestru</button>
+      </div>
+      <p class="meta" id="nipStatus">Możesz też pominąć NIP i wpisać wszystko ręcznie.</p>
+      <p class="meta" id="vatStatus" hidden></p>
+      <label>Nazwa podmiotu</label>
+      <input id="regName" class="grow" autocomplete="organization" placeholder="nazwa z rejestru">
+      <p class="meta" id="regNameSource" hidden></p>
+      <label>Adres (ulica i numer, kod pocztowy, miejscowość)</label>
+      <input id="regAddress" class="grow" autocomplete="street-address" placeholder="adres siedziby">
+      <label>Osoba reprezentująca (kto podpisuje umowy)</label>
+      <input id="regRep" class="grow" placeholder="np. imię i nazwisko właściciela albo prezesa">
+    </div>
+    <div class="card" id="privateFields" hidden>
+      <label>Imię i nazwisko</label>
+      <input id="regNamePriv" class="grow" autocomplete="name" placeholder="Twoje imię i nazwisko">
+      <label>Ulica</label>
+      <input id="regStreet" class="grow" autocomplete="address-line1" placeholder="ulica zamieszkania">
+      <label>Numer domu / lokalu</label>
+      <input id="regHouse" class="grow" autocomplete="address-line2" placeholder="np. 12 / 4">
+      <div class="row">
+        <div class="grow"><label>Kod pocztowy</label><input id="regPostal" class="grow" autocomplete="postal-code" placeholder="np. 00-001"></div>
+        <div class="grow"><label>Miejscowość</label><input id="regCity" class="grow" autocomplete="address-level2" placeholder="miejscowość"></div>
+      </div>
+      <label>Adres korespondencyjny (opcjonalnie — tylko jeśli inny niż zamieszkania)</label>
+      <input id="regCorr" class="grow" placeholder="zostaw puste, jeśli ten sam">
+      <label>PESEL (opcjonalnie)</label>
+      <input id="regPesel" class="grow" inputmode="numeric" autocomplete="off" placeholder="możesz zostawić puste">
+      <p class="meta">Po co prosimy o PESEL? Tylko po to, żeby jednoznacznie potwierdzić, że to Ty, przy umowach i dokumentach, które tego wymagają. Jest dobrowolny: bez niego konto działa tak samo, a gdy PESEL będzie naprawdę potrzebny, poprosimy o niego wtedy — nie teraz na zapas.</p>
+    </div>
+    <div class="card">
+      <label>Adres e-mail — Twój login w całym ekosystemie</label>
+      <input id="regEmail" class="grow" type="email" autocomplete="email" placeholder="np. ty@twojadomena.pl">
+      <label>Telefon</label>
+      <input id="regPhone" class="grow" type="tel" autocomplete="tel" placeholder="np. +48 600 000 000">
+      <label>Hasło (co najmniej 10 znaków)</label>
+      <input id="regPassword" class="grow" type="password" autocomplete="new-password" placeholder="hasło do konta ekosystemu">
+      <p class="meta" style="margin-top:10px">Szybciej przez konto Google albo Apple — <b>jeszcze niedostępne</b> (status: unconfigured; przyciski pojawią się, gdy podłączymy logowanie OAuth — na razie konto zakładasz e-mailem, bez udawania).</p>
+    </div>
+    <div class="card">
+      <b>Zgody i dokumenty</b>
+      <p class="meta">Te same teksty co w zakładce „RODO i prawo" (pakiet prawny, wersja <span id="legalVersion">0.1</span>). Każda zgoda jest osobna; zgoda marketingowa jest dobrowolna i niczego nie warunkuje. Dokument otworzysz dotykając jego nazwy.</p>
+      <div id="regConsents"></div>
+      <div class="row" style="margin-top:10px"><button class="act" id="btnRegister">Załóż konto ekosystemu</button><span class="meta" id="regMsg"></span></div>
+    </div>
+  </section>
+
+  <!-- ============================================ Logowanie kontem ekosystemu (CF-21) -->
+  <section class="view" id="view-login">
+    <h2 class="view-title">Logowanie</h2>
+    <p class="day-thing">To samo konto działa w CORE, SALDO i Halo.</p>
+    <div class="card">
+      <label>Adres e-mail</label>
+      <input id="loginEmail" class="grow" type="email" autocomplete="email" placeholder="Twój e-mail z rejestracji">
+      <label>Hasło</label>
+      <input id="loginPassword" class="grow" type="password" autocomplete="current-password" placeholder="hasło do konta ekosystemu">
+      <div class="row" style="margin-top:10px"><button class="act" id="btnLogin">Zaloguj się</button><span class="meta" id="loginMsg"></span></div>
+      <p class="meta" style="margin-top:10px">Nie masz jeszcze konta? <button class="ghost" id="btnGoRegister2">Załóż konto ekosystemu</button></p>
+    </div>
+  </section>
+
+  <!-- ============================================ Samouk „Na dzień dobry" (CF-21) -->
+  <section class="view" id="view-greeting">
+    <!-- CF-22 HOOK: the WOW welcome animation (UI_SYSTEM.md §11 — the
+         signature line connecting SALDO–CORE–HALO) mounts in
+         #greetingMoment, between registration success and the
+         tutorial. In CF-21 this state is intentionally static. -->
+    <h2 class="view-title">Dzień dobry!</h2>
+    <div class="card" id="greetingMoment">
+      <p class="day-thing" id="greetingText">Twoje konto ekosystemu jest gotowe.</p>
+      <p>Od teraz jednym kontem wchodzisz do całego ekosystemu: <b>CORE</b> — mózg, który Cię zna i uczy się co godzinę; <b>SALDO</b> — finanse i księgowość; <b>HALO</b> — sekretarka głosowa. Najpierw pokażę Ci CORE krok po kroku, po ludzku.</p>
+      <p class="meta">SALDO · CORE · HALO — jedno konto, jeden ekosystem.</p>
+    </div>
+    <button class="act big" id="btnGreetStart">Zacznij poznawać CORE</button>
+    <button class="ghost big" id="btnGreetLater">Później — idę od razu do aplikacji</button>
+  </section>
+
+  <section class="view" id="view-tutorial">
+    <h2 class="view-title" id="tutTitle">Na dzień dobry</h2>
+    <p class="day-thing" id="tutBody"></p>
+    <div class="card">
+      <div class="meta" id="tutDots" aria-label="Postęp samouczka"></div>
+      <div class="row" style="margin-top:10px">
+        <button class="ghost" id="btnTutShow" hidden>Pokaż mi</button>
+        <button class="act" id="btnTutNext">Dalej</button>
+        <button class="ghost" id="btnTutSkip">Pomiń samouczek</button>
+      </div>
+      <p class="meta">Samouczek możesz pominąć w każdej chwili — wrócisz do niego z widoku „Więcej". Postęp zapisuje się na Twoim koncie.</p>
+    </div>
+  </section>
+
   <!-- ============================================ Centrum Komend i Głosu -->
   <section class="view on" id="view-chat">
-    <div class="card">
-      <div class="row">
-        <button class="act" id="btnSession">Nowa sesja</button>
-        <label class="inline">Tryb
-          <select id="modeSel"><option value="text">tekst</option><option value="voice">głos</option></select>
-        </label>
-        <label class="inline">Typ rozmowy (pula minut)
-          <select id="callTypeSel"><option value="">auto (z kanału)</option><option value="landline">stacjonarna</option><option value="mobile">komórkowa</option></select>
-        </label>
-        <label class="inline">Aplikacja (app_key)
-          <select id="appKeySel"><option value="*">* (wszystkie)</option></select>
-        </label>
-        <label class="inline">Rozmówca (subject_key)
-          <select id="subjectSel"><option value="">— wszyscy —</option></select>
-        </label>
-        <button class="ghost" id="btnEnd" disabled>Zakończ sesję</button>
-        <span class="meta" id="sessionInfo">brak aktywnej sesji</span>
-      </div>
-      <div class="row" style="margin-top:8px">
-        <label class="inline"><input type="checkbox" id="wakeLockChk"> Utrzymuj ekran aktywny podczas sesji głosowej (Wake Lock)</label>
-        <span class="meta" id="wakeNote"></span>
-      </div>
-      <div class="sig-wrap">
+    <h2 class="view-title">Rozmowa z CORE</h2>
+    <p class="day-thing" id="dayThing"></p>
+    <div class="sig-wrap sig-solo">
         <canvas id="sigChat" class="sig" role="img" aria-label="Żywa linia sygnału mózgu CORE — kształt rysowany z prawdziwych danych Mission Control"></canvas>
-        <div class="sig-state" id="sigChatState">linia sygnału: oczekiwanie na dane Mission Control…</div>
+        <div class="sig-state" id="sigChatState">Linia sygnału CORE</div>
+      </div>
+    <div class="card call-hero">
+      <button id="btnCall" class="call-orb-btn" aria-label="Zadzwoń do CORE — rozmowa głosowa w aplikacji">
+        <svg viewBox="0 0 24 24" width="40" height="40" fill="currentColor" aria-hidden="true"><path d="M6.62 10.79c1.44 2.83 3.76 5.14 6.59 6.59l2.2-2.2c.27-.27.67-.36 1.02-.24 1.12.37 2.33.57 3.57.57.55 0 1 .45 1 1V20c0 .55-.45 1-1 1-9.39 0-17-7.61-17-17 0-.55.45-1 1-1h3.5c.55 0 1 .45 1 1 0 1.25.2 2.45.57 3.57.11.35.03.74-.25 1.02l-2.2 2.2z"/></svg>
+      </button>
+      <div class="grow">
+        <b>Zadzwoń do CORE</b>
+        <p class="meta" style="margin:4px 0 0">Rozmowa głosowa w aplikacji: mówisz, CORE odpowiada na głos. Po 5 sekundach ciszy CORE sam się rozłączy. To nie jest połączenie operatorskie — rozmowa idzie przez aplikację.</p>
       </div>
     </div>
     <div class="card">
-      <div id="msgs"></div>
+      <div id="msgs"><div class="msg tool">Cześć! Jestem CORE. Naciśnij przycisk telefonu i powiedz, co masz dziś do zrobienia — albo napisz tutaj. Odpowiadam na żywo, z Twoich danych.</div></div>
       <div id="filler"></div>
+      <div class="row chips" id="chipRow">
+        <button class="chip" data-chip="balance">Saldo minut</button>
+        <button class="chip" data-chip="approvals">Co czeka na akceptację?</button>
+        <button class="chip" data-chip="learn">Ostatnie ustalenia</button>
+        <button class="chip" data-chip="contrast">Tryb wysokiego kontrastu</button>
+      </div>
       <div class="row" style="margin-top:10px">
         <input id="chatInput" class="grow" type="text" placeholder="Napisz polecenie do CORE… (Enter = wyślij)" autocomplete="off">
         <button class="act" id="btnSend">Wyślij</button>
         <button class="ghost" id="btnMic" title="Mów (rozpoznawanie mowy przeglądarki, pl-PL)">🎙 Mów</button>
         <button class="danger" id="btnBarge" disabled>⏹ Przerwij</button>
       </div>
-      <div class="meta" id="voiceNote">Głos: rozpoznawanie i synteza przeglądarki (pl-PL). Przycisk „Przerwij" natychmiast ucina odtwarzanie i wysyła barge_in do sesji.</div>
+      <div class="meta" id="typingNote" hidden>CORE widzi, że piszesz — poczeka z odpowiedzią głosową i nie rozłączy rozmowy.</div>
+      <div class="meta" id="voiceNote">Mów śmiało — CORE słucha po polsku. Przycisk „Przerwij" od razu ucisza CORE.</div>
     </div>
+  </section>
+
+  <!-- ============================================ Więcej (menu) -->
+  <section class="view" id="view-more">
+    <h2 class="view-title">Więcej</h2>
+    <p class="day-thing">Wszystko, co CORE potrafi — w jednym miejscu. Na co dzień nie musisz tu zaglądać: wystarczy rozmowa.</p>
     <div class="card">
-      <h2>Połączenia telefoniczne</h2>
-      <div id="telephonyBox" class="meta">—</div>
+      <b>Sesja rozmowy</b>
+      <div class="row" style="margin-top:10px">
+        <button id="btnSession">Nowa sesja</button>
+        <label class="inline">Tryb
+          <select id="modeSel"><option value="text">tekst</option><option value="voice">głos</option></select>
+        </label>
+        <label class="inline">Rodzaj rozmowy
+          <select id="callTypeSel"><option value="">auto (z kanału)</option><option value="landline">stacjonarna</option><option value="mobile">komórkowa</option></select>
+        </label>
+        <label class="inline">Aplikacja
+          <select id="appKeySel"><option value="*">* (wszystkie)</option></select>
+        </label>
+        <label class="inline">Rozmówca
+          <select id="subjectSel"><option value="">— wszyscy —</option></select>
+        </label>
+        <button class="ghost" id="btnEnd" disabled>Zakończ sesję</button>
+        <span class="meta" id="sessionInfo">brak aktywnej sesji</span>
+      </div>
+      <div class="row" style="margin-top:8px">
+        <label class="inline"><input type="checkbox" id="wakeLockChk"> Nie gaś ekranu podczas rozmowy głosowej</label>
+        <span class="meta" id="wakeNote"></span>
+      </div>
     </div>
-    <div class="card">
-      <h2>Numery telefonów — automatyczny zakup (Zadarma)</h2>
-      <div id="numbersBox" class="meta">—</div>
-      <div class="row" style="margin-top:8px">
-        <button class="act" id="btnBuyMain">Kup numer główny CORE</button>
-        <button class="ghost" id="btnSyncNumbers">Synchronizuj z Zadarma</button>
-        <button class="ghost" id="btnRenewScan">Skanuj odnowienia</button>
-      </div>
-      <div class="row" style="margin-top:8px">
-        <label class="meta"><input type="checkbox" id="numRequireApproval"> zakup wymaga mojej akceptacji</label>
-        <label class="meta"><input type="checkbox" id="numAutoProvision"> numer dla każdego nowego użytkownika</label>
-        <label class="meta"><input type="checkbox" id="numAutoRenew"> automatyczne odnawianie</label>
-      </div>
-      <div class="row" style="margin-top:8px">
-        <input id="numBudget" type="number" min="0" step="1" placeholder="Limit budżetu mies. (zł, puste = brak)" style="max-width:230px">
-        <input id="numSip" type="text" placeholder="SIP ID / adres mostka (routing numerów)" class="grow">
-        <button class="ghost" id="btnSaveNumSettings">Zapisz ustawienia numerów</button>
-      </div>
-      <div class="meta" id="numbersNote">Zakup numeru to wydatek: przy włączonej akceptacji zamówienie czeka w „Potwierdzeniach" i rusza dopiero po Twoim „Zatwierdź". Bez kluczy API Zadarma (sekrety Workera) panel pokazuje stan unconfigured i niczego nie kupuje.</div>
+    <div class="card" id="accountCard" hidden>
+      <b>Konto ekosystemu</b>
+      <div class="meta" id="accountInfo">—</div>
+      <div class="row" style="margin-top:8px"><button class="ghost" id="btnLogout">Wyloguj się</button></div>
+    </div>
+    <div class="more-list" id="navExtra">
+      <button data-view="tutorial">Samouczek <span>„Na dzień dobry" — krok po kroku</span></button>
+      <button data-view="mission">Mission Control <span>zadania krok po kroku</span></button>
+      <button data-view="approvals">Potwierdzenia <span>co czeka na Twoją decyzję</span></button>
+      <button data-view="counter">Licznik <span>minuty i pakiety</span></button>
+      <button data-view="integrations">Integracje <span>połączone aplikacje</span></button>
+      <button data-view="memory">Pamięć i logi <span>co CORE pamięta</span></button>
+      <button data-view="dreams">Sny i brief <span>nocne porządki i poranny brief</span></button>
+      <button data-view="settings">Ustawienia <span>wygląd i numery telefonów</span></button>
+      <button data-view="admin" id="menuAdminBtn" hidden>Panel admina <span>tylko dla administratora</span></button>
+      <button data-view="help">Pomoc <span>jak działa CORE</span></button>
+      <button data-view="legal">RODO i prawo <span>dokumenty i zgody</span></button>
     </div>
   </section>
 
   <!-- ============================================ Mission Control -->
   <section class="view" id="view-mission">
+    <h2 class="view-title">Mission Control</h2>
     <div class="card">
       <div class="row"><b>Mission Control</b><button class="ghost" id="btnMissionRefresh">Odśwież</button><span class="meta" id="missionMeta"></span></div>
       <p class="meta">Widok tylko do odczytu na prawdziwych danych tej aplikacji. Pusta sekcja mówi wprost „brak danych" — panel niczego nie wykonuje.</p>
@@ -110,16 +247,18 @@
 
   <!-- ============================================ Potwierdzenia -->
   <section class="view" id="view-approvals">
+    <h2 class="view-title">Potwierdzenia</h2>
     <div class="card">
       <div class="row"><b>Akcje wymagające potwierdzenia</b><button class="ghost" id="btnApprRefresh">Odśwież</button></div>
       <p class="meta">Zatwierdzenie wywołania integracji wykonuje je dopiero po Twojej decyzji; kroki misji przechodzą bramkę GUARDIAN (CF-7). Odrzucenie niczego nie wykonuje.</p>
       <div id="apprList" class="meta">—</div>
-      <div class="seal" id="apprSeal" hidden></div>
+      <div class="seal lumen-seal" id="apprSeal" hidden></div>
     </div>
   </section>
 
   <!-- ============================================ Licznik -->
   <section class="view" id="view-counter">
+    <h2 class="view-title">Licznik minut</h2>
     <div class="card">
       <div class="meta">Minuty stacjonarne (pula agentów + pakiet)</div>
       <div class="big" id="landLeft">—</div>
@@ -152,9 +291,10 @@
 
   <!-- ============================================ Integracje -->
   <section class="view" id="view-integrations">
+    <h2 class="view-title">Integracje</h2>
     <div class="card">
-      <div class="row"><b>Presety integracji (gotowe szablony)</b><button class="ghost" id="btnPresetRefresh">Odśwież</button></div>
-      <p class="meta">Preset aktywowany bez wymaganych danych ma status <b>unconfigured</b> — istnieje i jest widoczny, ale nie da się go wywołać, dopóki nie uzupełnisz endpointu i nazwy sekretu.</p>
+      <div class="row"><b>Gotowe szablony integracji</b><button class="ghost" id="btnPresetRefresh">Odśwież</button></div>
+      <p class="meta">Aktywacja jednym dotknięciem: aplikacja sama wpisuje to, co wie — na przykład nazwę potrzebnego sekretu. Adres usługi dopisujesz tylko dla szablonów, które wskazują na Twoje narzędzia (np. własny kalendarz). Bez adresu szablon ma status <b>unconfigured</b>: istnieje i jest widoczny, ale niczego nie udaje i nie da się go wywołać.</p>
       <div id="presetList" class="meta">—</div>
     </div>
     <div class="card">
@@ -179,6 +319,7 @@
 
   <!-- ============================================ Pamięć i logi -->
   <section class="view" id="view-memory">
+    <h2 class="view-title">Pamięć i logi</h2>
     <div class="card">
       <div class="row"><b>Pamięć mózgu (brain_memories)</b><button class="ghost" id="btnMemRefresh">Odśwież</button></div>
       <div id="memList" class="meta">—</div>
@@ -195,6 +336,7 @@
 
   <!-- ============================================ Sny i brief -->
   <section class="view" id="view-dreams">
+    <h2 class="view-title">Sny i poranny brief</h2>
     <div class="card">
       <div class="row"><b>Poranny brief</b><button class="ghost" id="btnBriefRefresh">Odśwież</button></div>
       <div id="briefBox" class="meta">—</div>
@@ -203,7 +345,7 @@
       <div class="row"><b>Propozycje nocnego cyklu DREAMS</b><button class="ghost" id="btnDreamRefresh">Odśwież</button></div>
       <p class="meta">DREAMS niczego nie wdraża samodzielnie: akceptacja jest decyzją odnotowaną w audycie, a wykonanie idzie ścieżką właściwego modułu.</p>
       <div id="dreamList" class="meta">—</div>
-      <div class="seal" id="dreamSeal" hidden></div>
+      <div class="seal lumen-seal" id="dreamSeal" hidden></div>
     </div>
     <div class="card">
       <div class="row"><b>Przebiegi nocne</b></div>
@@ -213,21 +355,49 @@
 
   <!-- ============================================ Ustawienia -->
   <section class="view" id="view-settings">
+    <h2 class="view-title">Ustawienia</h2>
     <div class="card">
-      <label>Klucz API (rdr_…) — trzymany tylko w tej przeglądarce (localStorage)</label>
+      <label>Twój klucz dostępu — zapisany tylko w tej przeglądarce</label>
       <input id="apiKey" class="grow" type="password" placeholder="rdr_xxxxxxxx.…">
       <div class="row" style="margin-top:10px"><button class="act" id="btnSaveKey">Zapisz klucz</button><span class="meta" id="keyMsg"></span></div>
-      <p class="meta">Klucz potrzebuje zakresów: core:read/core:write (rozmowa, integracje, potwierdzenia), brain:memory:read/write (pamięć, decyzje DREAMS) oraz missions:approve (zatwierdzanie kroków misji przez kolejkę potwierdzeń). Serwerowy głos (Whisper) działa tylko przy skonfigurowanym kluczu Groq po stronie Workera; inaczej CORE używa głosu przeglądarki. Przy zablokowanym ekranie mobilna przeglądarka może zatrzymać strumień audio karty — kokpit jest panelem sterującym i podglądowym, a połączenia 24/7 opieraj na mostku SIP.</p>
+      <p class="meta">Najprościej: otwieraj CORE swoim osobistym linkiem startowym — klucz wpisuje się sam i nie musisz nic robić w tym polu. Pole zostaje na wypadek wymiany klucza. Głos serwerowy działa tylko, gdy Worker ma klucz Groq; bez niego CORE używa głosu przeglądarki.</p>
     </div>
     <div class="card">
       <b>Wyświetlanie — LUMEN</b>
+      <label class="kv"><span>Motyw aplikacji</span><select id="themeSel"><option value="dark">Ciemny (grafit i światło)</option><option value="light">Jasny (papier i światło)</option></select></label>
       <label class="inline"><input type="checkbox" id="hcChk"> Wysoki kontrast: pogrubione linie i kontury zamiast poświaty</label>
       <p class="meta">Żywa linia sygnału w Centrum Komend i Mission Control jest rysowana z prawdziwych danych Mission Control (aktywność piramidy, findings, trafność FORECAST) — bez danych pozostaje płaska i przygaszona. Pulsowanie linii i przejścia widoków respektują systemowe ustawienie „ogranicz ruch" (prefers-reduced-motion): wtedy linia jest statyczna, a widoki zmieniają się bez animacji.</p>
+    </div>
+
+    <div class="card">
+      <h2>Połączenia telefoniczne</h2>
+      <div id="telephonyBox" class="meta">—</div>
+    </div>
+    <div class="card">
+      <h2>Numery telefonów — automatyczny zakup (Zadarma)</h2>
+      <div id="numbersBox" class="meta">—</div>
+      <div class="row" style="margin-top:8px">
+        <button class="act" id="btnBuyMain">Kup numer główny CORE</button>
+        <button class="ghost" id="btnSyncNumbers">Synchronizuj z Zadarma</button>
+        <button class="ghost" id="btnRenewScan">Skanuj odnowienia</button>
+      </div>
+      <div class="row" style="margin-top:8px">
+        <label class="meta"><input type="checkbox" id="numRequireApproval"> zakup wymaga mojej akceptacji</label>
+        <label class="meta"><input type="checkbox" id="numAutoProvision"> numer dla każdego nowego użytkownika</label>
+        <label class="meta"><input type="checkbox" id="numAutoRenew"> automatyczne odnawianie</label>
+      </div>
+      <div class="row" style="margin-top:8px">
+        <input id="numBudget" type="number" min="0" step="1" placeholder="Limit budżetu mies. (zł, puste = brak)" style="max-width:230px">
+        <input id="numSip" type="text" placeholder="SIP ID / adres mostka (routing numerów)" class="grow">
+        <button class="ghost" id="btnSaveNumSettings">Zapisz ustawienia numerów</button>
+      </div>
+      <div class="meta" id="numbersNote">Zakup numeru to wydatek: przy włączonej akceptacji zamówienie czeka w „Potwierdzeniach" i rusza dopiero po Twoim „Zatwierdź". Bez kluczy API Zadarma (sekrety Workera) panel pokazuje stan unconfigured i niczego nie kupuje.</div>
     </div>
   </section>
 
   <!-- ============================================ Panel admina (CF-16) -->
   <section class="view" id="view-admin">
+    <h2 class="view-title">Panel admina</h2>
     <div class="card">
       <b>Popraw aplikację promptem</b>
       <p class="meta">Wpisz dyrektywę (np. „dodaj eksport CSV w Mission Control"). Prompt zapisuje się jako dyrektywa właściciela; model — gdy jest skonfigurowany — przygotowuje plan wdrożenia. Zatwierdzenie NIE zmienia kodu samo: zatwierdzona dyrektywa trafia do bramki PROPOSE → REVIEW → TEST → APPROVE → DEPLOY i wraca do Ciebie jako gotowy przyrost do akceptacji wdrożenia.</p>
@@ -279,7 +449,92 @@
       </div>
     </div>
   </section>
+
+  <!-- ============================================ Pomoc (CF-20) -->
+  <section class="view" id="view-help">
+    <h2 class="view-title">Pomoc</h2>
+    <div class="card">
+      <b>Pomoc — jak pracować z CORE</b>
+      <p class="meta">CORE to gadający asystent i mózg Twoich aplikacji. Rozmawiasz z nim tekstem albo głosem; aplikacja nigdy nie znika pod czatem — dok głosowy na dole ekranu działa na każdym widoku. Pełna instrukcja: dokument INSTRUKCJA_CORE.md dostarczony z aplikacją.</p>
+    </div>
+    <div class="card">
+      <h2>Start: nic nie wpisujesz</h2>
+      <p class="meta">Otwierasz swój <b>osobisty link startowy</b> do CORE i od razu rozmawiasz — link sam wpisuje Twój klucz dostępu, a adres po otwarciu czyści się automatycznie. Nie ma formularza logowania i nie ma nic do przepisywania. To pole w <b>Ustawieniach</b> jest tylko na wypadek wymiany klucza.</p>
+    </div>
+    <div class="card">
+      <h2>Połączenie i pisanie w trakcie rozmowy</h2>
+      <p class="meta">Duży przycisk telefonu w widoku <b>Rozmowa</b> otwiera ekran połączenia: żywa linia, czas rozmowy i — w tle — bieżący zapis rozmowy wraz z akcjami, które CORE wykonuje. Akcje zmieniające stan nadal czekają na Twoją akceptację. Po 5 sekundach ciszy CORE powie „Rozłączam się — cisza." i zakończy rozmowę; obramowanie przycisku zakończenia gaśnie w miarę upływu ciszy. Wyciszenie mikrofonu wstrzymuje odliczanie. Możesz też w każdej chwili zacząć pisać — w polu rozmowy albo w polu na ekranie połączenia: to ta sama sesja i ten sam zapis. Gdy piszesz, CORE widzi, że piszesz: nie rozłączy rozmowy i poczeka z mówieniem, aż skończysz. Odpowiedzi CORE powstają na żywo z kontekstu — przyciski szybkich akcji nad polem rozmowy tylko zadają pytanie, nie wstawiają gotowych odpowiedzi.</p>
+    </div>
+    <div class="card">
+      <h2>Rozmowa i dok głosowy</h2>
+      <p class="meta">Dotknij kuli w doku i mów po polsku — np. „CORE, ile mam minut?". Halo pokazuje prawdziwy stan: oddycha (gotowy), pulsuje (słucha), płynie (mówi). Przycisk <b>Przerwij</b> natychmiast ucina głos i przerywa turę (barge-in). W widoku <b>Rozmowa</b> piszesz tekstem, wybierasz tryb głosowy, typ rozmowy (pula stacjonarna/komórkowa) i aplikację (app_key).</p>
+    </div>
+    <div class="card">
+      <h2>Komendy głosowe</h2>
+      <p class="meta">Rozpoznawane od razu, bez modelu: „zadzwoń do…" (status telefonii), „pokaż misje / potwierdzenia / licznik / ustawienia", „ile mam minut", „co czeka na akceptację", „jak tam nauka". Reszta wypowiedzi idzie do zwykłej rozmowy z modelem.</p>
+    </div>
+    <div class="card">
+      <h2>Mission Control, potwierdzenia, licznik</h2>
+      <p class="meta"><b>Mission Control</b> to podgląd na żywo (tylko odczyt): piramida agentów, misje, nauka, linia sygnału rysowana z prawdziwych danych. <b>Potwierdzenia</b>: akcje o skutkach (wywołania integracji, zakupy numerów) czekają tu na Twoje „Zatwierdź" — odrzucenie niczego nie wykonuje. <b>Licznik</b>: minuty stacjonarne i komórkowe to dwie osobne pule — 60 + 60 na każdego agenta (99 zł brutto/mies.); pakiet dodatkowy to maks. 300 minut za 49 zł brutto (200 komórkowych + 100 stacjonarnych), zużywany po pulach agentów. Płatności mają status payment_unconfigured — aktywacja jest manualna.</p>
+    </div>
+    <div class="card">
+      <h2>Panel admina</h2>
+      <p class="meta"><b>Prompt poprawkowy</b>: wpisujesz dyrektywę, model szkicuje plan, a zatwierdzenie kolejkuje ją do bramki PROPOSE → REVIEW → TEST → APPROVE → DEPLOY — aplikacja nie przepisuje się sama. <b>Skarbiec Zadarma</b>: klucze API wklejone w panelu szyfrują się w bazie i nigdy nie wracają na ekran. <b>Optymalizator LLM</b>: zużycie darmowych pul modeli, koszty i budżety. <b>Niezawodność CF-10</b>: łańcuch audytu, incydenty, zestaw regresyjny i globalny kill switch. <b>Profil głosowy</b>: CORE uczy się Twojego sposobu mówienia z transkryptów (idiolekt); biometria głosowa ma status unconfigured.</p>
+    </div>
+    <div class="card">
+      <h2>Numery i pamięć</h2>
+      <p class="meta">Numery telefonów kupuje automatyzacja Zadarma z widoku <b>Ustawienia</b> (karta numerów): zakup to wydatek, więc przy włączonej akceptacji najpierw trafia do Potwierdzeń. CORE uczy się cały czas: co godzinę przegląda sieć i aktualizuje profile ludzi, w nocy DREAMS konsoliduje (widok <b>Sny i brief</b>), a pamięć i podsumowania sesji znajdziesz w <b>Pamięć i logi</b>. Dane nie wychodzą poza zarejestrowane integracje i zatwierdzone modele — pamięć i dane o ludziach nigdy nie są wysyłane na zewnątrz. Wszystkie dokumenty prawne (polityka prywatności, polityka cookies, regulamin, klauzula AI) i zarządzanie zgodami znajdziesz w jednym miejscu: widok <b>RODO i prawo</b>.</p>
+    </div>
+    <div class="card">
+      <h2>Gdy coś nie działa: statusy</h2>
+      <p class="meta"><b>unconfigured</b> — brak klucza albo umowy po stronie serwera; funkcja istnieje, ale świadomie niczego nie udaje (np. telefonia bez mostka SIP, płatność bez bramki). <b>minutes_exhausted (402)</b> — pula minut tego typu rozmów się skończyła; dokup agenta albo pakiet. Pusty widok z napisem „brak danych" znaczy dokładnie to: brak danych, nie awarię. Brak odpowiedzi modelu = router przechodzi po kolei: Groq → Mistral → Gemini → Workers AI → NVIDIA → OpenRouter (tylko darmowe endpointy).</p>
+    </div>
+  </section>
+
+  <!-- ============================================ RODO i prawo (pakiet prawny) -->
+  <section class="view" id="view-legal">
+    <h2 class="view-title">RODO i prawo</h2>
+    <div class="card">
+      <div class="row" id="legalTabs">
+        <button class="chip" data-doc="prywatnosc">Polityka prywatności</button>
+        <button class="chip" data-doc="cookies">Polityka cookies</button>
+        <button class="chip" data-doc="regulamin">Regulamin CORE</button>
+        <button class="chip" data-doc="klauzula-ai">Klauzula AI</button>
+      </div>
+      <article class="legal-doc" id="legalDoc"><p class="meta">Wybierz dokument powyżej.</p></article>
+      <p class="meta">Administrator: Axel Gadomski · kontakt w sprawach prawnych i RODO: axelgadomski@gmail.com. Teksty pochodzą z pakietu prawnego CORE — to jedyne miejsce z dokumentami prawnymi w aplikacji.</p>
+    </div>
+    <div class="card">
+      <h2>Twoje zgody — cookies</h2>
+      <p class="meta">Cookies niezbędne (logowanie i bezpieczeństwo) są zawsze włączone — bez nich aplikacja nie działa. Kategorie opcjonalne są domyślnie wyłączone; włączasz je tylko Ty i w każdej chwili możesz je wycofać — równie łatwo. Szczegóły opisuje Polityka cookies powyżej.</p>
+      <label class="kv"><span><b>Funkcjonalne</b> — zapamiętane ustawienia i preferencje widoków</span><input type="checkbox" id="consentFunctional"></label>
+      <label class="kv"><span><b>Analityczne</b> — anonimowe statystyki użycia</span><input type="checkbox" id="consentAnalytics"></label>
+      <div class="row">
+        <button id="btnConsentSave">Zapisz zgody</button>
+        <button class="ghost" id="btnConsentWithdraw">Wycofaj zgody opcjonalne</button>
+      </div>
+      <div class="meta" id="consentState">Brak zapisanej decyzji — obowiązują ustawienia domyślne (tylko niezbędne).</div>
+    </div>
+  </section>
 </main>
+<div id="callScreen" hidden role="dialog" aria-modal="true" aria-label="Rozmowa głosowa z CORE" data-state="idle">
+  <div class="call-inner">
+    <h2 class="view-title" style="text-align:center">Rozmowa z CORE</h2>
+    <div class="call-orb" id="callOrb"><span class="halo"></span><span class="orb-core"></span></div>
+    <div class="call-status" id="callStatus">Łączenie…</div>
+    <div class="call-timer" id="callTimer">0:00</div>
+    <p class="meta call-note" id="callNote">Rozmowa głosowa w aplikacji: mikrofon i głos CORE, bez połączenia operatorskiego. Po 5 sekundach ciszy CORE powie „Rozłączam się — cisza." i zakończy rozmowę.</p>
+    <div class="call-actions">
+      <button class="ghost" id="btnCallMute">Wycisz mikrofon</button>
+      <span class="end-wrap"><span class="silence-ring" id="silenceRing"></span><button class="danger" id="btnCallEnd">Zakończ rozmowę</button></span>
+    </div>
+    <div class="call-log" id="callLog" aria-live="polite"></div>
+    <div class="row call-type">
+      <input id="callInput" placeholder="Możesz też pisać — to ta sama rozmowa" autocomplete="off">
+      <button class="ghost" id="btnCallSend">Wyślij</button>
+    </div>
+  </div>
+</div>
 <div id="voiceDock" data-state="idle" role="region" aria-label="Dok głosowy CORE">
   <button id="dockOrb" aria-label="Mów do CORE"><span class="halo"></span><span class="orb-core"></span></button>
   <div class="dock-text">
@@ -288,6 +543,7 @@
   </div>
   <button id="dockStop" class="act" hidden>Przerwij</button>
 </div>
+<script src="/legal.js" defer></script>
 <script src="/app.js" defer></script>
 </body>
 </html>

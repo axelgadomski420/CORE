@@ -1902,3 +1902,53 @@ Seams: kill switch + autonomy ladder gate every mission model
 step; Brain failure feedback opens incidents and burns error
 budget; DREAMS gains the `quality` section; `/v1/reliability/*`
 API + the admin reliability card. Suite: 192/192.
+
+## 19. What CF-21 built (DZIEŃ DOBRY: ecosystem registration + welcome tutorial, 2026-12-15)
+
+The ecosystem onboarding standard (contract:
+`docs/ECOSYSTEM_IDENTITY.md` §3a), built in CORE as the identity
+home and meant to be adopted identically by SALDO and HALO:
+registration first, then the tutorial, then the app.
+
+- **Accounts (migration 0024, `src/accounts.ts`):**
+  `ecosystem_accounts` (contract fields, subject type
+  osoba_prywatna/jdg/spolka/fundacja, PBKDF2-SHA256 password
+  hash, per-account organization + personal API key),
+  `app_links` (core/saldo/halo, active), `ecosystem_sessions`
+  (token hashes only, 30 days), `ecosystem_consents` (consent
+  key + legal-package document version + timestamp — the
+  evidence), `registry_lookups` (lookup evidence + the hourly
+  per-IP rate-limit counter). Session tokens (`eco_…`) resolve
+  inside `requireApiKey` to the account's personal key context,
+  so the whole PWA surface works for account holders; the owner
+  key and the admin gate are untouched (an account session has
+  no `admin` scope).
+- **Two registration modes:** entity mode auto-fills from GUS
+  BIR after the NIP (below) and collects a representative;
+  private-person mode is fully manual (a consumer is in no
+  registry) with an optional, explained PESEL and the consumer
+  withdrawal-instruction consent. Google/Apple sign-up is
+  designed but `unconfigured` (no OAuth wiring; the API reports
+  the status and the form says so).
+- **GUS BIR + VAT white list (`src/gus.ts`):** the SALDO pattern
+  ported, not reinvented — SOAP 1.2 session (login → sid cached
+  55 min → search → full report BIR11OsPrawna/BIR11OsFizyczna…),
+  the live-verified field parsers, NIP checksum, postal-code
+  normalisation, and the MF white-list status mapping. All calls
+  leave through the egress gateway (`callGusBirApi` for the SOAP
+  service, a fixed-host `vat-whitelist` read destination for the
+  white list). No `GUS_BIR_KEY` → `gus_unconfigured` with the
+  free-key instruction; the public GUS test environment is
+  reachable only with `GUS_BIR_ENV=test` and its data is labelled
+  a 2014 snapshot. PKD codes are intentionally not ported
+  (registration does not need them).
+- **Tutorial:** seven plain-language steps in the PWA with the
+  ecosystem message; progress (`tutorial_step/done/skipped`) is
+  stored on the account, skippable, resumable from "Więcej".
+  HALO's Zadarma number gate comes after this tutorial and is
+  HALO's own step (contract §3a), not part of CF-21.
+- **CF-22 hook:** the PWA flow carries a dedicated `greeting`
+  state between registration success and the tutorial
+  (`#greetingMoment` in `view-greeting`) — static in CF-21; the
+  WOW welcome animation (UI_SYSTEM.md §11) mounts there in
+  CF-22 without touching the registration or tutorial logic.

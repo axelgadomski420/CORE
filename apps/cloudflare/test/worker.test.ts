@@ -66,6 +66,8 @@ import {
 import { extractPersonFactCandidates, runLearnCycle, warsawHourKey } from '../src/learn.js';
 import { assembleContextPack, questionKeywords } from '../src/context.js';
 import { parseVoiceCommand } from '../src/voice-commands.js';
+import { lookupByNip, validateNip as validateNipGus } from '../src/gus.js';
+import { validatePesel } from '../src/accounts.js';
 import {
   advanceRolloutPhase,
   canaryAssignment,
@@ -110,7 +112,9 @@ import { buildZadarmaQuery, md5Hex, zadarmaSignature } from '../src/zadarma.js';
 import { executeNumberOrder, requestNumberOrder, scanNumberRenewals } from '../src/numbers.js';
 import { setZadarmaCredentials, clearZadarmaCredentials, resolveZadarmaCredentials, zadarmaCredentialStatus } from '../src/vault.js';
 import { buildCoreSystemPrompt, CHAT_CHAIN, CHAT_MODELS } from '../src/core-models.js';
-import { dispatchMorningBriefs, expireDreamItems, processDreamChunk, runDreamsNight } from '../src/dreams.js';
+import { assertPurchasable, createCheckoutSession, handleStripeWebhook, isAdminKey, stripeConfigured } from '../src/stripe.js';
+import { HttpError, type ApiKeyContext } from '../src/auth.js';
+import { dispatchMorningBriefs, expireDreamItems, isDreamWindow, processDreamChunk, runDreamsNight, warsawClock } from '../src/dreams.js';
 import { endCoreSession, extractSessionFacts, validateAgainstSchema, type CoreEventMessage } from '../src/core.js';
 import { getWriteBudget, recordWrites, wrapD1Database, GovernorDeferredError } from '../src/governor.js';
 import { runRetention } from '../src/retention.js';
@@ -180,6 +184,8 @@ let githubLastAuthorization: string | undefined;
 // fixture answer a real HTTP 429 so the CORE router's failover is
 // proved against the wire, not against a stub.
 let groqChatCount = 0;
+let stripeCheckoutCount = 0;
+let stripeLastCheckoutBody = '';
 let groqLastAuthorization: string | undefined;
 let groqLastChatBody = '';
 let mistralChatCount = 0;
@@ -356,6 +362,7 @@ const ALL_SCOPES = [
   'learning:read',
   'learning:write',
   'ai:read',
+  'admin',
 ];
 
 async function seedKey(raw: string, org: string, scopes: string[], revoked = false, rateLimitPerMinute = 600): Promise<void> {
@@ -462,7 +469,7 @@ beforeAll(async () => {
         res.writeHead(pushStatusByPath.get(req.url ?? '') ?? pushResponseStatus);
         res.end();
       });
-    } else if (req.url?.startsWith('/groq/') || req.url?.startsWith('/mistral/') || req.url?.startsWith('/openrouter/') || req.url?.startsWith('/nvidia/') || req.url?.startsWith('/nvcf-stt/') || req.url?.startsWith('/nvcf-tts/') || req.url?.startsWith('/googleai/') || req.url?.startsWith('/google-stt/') || req.url?.startsWith('/google-tts/') || req.url?.startsWith('/hooks/') || req.url?.startsWith('/zadarma/')) {
+    } else if (req.url?.startsWith('/groq/') || req.url?.startsWith('/mistral/') || req.url?.startsWith('/openrouter/') || req.url?.startsWith('/nvidia/') || req.url?.startsWith('/nvcf-stt/') || req.url?.startsWith('/nvcf-tts/') || req.url?.startsWith('/googleai/') || req.url?.startsWith('/google-stt/') || req.url?.startsWith('/google-tts/') || req.url?.startsWith('/hooks/') || req.url?.startsWith('/zadarma/') || req.url?.startsWith('/stripe/') || req.url?.startsWith('/gusbir') || req.url?.startsWith('/vatlist/')) {
       // CF-11 fixture: Groq/Mistral chat completions, Groq Whisper
       // transcriptions and generic integration hooks. These routes
       // need the request body, so they collect it first.
@@ -470,6 +477,64 @@ beforeAll(async () => {
       req.on('data', (c: Buffer) => chunks.push(c));
       req.on('end', () => {
         const bodyText = Buffer.concat(chunks).toString('utf8');
+        if (req.url?.startsWith('/gusbir')) {
+          // CF-21 fixture: GUS BIR SOAP service (shapes mirror the
+          // SALDO live-verified fixtures: results are entity-escaped
+          // XML inside the SOAP body).
+          const esc = (s: string): string => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+          const envelope = (inner: string): string =>
+            `<?xml version="1.0" encoding="utf-8"?><s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope"><s:Body>${inner}</s:Body></s:Envelope>`;
+          res.writeHead(200, { 'content-type': 'application/soap+xml; charset=utf-8' });
+          if (bodyText.includes('Zaloguj')) {
+            const sid = bodyText.includes('test-gus-key') ? 'fixtureSid1234567890abcdef' : '';
+            res.end(envelope(`<ZalogujResponse xmlns="http://CIS/BIR/PUBL/2014/07"><ZalogujResult>${sid}</ZalogujResult></ZalogujResponse>`));
+            return;
+          }
+          if (bodyText.includes('DaneSzukajPodmioty')) {
+            const nipMatch = /<dat:Nip>(\d+)<\/dat:Nip>/.exec(bodyText);
+            const nip = nipMatch?.[1] ?? '';
+            const dane =
+              nip === '5261040828'
+                ? '<dane><Regon>000331501</Regon><Nip>5261040828</Nip><Nazwa>GŁÓWNY URZĄD STATYSTYCZNY</Nazwa><Wojewodztwo>MAZOWIECKIE</Wojewodztwo><Miejscowosc>Warszawa</Miejscowosc><KodPocztowy>00-925</KodPocztowy><Ulica>ul. Wiejska</Ulica><NrNieruchomosci>1</NrNieruchomosci><Typ>P</Typ><SilosID>6</SilosID></dane>'
+                : '<dane><ErrorCode>4</ErrorCode><ErrorMessagePl>Nie znaleziono podmiotu</ErrorMessagePl></dane>';
+            res.end(envelope(`<DaneSzukajPodmiotyResponse xmlns="http://CIS/BIR/PUBL/2014/07"><DaneSzukajPodmiotyResult>${esc(dane)}</DaneSzukajPodmiotyResult></DaneSzukajPodmiotyResponse>`));
+            return;
+          }
+          if (bodyText.includes('DanePobierzPelnyRaport')) {
+            const dane =
+              '<dane><praw_regon9>000331501</praw_regon9><praw_nip>5261040828</praw_nip><praw_nazwa>GŁÓWNY URZĄD STATYSTYCZNY</praw_nazwa><praw_adSiedzUlica_Nazwa>ul. Wiejska</praw_adSiedzUlica_Nazwa><praw_adSiedzNumerNieruchomosci>1</praw_adSiedzNumerNieruchomosci><praw_adSiedzKodPocztowy>00925</praw_adSiedzKodPocztowy><praw_adSiedzMiejscowosc_Nazwa>Warszawa</praw_adSiedzMiejscowosc_Nazwa><praw_podstawowaFormaPrawna_Nazwa>ORGANY NACZELNE I CENTRALNE ADMINISTRACJI RZĄDOWEJ</praw_podstawowaFormaPrawna_Nazwa><praw_numerTelefonu>226494000</praw_numerTelefonu></dane>';
+            res.end(envelope(`<DanePobierzPelnyRaportResponse xmlns="http://CIS/BIR/PUBL/2014/07"><DanePobierzPelnyRaportResult>${esc(dane)}</DanePobierzPelnyRaportResult></DanePobierzPelnyRaportResponse>`));
+            return;
+          }
+          res.end(envelope(''));
+          return;
+        }
+        if (req.url?.startsWith('/vatlist/')) {
+          // CF-21 fixture: MF VAT white list search by NIP.
+          res.writeHead(200, { 'content-type': 'application/json' });
+          const found = req.url.includes('5261040828');
+          res.end(
+            JSON.stringify({
+              result: {
+                subject: found
+                  ? { name: 'GŁÓWNY URZĄD STATYSTYCZNY', nip: '5261040828', regon: '000331501', krs: null, statusVat: 'Czynny', workingAddress: 'ul. Wiejska 1, 00-925 Warszawa', accountNumbers: [], registrationLegalDate: '1997-01-01' }
+                  : null,
+                requestId: 'fixture-vat-1',
+                requestDateTime: '2026-12-15T00:00:00.000Z',
+              },
+            }),
+          );
+          return;
+        }
+        if (req.url === '/stripe/v1/checkout/sessions') {          // CF-20 fixture: Stripe Checkout session creation — the
+          // form body is captured for assertions, the answer is a
+          // fixed test session (no real Stripe involved).
+          stripeCheckoutCount++;
+          stripeLastCheckoutBody = bodyText;
+          res.writeHead(200, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({ id: 'cs_test_fixture', url: 'https://checkout.stripe.com/c/pay/cs_test_fixture' }));
+          return;
+        }
         if (req.url === '/groq/openai/v1/chat/completions') {
           groqChatCount++;
           groqLastAuthorization = req.headers.authorization;
@@ -1035,6 +1100,7 @@ beforeAll(async () => {
             // (the fixture verifies the documented signature).
             ZADARMA_API_KEY: { type: 'text', value: 'test-zadarma-key' },
             PEOPLE_HMAC_KEY: { type: 'text', value: 'test-people-hmac-key-cf16-0123456789' },
+            ADMIN_EMAIL: { type: 'text', value: 'admin@example.test' },
             ZADARMA_API_SECRET: { type: 'text', value: 'test-zadarma-secret' },
             ZADARMA_BASE_URL: { type: 'text', value: `${fixtureBase}/zadarma` },
             ALLOW_PRIVATE_TARGETS: { type: 'text', value: 'true' },
@@ -1045,6 +1111,9 @@ beforeAll(async () => {
             SEJM_BASE_URL: { type: 'text', value: `${fixtureBase}/sejm` },
             DANE_GOV_PL_BASE_URL: { type: 'text', value: `${fixtureBase}/dane` },
             GITHUB_BASE_URL: { type: 'text', value: `${fixtureBase}/github` },
+            GUS_BIR_URL: { type: 'text', value: `${fixtureBase}/gusbir` },
+            GUS_BIR_KEY: { type: 'text', value: 'test-gus-key' },
+            VAT_WHITELIST_BASE_URL: { type: 'text', value: `${fixtureBase}/vatlist` },
             WIKIDATA_BASE_URL: { type: 'text', value: `${fixtureBase}/wikidata` },
             WIKIPEDIA_API_URL: { type: 'text', value: `${fixtureBase}/wikipedia/{lang}` },
             EURLEX_BASE_URL: { type: 'text', value: `${fixtureBase}/eurlex/sparql` },
@@ -3422,7 +3491,7 @@ describe('CF audit (whole edition)', () => {
       const freshDb = await fresh.getD1Database('DB');
       const migrationsDir = join(appDir, 'migrations');
       const files = readdirSync(migrationsDir).filter((f) => f.endsWith('.sql')).sort();
-      expect(files.length).toBe(22); // CF-15 added 0015, CF-16 added 0016, CF-10 added 0017-0019, CF-17 added 0020, CF-18 added 0021, CF-19 added 0022
+      expect(files.length).toBe(24); // CF-15 added 0015, CF-16 added 0016, CF-10 added 0017-0019, CF-17 added 0020, CF-18 added 0021, CF-19 added 0022, CF-20 added 0023 (stripe_events), CF-21 added 0024 (ecosystem)
       for (const file of files) {
         for (const statement of splitSqlStatements(readFileSync(join(migrationsDir, file), 'utf8'))) {
           await freshDb.prepare(statement).run();
@@ -5234,6 +5303,10 @@ describe('CORE CF-11 (talking assistant in the CF edition)', () => {
     expect(googleTtsCount).toBe(ttsBefore + 1);
     expect(googleTtsLastKey).toBe('test-google-cloud-key');
     expect(googleTtsLastBody).toContain('"languageCode":"pl-PL"');
+    // CF-21 (owner decision 2026-12-15): CORE speaks with the
+    // Polish MALE voice by default — pl-PL-Wavenet-G, verified
+    // male in the Google Cloud TTS voice list.
+    expect(googleTtsLastBody).toContain('"name":"pl-PL-Wavenet-G"');
     expect(googleTtsLastBody).toContain('Mówię po polsku');
   });
 
@@ -6100,7 +6173,7 @@ describe('CF-13 LUMEN (visual identity layer)', () => {
     const icon = await (await worker.fetch('http://radar.local/icon.svg')).text();
     expect(icon).toContain('polyline');
     const sw = await (await worker.fetch('http://radar.local/sw.js')).text();
-    expect(sw).toContain('core-shell-v9-reliability'); // CF-10 wiring bumped the shell cache for the admin reliability card
+    expect(sw).toContain('core-shell-v17-dzien-dobry'); // CF-20 ULTRA bumped the shell cache for the polished PWA + help view
   }, 60_000);
 
   it('buildSignalShape: seeded Mission Control data draws a real deterministic line; no data stays flat', async () => {
@@ -6387,7 +6460,7 @@ describe('CORE CF-16 (admin console: prompts + credential vault)', () => {
   const KEY16 = 'rdr_16160001.secret-cf16-0123456789abcdef0123';
   const KEY16_RO = 'rdr_16160002.secret-cf16ro-0123456789abcdef01';
   beforeAll(async () => {
-    await seedKey(KEY16, 'org-a', ['core:read', 'core:write', 'brain:memory:read']);
+    await seedKey(KEY16, 'org-a', ['core:read', 'core:write', 'brain:memory:read', 'admin']);
     await seedKey(KEY16_RO, 'org-a', ['core:read']);
   });
   const env16 = (extra: Record<string, unknown> = {}): Env =>
@@ -6510,13 +6583,19 @@ describe('CORE CF-16 (admin console: prompts + credential vault)', () => {
     expect(appJs).toContain('/v1/admin/credentials/zadarma');
   }, 60_000);
 
-  it('admin routes require the core scopes', async () => {
-    const readOnly = await api('/v1/admin/prompts', KEY16_RO); // core:read only
-    expect(readOnly.status).toBe(200);
+  it('admin routes require the core scopes AND the admin scope (CF-20)', async () => {
+    // A non-admin key — even with core:read — is refused since
+    // CF-20: the admin console belongs to the administrator only.
+    const readOnly = await api('/v1/admin/prompts', KEY16_RO); // core:read only, no admin scope
+    expect(readOnly.status).toBe(403);
+    expect((readOnly.body['error'] as { code: string }).code).toBe('admin_required');
     const writeDenied = await api('/v1/admin/prompts', KEY16_RO, { method: 'POST', body: JSON.stringify({ prompt: 'próba bez zakresu zapisu' }) });
     expect(writeDenied.status).toBe(403);
     const credWriteDenied = await api('/v1/admin/credentials/zadarma', KEY16_RO, { method: 'PUT', body: JSON.stringify({ api_key: 'abcd1234', api_secret: 'efgh5678' }) });
     expect(credWriteDenied.status).toBe(403);
+    // The admin key (core scopes + admin) passes.
+    const adminRead = await api('/v1/admin/prompts', KEY16);
+    expect(adminRead.status).toBe(200);
   }, 60_000);
 });
 
@@ -6524,7 +6603,7 @@ describe('CORE CF-17 (llmOptimizer: pools, run guard, telemetry, admin view)', (
   const KEY_OPT = 'rdr_17170001.secret-cf17-0123456789abcdef0123';
   const KEY_OPT2 = 'rdr_17170002.secret-cf17b-0123456789abcdef012';
   beforeAll(async () => {
-    await seedKey(KEY_OPT, 'org-opt', ['core:read', 'core:write']);
+    await seedKey(KEY_OPT, 'org-opt', ['core:read', 'core:write', 'admin']);
     await seedKey(KEY_OPT2, 'org-opt2', ['core:read', 'core:write']);
   });
   const envOpt = (extra: Record<string, unknown> = {}): Env => ({ DB: db, ...extra }) as unknown as Env;
@@ -6891,7 +6970,7 @@ describe('CORE CF-19 (LUMEN ULTIMATE voice commands + owner voice profile)', () 
 
 describe('CORE CF-10 (reliability layer wired: claims, calibration, budgets, consensus, sources, regression, rollouts, incidents, quality)', () => {
   const KEY_REL = 'rdr_10100001.secret-cf10-0123456789abcdef0123';
-  const REL_SCOPES = ['core:read', 'core:write', 'brain:tasks:write', 'brain:tasks:read', 'brain:feedback:write', 'brain:memory:read', 'brain:memory:write', 'brain:people:read', 'brain:people:write', 'brain:decide:write'];
+  const REL_SCOPES = ['core:read', 'core:write', 'brain:tasks:write', 'brain:tasks:read', 'brain:feedback:write', 'brain:memory:read', 'brain:memory:write', 'brain:people:read', 'brain:people:write', 'brain:decide:write', 'admin'];
   beforeAll(async () => {
     await seedKey(KEY_REL, 'org-rel', REL_SCOPES);
   });
@@ -7162,4 +7241,479 @@ describe('CORE CF-10 (reliability layer wired: claims, calibration, budgets, con
     const second = await recordFinding(db, { organizationId: 'org-rel', missionId: 'm-cf10', agentId: 'SEARCH', kind: 'claim', title: 'Dedupe fixture', dedupeKey: 'cf10:dedupe' });
     expect(second.id).toBe(first.id);
   });
+});
+
+describe('CORE CF-20 (single-cron DREAMS + ULTRA shell)', () => {
+  const KEY_CF20 = 'rdr_cf200001.secret-cf20-0123456789abcdef012345';
+
+  it('the night-window predicate: 02:00 Warsaw is inside, 12:00 Warsaw is outside', () => {
+    // December: Warsaw is CET (UTC+1), so 01:00Z == 02:00 Warsaw.
+    const at0200 = new Date('2026-12-16T01:00:00.000Z');
+    expect(warsawClock(at0200).hour).toBe(2);
+    expect(isDreamWindow(at0200)).toBe(true);
+    const at1200 = new Date('2026-12-16T11:00:00.000Z');
+    expect(warsawClock(at1200).hour).toBe(12);
+    expect(isDreamWindow(at1200)).toBe(false);
+    // Window edges: 01:00 Warsaw inclusive, 05:00 Warsaw exclusive.
+    expect(isDreamWindow(new Date('2026-12-16T00:00:00.000Z'))).toBe(true);
+    expect(isDreamWindow(new Date('2026-12-16T04:00:00.000Z'))).toBe(false);
+  });
+
+  it('a */15 scheduled tick folds in the DREAMS night run exactly when Warsaw is in the window', async () => {
+    await seedKey(KEY_CF20, 'org-cf20', ALL_SCOPES);
+    const before = warsawClock(new Date());
+    const inWindow = isDreamWindow(new Date());
+    const worker = await mf.getWorker();
+    const result = await worker.scheduled({ cron: '*/15 * * * *' });
+    expect(result.outcome).toBe('ok');
+    const run = await db
+      .prepare('SELECT id, status FROM dream_runs WHERE organization_id = ? AND run_date = ?')
+      .bind('org-cf20', before.dateKey)
+      .first<{ id: string; status: string }>();
+    if (inWindow) {
+      // 02:00-style tick: the single cron created tonight's run.
+      expect(run).toBeTruthy();
+    } else {
+      // 12:00-style tick: the fold-in stays out of the night cycle.
+      expect(run).toBeNull();
+    }
+  }, 120_000);
+
+  it('the served shell is the CF-20 ULTRA build (cache name + help view present)', async () => {
+    const worker = await mf.getWorker();
+    const sw = await (await worker.fetch('http://radar.local/sw.js')).text();
+    expect(sw).toContain('core-shell-v17-dzien-dobry');
+    const html = await (await worker.fetch('http://radar.local/')).text();
+    expect(html).toContain('id="view-help"');
+    expect(html).toContain('data-view="help"');
+    const css = await (await worker.fetch('http://radar.local/style.css')).text();
+    expect(css).toContain('ULTRA UBER PRO');
+    // CF-20 zero-typing: the start link's #key fragment is adopted
+    // and scrubbed, and the numbers settings save on change.
+    const appJs = await (await worker.fetch('http://radar.local/app.js')).text();
+    expect(appJs).toContain('adoptFragmentKey');
+    expect(appJs).toContain('history.replaceState');
+    expect(appJs).toContain('saveNumSettings');
+    expect(css).toContain('font: 16px/1.55');
+    // KOMBAJN surface: the start view stays calm — chat, the
+    // phone button, quick-question chips; advanced views live
+    // behind the single "Więcej" entry.
+    expect(html).toContain('id="btnMore"');
+    expect(html).toContain('id="navExtra"');
+    expect(html).toContain('Więcej');
+    expect(html).toContain('id="btnCall"');
+    expect(html).toContain('Zadzwoń do CORE');
+    expect(html).toContain('data-chip="balance"');
+    expect(html).toContain('data-chip="approvals"');
+    expect(html).toContain('data-chip="learn"');
+    expect(html).toContain('data-chip="contrast"');
+    // The call screen: live background transcript, typing row,
+    // the silence ring, the mute and end controls.
+    expect(html).toContain('id="callScreen"');
+    expect(html).toContain('id="callLog"');
+    expect(html).toContain('id="callInput"');
+    expect(html).toContain('id="silenceRing"');
+    expect(html).toContain('id="btnCallEnd"');
+    expect(html).toContain('id="btnCallMute"');
+    expect(html).toContain('id="typingNote"');
+    // Call mode + typing awareness in the client logic.
+    expect(appJs).toContain('CALL_SILENCE_MS = 5000');
+    expect(appJs).toContain('Rozłączam się — cisza.');
+    expect(appJs).toContain('function startCall()');
+    expect(appJs).toContain('function ownerIsTyping()');
+    expect(appJs).toContain('function callLogAdd(');
+    expect(appJs).toContain('expandNav');
+    // RODO i prawo: the single legal tab (in "Więcej") with all
+    // four package documents as in-app views + consent controls.
+    expect(html).toContain('data-view="legal"');
+    expect(html).toContain('RODO i prawo');
+    expect(html).toContain('id="legalDoc"');
+    expect(html).toContain('id="btnConsentSave"');
+    expect(html).toContain('axelgadomski@gmail.com');
+    expect(appJs).toContain('function showLegalDoc(');
+    const legalJs = await (await worker.fetch('http://radar.local/legal.js')).text();
+    expect(legalJs).toContain('Polityka prywatności');
+    expect(legalJs).toContain('Regulamin');
+    expect(legalJs).toContain('Klauzula');
+    // UI_SYSTEM v1.0 alignment: light variant + theme choice, the
+    // one thing of the day, the shared .lumen-seal, ultimate-vt-*
+    // transitions, the §4 number-light scale.
+    expect(html).toContain('id="themeSel"');
+    expect(html).toContain('id="dayThing"');
+    expect(html).toContain('lumen-seal');
+    expect(css).toContain('html[data-theme="light"]');
+    expect(css).toContain('forced-colors');
+    expect(css).toContain('ultimate-vt-in');
+    expect(css).toContain('clamp(36px, 8vw, 60px)');
+    expect(appJs).toContain('function applyTheme()');
+    expect(appJs).toContain('startViewTransition');
+    expect(appJs).toContain("showView('more')");
+    expect(html).toContain('id="view-more"');
+  }, 60_000);
+});
+
+// --------------------------------------------------------------- CF-20 Stripe + admin
+// Production closure: Stripe Checkout + webhook-only activation,
+// and the hidden admin panel (declared ADMIN_EMAIL identity plus
+// an admin-scoped key; the e-mail alone is never a login).
+describe('CF-20 Stripe payments and admin visibility', () => {
+  const KEY_PLAIN = 'rdr_99990007.secret-plain-0123456789abcdef012345';
+  const KEY_ADMIN = 'rdr_eeee0005.secret-admin-0123456789abcdef012345';
+  const WH_SECRET = 'whsec_fixture_not_real';
+  const envStripe = (): Env =>
+    ({
+      DB: db,
+      ALLOW_PRIVATE_TARGETS: 'true',
+      STRIPE_BASE_URL: `${fixtureBase}/stripe`,
+      STRIPE_SECRET_KEY: 'sk_test_fixture_not_real',
+      STRIPE_WEBHOOK_SECRET: WH_SECRET,
+      STRIPE_PRICE_AGENT: 'price_agent_fixture',
+      STRIPE_PRICE_PACK: 'price_pack_fixture',
+      ADMIN_EMAIL: 'admin@example.test',
+    }) as unknown as Env;
+  const ctxFor = (org: string, scopes: string[]): ApiKeyContext => ({
+    keyId: 'key-cf20-test',
+    organizationId: org,
+    scopes,
+    keyName: 'cf20-test',
+    applicationId: null,
+  });
+
+  beforeAll(async () => {
+    await seedKey(KEY_PLAIN, 'org-plain', ['core:read', 'core:write']);
+    await seedKey(KEY_ADMIN, 'org-admin', ['core:read', 'core:write', 'admin']);
+  });
+
+  it('admin identity: admin scope + declared ADMIN_EMAIL, never the e-mail alone', () => {
+    const env = envStripe();
+    expect(isAdminKey(env, ctxFor('org-x', ['admin']))).toBe(true);
+    expect(isAdminKey(env, ctxFor('org-x', ['*']))).toBe(true);
+    expect(isAdminKey(env, ctxFor('org-x', ['core:read', 'core:write']))).toBe(false);
+    const noDeclared = { ...envStripe(), ADMIN_EMAIL: undefined } as unknown as Env;
+    expect(isAdminKey(noDeclared, ctxFor('org-x', ['admin']))).toBe(false);
+  });
+
+  it('no payment, no activation: the direct-buy gate refuses when Stripe is configured', () => {
+    expect(stripeConfigured(envStripe())).toBe(true);
+    expect(() => assertPurchasable(envStripe())).toThrowError(HttpError);
+    try {
+      assertPurchasable(envStripe());
+    } catch (e) {
+      expect((e as HttpError).status).toBe(409);
+      expect((e as HttpError).code).toBe('payment_required');
+    }
+    const bare = { DB: db } as unknown as Env;
+    expect(stripeConfigured(bare)).toBe(false);
+    expect(() => assertPurchasable(bare)).not.toThrow();
+  });
+
+  it('checkout sessions are created through the egress gateway with the price-list prices', async () => {
+    const before = stripeCheckoutCount;
+    const agent = await createCheckoutSession(envStripe(), ctxFor('org-stripe', ['core:write']), 'agent', 'http://radar.local');
+    expect(agent.sessionId).toBe('cs_test_fixture');
+    expect(agent.checkoutUrl).toContain('checkout.stripe.com');
+    const form = new URLSearchParams(stripeLastCheckoutBody);
+    expect(form.get('mode')).toBe('subscription');
+    expect(form.get('line_items[0][price]')).toBe('price_agent_fixture');
+    expect(form.get('metadata[organization_id]')).toBe('org-stripe');
+    expect(form.get('metadata[kind]')).toBe('agent');
+    const pack = await createCheckoutSession(envStripe(), ctxFor('org-stripe', ['core:write']), 'pack', 'http://radar.local');
+    const form2 = new URLSearchParams(stripeLastCheckoutBody);
+    expect(form2.get('mode')).toBe('payment');
+    expect(form2.get('line_items[0][price]')).toBe('price_pack_fixture');
+    expect(stripeCheckoutCount).toBe(before + 2);
+    await expect(createCheckoutSession({ DB: db } as unknown as Env, ctxFor('org-stripe', ['core:write']), 'agent', 'http://radar.local')).rejects.toMatchObject({ code: 'payment_unconfigured' });
+  });
+
+  const sign = (payload: string, secret: string): string => {
+    const t = Math.floor(Date.now() / 1000);
+    const v1 = createHmac('sha256', secret).update(`${t}.${payload}`).digest('hex');
+    return `t=${t},v1=${v1}`;
+  };
+  const webhookReq = (payload: string, header: string): Request =>
+    new Request('http://radar.local/v1/stripe/webhook', { method: 'POST', headers: { 'stripe-signature': header }, body: payload });
+  const completedPayload = (sessionId: string, kind: string, paymentStatus = 'paid'): string =>
+    JSON.stringify({
+      id: `evt_${sessionId}`,
+      type: 'checkout.session.completed',
+      data: { object: { id: sessionId, payment_status: paymentStatus, metadata: { organization_id: 'org-stripe', kind } } },
+    });
+
+  it('webhook: a correctly signed paid session activates the agent exactly once', async () => {
+    const payload = completedPayload('cs_test_wh_agent', 'agent');
+    const res = (await handleStripeWebhook(envStripe(), webhookReq(payload, sign(payload, WH_SECRET)))) as { activated?: string };
+    expect(res.activated).toBe('agent');
+    const row = await db.prepare('SELECT payment_status, activation FROM core_agents WHERE organization_id = ?').bind('org-stripe').first<{ payment_status: string; activation: string }>();
+    expect(row?.payment_status).toBe('paid');
+    expect(row?.activation).toBe('stripe_webhook');
+    const again = (await handleStripeWebhook(envStripe(), webhookReq(payload, sign(payload, WH_SECRET)))) as { duplicate?: boolean };
+    expect(again.duplicate).toBe(true);
+    const count = await db.prepare('SELECT COUNT(*) AS n FROM core_agents WHERE organization_id = ?').bind('org-stripe').first<{ n: number }>();
+    expect(count?.n).toBe(1);
+  });
+
+  it('webhook: a bad signature activates nothing; an unpaid session activates nothing', async () => {
+    const payload = completedPayload('cs_test_wh_bad', 'pack');
+    await expect(handleStripeWebhook(envStripe(), webhookReq(payload, sign(payload, 'whsec_wrong')))).rejects.toMatchObject({ status: 400, code: 'invalid_signature' });
+    const unpaid = completedPayload('cs_test_wh_unpaid', 'pack', 'unpaid');
+    const res = (await handleStripeWebhook(envStripe(), webhookReq(unpaid, sign(unpaid, WH_SECRET)))) as { ignored?: string };
+    expect(res.ignored).toBe('not_paid');
+    const packs = await db.prepare('SELECT COUNT(*) AS n FROM core_minute_packs WHERE organization_id = ?').bind('org-stripe').first<{ n: number }>();
+    expect(packs?.n).toBe(0);
+  });
+
+  it('webhook: a paid pack session credits 200 mobile + 100 landline minutes as paid', async () => {
+    const payload = completedPayload('cs_test_wh_pack', 'pack');
+    const res = (await handleStripeWebhook(envStripe(), webhookReq(payload, sign(payload, WH_SECRET)))) as { activated?: string };
+    expect(res.activated).toBe('pack');
+    const row = await db
+      .prepare('SELECT mobile_minutes, landline_minutes, payment_status FROM core_minute_packs WHERE organization_id = ?')
+      .bind('org-stripe')
+      .first<{ mobile_minutes: number; landline_minutes: number; payment_status: string }>();
+    expect(row?.mobile_minutes).toBe(200);
+    expect(row?.landline_minutes).toBe(100);
+    expect(row?.payment_status).toBe('paid');
+  });
+
+  it('worker level: /v1/core/status reports admin honestly and /v1/admin/* rejects non-admins', async () => {
+    const plain = await api('/v1/core/status', KEY_PLAIN);
+    expect(plain.status).toBe(200);
+    expect(plain.body['admin']).toBe(false);
+    const denied = await api('/v1/admin/prompts', KEY_PLAIN);
+    expect(denied.status).toBe(403);
+    expect((denied.body['error'] as { code: string }).code).toBe('admin_required');
+    const owner = await api('/v1/core/status', KEY_ADMIN);
+    expect(owner.body['admin']).toBe(true);
+    const allowed = await api('/v1/admin/prompts', KEY_ADMIN);
+    expect(allowed.status).toBe(200);
+    const payments = owner.body['payments'] as { provider: string; configured: boolean };
+    expect(payments.provider).toBe('stripe');
+    expect(payments.configured).toBe(false);
+  });
+});
+
+describe('CORE CF-21 (DZIEŃ DOBRY: ecosystem registration, GUS auto-fill, consents, tutorial)', () => {
+  const ENTITY_CONSENTS = { regulamin: true, prywatnosc: true, klauzula_ai: true, marketing: false };
+  const PRIVATE_CONSENTS = { regulamin: true, prywatnosc: true, odstepienie: true, marketing: false };
+  let entityToken = '';
+
+  it('the consent catalogue comes from the legal package, split by registration mode', async () => {
+    const res = await api('/v1/ecosystem/consents', null);
+    expect(res.status).toBe(200);
+    expect(res.body['legal_package_version']).toBe('0.1');
+    const consents = res.body['consents'] as { key: string; required: boolean; applies_to: string[] }[];
+    expect(consents.map((c) => c.key)).toEqual(['regulamin', 'prywatnosc', 'klauzula_ai', 'odstepienie', 'marketing']);
+    const marketing = consents.find((c) => c.key === 'marketing');
+    expect(marketing?.required).toBe(false);
+    const withdrawal = consents.find((c) => c.key === 'odstepienie');
+    expect(withdrawal?.applies_to).toEqual(['osoba_prywatna']);
+    const oauth = res.body['oauth'] as { google: string; apple: string };
+    expect(oauth.google).toBe('unconfigured');
+    expect(oauth.apple).toBe('unconfigured');
+  });
+
+  it('NIP lookup: GUS profile + VAT white list through the fixture (egress only)', async () => {
+    const res = await api('/v1/ecosystem/nip-lookup', null, { method: 'POST', body: JSON.stringify({ nip: '526-104-08-28' }) });
+    expect(res.status).toBe(200);
+    expect(res.body['status']).toBe('found');
+    const profile = res.body['profile'] as { name: string; postalCode: string; regon: string; phone: string | null };
+    expect(profile.name).toBe('GŁÓWNY URZĄD STATYSTYCZNY');
+    expect(profile.postalCode).toBe('00-925');
+    expect(profile.regon).toBe('000331501');
+    expect(profile.phone).toBe('226494000');
+    const vat = res.body['vat'] as { status: string; found: boolean };
+    expect(vat.status).toBe('active');
+    expect(vat.found).toBe(true);
+    const row = await db.prepare('SELECT gus_status FROM registry_lookups WHERE nip = ?').bind('5261040828').first<{ gus_status: string }>();
+    expect(row?.gus_status).toBe('found');
+  });
+
+  it('NIP lookup: unknown NIP is not_found, bad checksum is invalid_nip — never invented data', async () => {
+    const missing = await api('/v1/ecosystem/nip-lookup', null, { method: 'POST', body: JSON.stringify({ nip: '1234567883' }) });
+    expect(missing.status).toBe(200);
+    expect(missing.body['status']).toBe('not_found');
+    expect(missing.body['profile']).toBeNull();
+    const invalid = await api('/v1/ecosystem/nip-lookup', null, { method: 'POST', body: JSON.stringify({ nip: '5261040829' }) });
+    expect(invalid.body['status']).toBe('invalid_nip');
+    expect(validateNipGus('5261040828').ok).toBe(true);
+    expect(validateNipGus('5261040829').ok).toBe(false);
+  });
+
+  it('without a GUS key the lookup is honestly gus_unconfigured (VAT still answers)', async () => {
+    const bareEnv = {
+      DB: db,
+      ALLOW_PRIVATE_TARGETS: 'true',
+      VAT_WHITELIST_BASE_URL: `${fixtureBase}/vatlist`,
+    } as unknown as Env;
+    const result = await lookupByNip(bareEnv, '5261040828');
+    expect(result.status).toBe('gus_unconfigured');
+    expect(result.profile).toBeNull();
+    expect(result.error).toContain('regon_bir@stat.gov.pl');
+    expect(result.vat.status).toBe('active');
+  });
+
+  it('PESEL validation: checksum enforced only when provided', () => {
+    expect(validatePesel('44051401359').ok).toBe(true);
+    expect(validatePesel('44051401358').ok).toBe(false);
+    expect(validatePesel('123').ok).toBe(false);
+  });
+
+  it('entity registration: account + organization + 3 active AppLinks + recorded consents', async () => {
+    const res = await api('/v1/ecosystem/register', null, {
+      method: 'POST',
+      body: JSON.stringify({
+        subject_type: 'spolka',
+        display_name: 'GŁÓWNY URZĄD STATYSTYCZNY',
+        nip: '5261040828',
+        email: 'cf21-firma@example.pl',
+        phone: '+48 22 649 40 00',
+        address: 'ul. Wiejska 1, 00-925 Warszawa',
+        representative: 'Prezes GUS',
+        password: 'silne-haslo-cf21',
+        consents: ENTITY_CONSENTS,
+      }),
+    });
+    expect(res.status).toBe(201);
+    const account = res.body['account'] as { id: string; subject_type: string; organization_id: string };
+    expect(account.subject_type).toBe('spolka');
+    entityToken = String(res.body['session_token']);
+    expect(entityToken.startsWith('eco_')).toBe(true);
+    const me = await api('/v1/ecosystem/me', entityToken);
+    expect(me.status).toBe(200);
+    const links = me.body['app_links'] as { app_key: string; status: string }[];
+    expect(links.map((l) => l.app_key).sort()).toEqual(['core', 'halo', 'saldo']);
+    expect(links.every((l) => l.status === 'active')).toBe(true);
+    const consents = me.body['consents'] as { consent_key: string; granted: boolean; document_version: string }[];
+    expect(consents.find((c) => c.consent_key === 'regulamin')?.granted).toBe(true);
+    expect(consents.find((c) => c.consent_key === 'regulamin')?.document_version).toBe('0.1');
+    expect(consents.find((c) => c.consent_key === 'marketing')?.granted).toBe(false);
+    // The password is stored ONLY as a PBKDF2 hash.
+    const row = await db.prepare('SELECT password_hash FROM ecosystem_accounts WHERE id = ?').bind(account.id).first<{ password_hash: string }>();
+    expect(row?.password_hash.startsWith('pbkdf2-sha256$100000$')).toBe(true);
+    expect(row?.password_hash.includes('silne-haslo')).toBe(false);
+  }, 60_000);
+
+  it('registration guards: duplicate email 409, missing consent 400, weak password 400, bad NIP 400', async () => {
+    const base = { subject_type: 'jdg', display_name: 'Test', email: 'cf21-firma@example.pl', password: 'silne-haslo-cf21', consents: ENTITY_CONSENTS };
+    const dup = await api('/v1/ecosystem/register', null, { method: 'POST', body: JSON.stringify(base) });
+    expect(dup.status).toBe(409);
+    expect((dup.body['error'] as { code: string }).code).toBe('email_exists');
+    const noConsent = await api('/v1/ecosystem/register', null, {
+      method: 'POST',
+      body: JSON.stringify({ ...base, email: 'cf21-noconsent@example.pl', consents: { ...ENTITY_CONSENTS, prywatnosc: false } }),
+    });
+    expect(noConsent.status).toBe(400);
+    expect((noConsent.body['error'] as { code: string }).code).toBe('consent_required');
+    const weak = await api('/v1/ecosystem/register', null, {
+      method: 'POST',
+      body: JSON.stringify({ ...base, email: 'cf21-weak@example.pl', password: 'krotkie' }),
+    });
+    expect(weak.status).toBe(400);
+    expect((weak.body['error'] as { code: string }).code).toBe('weak_password');
+    const badNip = await api('/v1/ecosystem/register', null, {
+      method: 'POST',
+      body: JSON.stringify({ ...base, email: 'cf21-badnip@example.pl', nip: '5261040829' }),
+    });
+    expect(badNip.status).toBe(400);
+    expect((badNip.body['error'] as { code: string }).code).toBe('invalid_nip');
+  }, 60_000);
+
+  it('private-person registration: no NIP, withdrawal consent required, PESEL optional but checked', async () => {
+    const missingWithdrawal = await api('/v1/ecosystem/register', null, {
+      method: 'POST',
+      body: JSON.stringify({
+        subject_type: 'osoba_prywatna',
+        display_name: 'Anna Kowalska',
+        email: 'cf21-osoba@example.pl',
+        password: 'silne-haslo-cf21',
+        consents: { regulamin: true, prywatnosc: true },
+      }),
+    });
+    expect(missingWithdrawal.status).toBe(400);
+    expect((missingWithdrawal.body['error'] as { code: string }).code).toBe('consent_required');
+    const badPesel = await api('/v1/ecosystem/register', null, {
+      method: 'POST',
+      body: JSON.stringify({
+        subject_type: 'osoba_prywatna',
+        display_name: 'Anna Kowalska',
+        email: 'cf21-osoba@example.pl',
+        password: 'silne-haslo-cf21',
+        pesel: '44051401358',
+        consents: PRIVATE_CONSENTS,
+      }),
+    });
+    expect(badPesel.status).toBe(400);
+    expect((badPesel.body['error'] as { code: string }).code).toBe('invalid_pesel');
+    const ok = await api('/v1/ecosystem/register', null, {
+      method: 'POST',
+      body: JSON.stringify({
+        subject_type: 'osoba_prywatna',
+        display_name: 'Anna Kowalska',
+        email: 'cf21-osoba@example.pl',
+        phone: '+48 600 100 200',
+        address: 'ul. Lipowa 3, 20-001 Lublin',
+        pesel: '44051401359',
+        password: 'silne-haslo-cf21',
+        consents: PRIVATE_CONSENTS,
+      }),
+    });
+    expect(ok.status).toBe(201);
+    const account = ok.body['account'] as { subject_type: string; nip: string | null; pesel: string | null };
+    expect(account.subject_type).toBe('osoba_prywatna');
+    expect(account.nip).toBeNull();
+    expect(account.pesel).toBe('44051401359');
+    const token = String(ok.body['session_token']);
+    const me = await api('/v1/ecosystem/me', token);
+    const consents = me.body['consents'] as { consent_key: string; granted: boolean }[];
+    expect(consents.find((c) => c.consent_key === 'odstepienie')?.granted).toBe(true);
+    // The AI clause is an entity-mode consent; a consumer account
+    // has no row for it (it lives inside the Regulamin annex).
+    expect(consents.find((c) => c.consent_key === 'klauzula_ai')).toBeUndefined();
+  }, 60_000);
+
+  it('login, tutorial progress and session scope: the eco token works in the PWA but is NOT admin', async () => {
+    const wrong = await api('/v1/ecosystem/login', null, {
+      method: 'POST',
+      body: JSON.stringify({ email: 'cf21-firma@example.pl', password: 'zle-haslo-12345' }),
+    });
+    expect(wrong.status).toBe(401);
+    expect((wrong.body['error'] as { code: string }).code).toBe('invalid_credentials');
+    const login = await api('/v1/ecosystem/login', null, {
+      method: 'POST',
+      body: JSON.stringify({ email: 'cf21-firma@example.pl', password: 'silne-haslo-cf21' }),
+    });
+    expect(login.status).toBe(200);
+    const token = String(login.body['session_token']);
+    const status = await api('/v1/core/status', token);
+    expect(status.status).toBe(200);
+    const admin = await api('/v1/admin/prompts', token);
+    expect(admin.status).toBe(403);
+    const put = await api('/v1/ecosystem/tutorial', token, { method: 'PUT', body: JSON.stringify({ step: 3 }) });
+    expect(put.status).toBe(200);
+    expect(((put.body['account'] as { tutorial: { step: number } }).tutorial).step).toBe(3);
+    const done = await api('/v1/ecosystem/tutorial', token, { method: 'PUT', body: JSON.stringify({ step: 7, done: true }) });
+    expect(((done.body['account'] as { tutorial: { done: boolean } }).tutorial).done).toBe(true);
+    const me = await api('/v1/ecosystem/me', token);
+    expect((me.body['account'] as { tutorial: { done: boolean } }).tutorial.done).toBe(true);
+    const out = await api('/v1/ecosystem/logout', token, { method: 'POST', body: '{}' });
+    expect(out.status).toBe(200);
+    const after = await api('/v1/ecosystem/me', token);
+    expect(after.status).toBe(401);
+  }, 60_000);
+
+  it('the served shell is the CF-21 build: welcome, register (two modes), login and tutorial views', async () => {
+    const worker = await mf.getWorker();
+    const html = await (await worker.fetch('http://radar.local/')).text();
+    for (const marker of ['id="view-welcome"', 'id="view-register"', 'id="view-login"', 'id="view-tutorial"', 'id="view-greeting"', 'id="greetingMoment"', 'id="btnModeFirma"', 'id="btnModeOsoba"', 'id="privateFields"', 'id="entityFields"', 'id="regPesel"', 'Samouczek']) {
+      expect(html).toContain(marker);
+    }
+    const appJs = await (await worker.fetch('http://radar.local/app.js')).text();
+    expect(appJs).toContain('bootEcosystem');
+    expect(appJs).toContain('TUT_STEPS');
+    expect(appJs).toContain('/v1/ecosystem/nip-lookup');
+    // CF-22 hook: the greeting state sits between registration
+    // success and the tutorial (animation mounts there later).
+    expect(appJs).toContain('showGreeting');
+    expect(appJs).toContain('justRegistered');
+  }, 60_000);
 });

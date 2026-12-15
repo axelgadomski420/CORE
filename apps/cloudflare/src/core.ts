@@ -249,10 +249,20 @@ export function packDto(p: CoreMinutePackRow): Record<string, unknown> {
 /** Buy one more CORE agent: +99 PLN gross/month, +60 landline and
  * +60 mobile minutes. The charge itself is payment_unconfigured —
  * the agent is activated manually and the record says so. */
+export interface PurchaseProvenance {
+  paymentStatus: string;
+  activation: string;
+  /** External reference (e.g. the Stripe Checkout Session id). */
+  ref?: string;
+}
+
+const MANUAL_PROVENANCE: PurchaseProvenance = { paymentStatus: 'payment_unconfigured', activation: 'manual' };
+
 export async function buyCoreAgent(
   env: Env,
   key: ApiKeyContext,
   input: { label?: string },
+  via: PurchaseProvenance = MANUAL_PROVENANCE,
 ): Promise<{ agent: CoreAgentRow; balance: CoreBalance }> {
   const db = env.DB;
   const id = newId();
@@ -260,9 +270,9 @@ export async function buyCoreAgent(
   await db
     .prepare(
       `INSERT INTO core_agents (id, organization_id, label, status, price_pln_gross, minutes_package, landline_minutes_package, mobile_minutes_package, payment_status, activation, created_at, updated_at)
-       VALUES (?, ?, ?, 'active', ?, ?, ?, ?, 'payment_unconfigured', 'manual', ?, ?)`,
+       VALUES (?, ?, ?, 'active', ?, ?, ?, ?, ?, ?, ?, ?)`,
     )
-    .bind(id, key.organizationId, input.label?.slice(0, 120) ?? '', CORE_AGENT_PRICE_PLN_GROSS, CORE_AGENT_MINUTES_PACKAGE, CORE_AGENT_LANDLINE_MINUTES, CORE_AGENT_MOBILE_MINUTES, now, now)
+    .bind(id, key.organizationId, input.label?.slice(0, 120) ?? '', CORE_AGENT_PRICE_PLN_GROSS, CORE_AGENT_MINUTES_PACKAGE, CORE_AGENT_LANDLINE_MINUTES, CORE_AGENT_MOBILE_MINUTES, via.paymentStatus, via.activation, now, now)
     .run();
   await appendAudit(db, {
     organizationId: key.organizationId,
@@ -274,8 +284,9 @@ export async function buyCoreAgent(
       price_pln_gross: CORE_AGENT_PRICE_PLN_GROSS,
       landline_minutes_package: CORE_AGENT_LANDLINE_MINUTES,
       mobile_minutes_package: CORE_AGENT_MOBILE_MINUTES,
-      payment_status: 'payment_unconfigured',
-      activation: 'manual',
+      payment_status: via.paymentStatus,
+      activation: via.activation,
+      ...(via.ref ? { payment_ref: via.ref } : {}),
     },
   });
   const agent = await db.prepare('SELECT * FROM core_agents WHERE id = ?').bind(id).first<CoreAgentRow>();
@@ -289,6 +300,7 @@ export async function buyCoreAgent(
 export async function buyMinutePack(
   env: Env,
   key: ApiKeyContext,
+  via: PurchaseProvenance = MANUAL_PROVENANCE,
 ): Promise<{ pack: CoreMinutePackRow; balance: CoreBalance }> {
   const db = env.DB;
   const id = newId();
@@ -296,9 +308,9 @@ export async function buyMinutePack(
   await db
     .prepare(
       `INSERT INTO core_minute_packs (id, organization_id, mobile_minutes, landline_minutes, price_pln_gross, payment_status, activation, status, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, 'payment_unconfigured', 'manual', 'active', ?, ?)`,
+       VALUES (?, ?, ?, ?, ?, ?, ?, 'active', ?, ?)`,
     )
-    .bind(id, key.organizationId, CORE_PACK_MOBILE_MINUTES, CORE_PACK_LANDLINE_MINUTES, CORE_PACK_PRICE_PLN_GROSS, now, now)
+    .bind(id, key.organizationId, CORE_PACK_MOBILE_MINUTES, CORE_PACK_LANDLINE_MINUTES, CORE_PACK_PRICE_PLN_GROSS, via.paymentStatus, via.activation, now, now)
     .run();
   await appendAudit(db, {
     organizationId: key.organizationId,
@@ -310,8 +322,9 @@ export async function buyMinutePack(
       price_pln_gross: CORE_PACK_PRICE_PLN_GROSS,
       mobile_minutes: CORE_PACK_MOBILE_MINUTES,
       landline_minutes: CORE_PACK_LANDLINE_MINUTES,
-      payment_status: 'payment_unconfigured',
-      activation: 'manual',
+      payment_status: via.paymentStatus,
+      activation: via.activation,
+      ...(via.ref ? { payment_ref: via.ref } : {}),
     },
   });
   const pack = await db.prepare('SELECT * FROM core_minute_packs WHERE id = ?').bind(id).first<CoreMinutePackRow>();

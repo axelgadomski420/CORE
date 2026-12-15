@@ -107,6 +107,29 @@ export async function requireApiKey(env: Env, req: Request, requiredScope: strin
     throw new HttpError(401, 'unauthorized', 'API key required (Authorization: Bearer <key>)');
   }
   const raw = header.slice('Bearer '.length).trim();
+  // CF-21: an ecosystem session token (`eco_…`, src/accounts.ts) is a
+  // first-class credential: it resolves to the account's personal key
+  // row and from there behaves exactly like that key — same scopes,
+  // same rate limiter, same last_used bookkeeping. The owner's rdr_
+  // keys and the admin gate are untouched (ecosystem keys never carry
+  // the 'admin' scope). Imported lazily to keep the module graph
+  // acyclic (accounts.ts builds on this module's HttpError).
+  if (raw.startsWith('eco_')) {
+    const { resolveSessionAccount, sessionKeyContext } = await import('./accounts.js');
+    const account = await resolveSessionAccount(env, raw);
+    if (!account) throw new HttpError(401, 'unauthorized', 'Sesja ekosystemu wygasła albo nie istnieje — zaloguj się ponownie.');
+    const ctx = await sessionKeyContext(env, account);
+    if (!ctx) throw new HttpError(401, 'unauthorized', 'Konto ekosystemu nie ma aktywnego klucza osobistego.');
+    await consumeRateLimit(env, ctx.keyId, 600);
+    if (!ctx.scopes.includes(requiredScope)) {
+      throw new HttpError(403, 'insufficient_scope', `API key lacks the required scope '${requiredScope}'`);
+    }
+    await db
+      .prepare('UPDATE api_keys SET last_used_at = ?, use_count = use_count + 1 WHERE id = ?')
+      .bind(new Date().toISOString(), ctx.keyId)
+      .run();
+    return ctx;
+  }
   const prefix = apiKeyPrefix(raw);
   if (!prefix) throw new HttpError(401, 'unauthorized', 'Invalid API key format');
   const { results } = await db

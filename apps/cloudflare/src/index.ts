@@ -114,6 +114,7 @@ import {
   zadarmaConfigured,
 } from './numbers.js';
 import { submitAdminPrompt, listAdminPrompts, decideAdminPrompt } from './admin.js';
+import { assertPurchasable, createCheckoutSession, handleStripeWebhook, isAdminKey, requireAdmin, stripeConfigured } from './stripe.js';
 import { enrollVoiceProfile, getVoiceProfile, recognizeSpeaker, voiceProfileDto } from './voice-profile.js';
 import { closeIncident, createIncident, qualityReport, runRegressionSet } from './incidents.js';
 import { calibrationReport, killSwitchEngaged, recordResolution, setKillSwitch, validateClaims, type ClaimInput } from './reliability.js';
@@ -127,6 +128,7 @@ import {
   PUBLIC_APP_JS,
   PUBLIC_ICON_SVG,
   PUBLIC_INDEX_HTML,
+  PUBLIC_LEGAL_JS,
   PUBLIC_MANIFEST_JSON,
   PUBLIC_STYLE_CSS,
   PUBLIC_SW_JS,
@@ -138,14 +140,31 @@ import {
   dreamItemDto,
   dreamRunDto,
   DREAMS_CRON,
+  isDreamWindow,
   loadBrief,
   runDreamsNight,
+  warsawClock,
   type DreamItemRow,
   type DreamRunRow,
   type MorningBriefRow,
 } from './dreams.js';
 import { listPendingApprovals, resolveApproval } from './approvals.js';
 import { getMissionControl } from './missioncontrol.js';
+import {
+  CONSENT_CATALOGUE,
+  LEGAL_PACKAGE_VERSION,
+  accountDto,
+  listAccountConsents,
+  listAppLinks,
+  loginAccount,
+  parseRegisterInput,
+  registerAccount,
+  requireEcosystemSession,
+  revokeSession,
+  updateTutorial,
+} from './accounts.js';
+import { lookupByNip } from './gus.js';
+import { sha256Hex } from './util.js';
 
 export { MissionWorkflow } from './workflow.js';
 export { RateLimiter } from './ratelimit.js';
@@ -323,6 +342,9 @@ async function handleFetch(req: Request, env: Env, ctx?: ExecutionContext): Prom
     if (method === 'GET' && path === '/app.js') {
       return new Response(PUBLIC_APP_JS, { headers: { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'no-cache' } });
     }
+    if (method === 'GET' && path === '/legal.js') {
+      return new Response(PUBLIC_LEGAL_JS, { headers: { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'no-cache' } });
+    }
     if (method === 'GET' && path === '/style.css') {
       return new Response(PUBLIC_STYLE_CSS, { headers: { 'content-type': 'text/css; charset=utf-8', 'cache-control': 'no-cache' } });
     }
@@ -350,6 +372,122 @@ async function handleFetch(req: Request, env: Env, ctx?: ExecutionContext): Prom
         console.error('radar-cf readyz failed:', e instanceof Error ? e.message : String(e));
         return json({ status: 'not_ready', db: false }, 503);
       }
+    }
+
+    // ---------------------------------------------------------- CF-21 ecosystem (DZIEŃ DOBRY)
+    // Wspólna rejestracja ekosystemu (dom tożsamości = CORE,
+    // docs/ECOSYSTEM_IDENTITY.md §2–§3a): jeden formularz dla całego
+    // ekosystemu — pola umowne, auto-uzupełnianie po NIP z GUS BIR +
+    // biała lista VAT (wzorzec SALDO, src/gus.ts) i zgody z pakietu
+    // prawnego (te same teksty i wersja co zakładka „RODO i prawo").
+    // Ten sam workflow CORE dostarcza wszystkim aplikacjom rodziny.
+    // Kolejność startu wszędzie: rejestracja -> samouk -> aplikacja.
+    if (path === '/v1/ecosystem/consents' && method === 'GET') {
+      return json({
+        legal_package_version: LEGAL_PACKAGE_VERSION,
+        consents: CONSENT_CATALOGUE.map((c) => ({
+          key: c.key,
+          label: c.label,
+          document: c.document,
+          required: c.required,
+          applies_to: [...c.appliesTo],
+        })),
+        oauth: { google: 'unconfigured', apple: 'unconfigured' },
+      });
+    }
+    if (path === '/v1/ecosystem/nip-lookup' && method === 'POST') {
+      const body = (await req.json().catch(() => null)) as Record<string, unknown> | null;
+      if (!body) throw new HttpError(400, 'invalid_body', 'JSON body required');
+      // The lookup spends public-registry quota, so it is capped per
+      // caller address (30/hour, evidenced in registry_lookups) — the
+      // same table doubles as the lookup history, like SALDO's fetch
+      // history. The address itself is never stored, only its hash.
+      const ip = req.headers.get('cf-connecting-ip') ?? req.headers.get('x-forwarded-for') ?? 'unknown';
+      const ipHash = await sha256Hex(`nip-lookup:${ip}`);
+      const hourAgo = new Date(Date.now() - 60 * 60_000).toISOString();
+      const recent = await db
+        .prepare('SELECT COUNT(*) AS n FROM registry_lookups WHERE ip_hash = ? AND created_at > ?')
+        .bind(ipHash, hourAgo)
+        .first<{ n: number }>();
+      if ((recent?.n ?? 0) >= 30) {
+        throw new HttpError(429, 'rate_limited', 'Za dużo sprawdzeń NIP w tej godzinie — spróbuj ponownie za chwilę.');
+      }
+      const result = await lookupByNip(env, String(body['nip'] ?? ''));
+      await db
+        .prepare(
+          `INSERT INTO registry_lookups (id, nip, ip_hash, gus_status, vat_status, environment, profile_json, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .bind(
+          newId(),
+          result.nip,
+          ipHash,
+          result.status,
+          result.vat ? result.vat.status : result.vatStatus,
+          result.environment,
+          result.profile ? JSON.stringify(result.profile) : null,
+          nowIso(),
+        )
+        .run();
+      return json({
+        status: result.status,
+        environment: result.environment,
+        nip: result.nip,
+        profile: result.profile,
+        vat: result.vat,
+        vat_status: result.vatStatus,
+        error: result.error,
+      });
+    }
+    if (path === '/v1/ecosystem/register' && method === 'POST') {
+      const body = (await req.json().catch(() => null)) as Record<string, unknown> | null;
+      if (!body) throw new HttpError(400, 'invalid_body', 'JSON body required');
+      const result = await registerAccount(env, parseRegisterInput(body));
+      return json(
+        {
+          account: accountDto(result.account),
+          organization_id: result.account.organization_id,
+          app_links: result.appLinks,
+          session_token: result.sessionToken,
+        },
+        201,
+      );
+    }
+    if (path === '/v1/ecosystem/login' && method === 'POST') {
+      const body = (await req.json().catch(() => null)) as Record<string, unknown> | null;
+      if (!body) throw new HttpError(400, 'invalid_body', 'JSON body required');
+      const { account, sessionToken } = await loginAccount(env, String(body['email'] ?? ''), String(body['password'] ?? ''));
+      return json({
+        account: accountDto(account),
+        organization_id: account.organization_id,
+        app_links: await listAppLinks(db, account.organization_id),
+        session_token: sessionToken,
+      });
+    }
+    if (path === '/v1/ecosystem/logout' && method === 'POST') {
+      await requireEcosystemSession(env, req);
+      await revokeSession(env, req);
+      return json({ ok: true });
+    }
+    if (path === '/v1/ecosystem/me' && method === 'GET') {
+      const account = await requireEcosystemSession(env, req);
+      return json({
+        account: accountDto(account),
+        organization_id: account.organization_id,
+        app_links: await listAppLinks(db, account.organization_id),
+        consents: await listAccountConsents(db, account.id),
+      });
+    }
+    if (path === '/v1/ecosystem/tutorial' && method === 'PUT') {
+      const account = await requireEcosystemSession(env, req);
+      const body = (await req.json().catch(() => null)) as Record<string, unknown> | null;
+      if (!body) throw new HttpError(400, 'invalid_body', 'JSON body required');
+      const updated = await updateTutorial(env, account, {
+        step: typeof body['step'] === 'number' ? body['step'] : undefined,
+        done: typeof body['done'] === 'boolean' ? body['done'] : undefined,
+        skipped: typeof body['skipped'] === 'boolean' ? body['skipped'] : undefined,
+      });
+      return json({ account: accountDto(updated) });
     }
 
     // ---------------------------------------------------------- sources
@@ -1042,6 +1180,11 @@ async function handleFetch(req: Request, env: Env, ctx?: ExecutionContext): Prom
         },
         balance: await getCoreBalance(db, key.organizationId),
         write_governor: await getWriteBudget(env.DB, env).catch(() => null),
+        // CF-20: the PWA shows the admin view only for an admin
+        // session (declared ADMIN_EMAIL identity + admin-scoped
+        // key); payments report their honest configuration state.
+        admin: isAdminKey(env, key),
+        payments: { provider: 'stripe', configured: stripeConfigured(env) },
       });
     }
     if (path === '/v1/core/balance' && method === 'GET') {
@@ -1058,6 +1201,7 @@ async function handleFetch(req: Request, env: Env, ctx?: ExecutionContext): Prom
     }
     if (path === '/v1/core/agents' && method === 'POST') {
       const { key } = await requireBrain(env, req, 'core:write');
+      assertPurchasable(env);
       const body = (await req.json().catch(() => ({}))) as Record<string, unknown>;
       const { agent, balance } = await buyCoreAgent(env, key, { label: typeof body['label'] === 'string' ? body['label'] : undefined });
       return json(
@@ -1069,6 +1213,27 @@ async function handleFetch(req: Request, env: Env, ctx?: ExecutionContext): Prom
         201,
       );
     }
+    // CF-20: Stripe Checkout for both purchases. The session is
+    // created through the egress gateway; NOTHING is activated
+    // here — activation belongs to the verified webhook below.
+    if (path === '/v1/core/agents/checkout' && method === 'POST') {
+      const { key } = await requireBrain(env, req, 'core:write');
+      const origin = new URL(req.url).origin;
+      const session = await createCheckoutSession(env, key, 'agent', origin);
+      return json({ checkout_url: session.checkoutUrl, session_id: session.sessionId }, 201);
+    }
+    if (path === '/v1/core/minute-packs/checkout' && method === 'POST') {
+      const { key } = await requireBrain(env, req, 'core:write');
+      const origin = new URL(req.url).origin;
+      const session = await createCheckoutSession(env, key, 'pack', origin);
+      return json({ checkout_url: session.checkoutUrl, session_id: session.sessionId }, 201);
+    }
+    // CF-20: the Stripe webhook — no API key; the Stripe-Signature
+    // HMAC against STRIPE_WEBHOOK_SECRET is the authentication.
+    if (path === '/v1/stripe/webhook' && method === 'POST') {
+      return json(await handleStripeWebhook(env, req));
+    }
+
     // CF-12: the add-on minute pack (49 PLN gross, at most 300
     // minutes = 200 mobile + 100 landline, consumed after the
     // agent pools). Same payment honesty as agents.
@@ -1082,6 +1247,7 @@ async function handleFetch(req: Request, env: Env, ctx?: ExecutionContext): Prom
     }
     if (path === '/v1/core/minute-packs' && method === 'POST') {
       const { key } = await requireBrain(env, req, 'core:write');
+      assertPurchasable(env);
       const { pack, balance } = await buyMinutePack(env, key);
       return json(
         {
@@ -1485,12 +1651,14 @@ async function handleFetch(req: Request, env: Env, ctx?: ExecutionContext): Prom
     // regression set, claim verification.
     if (path === '/v1/reliability/summary' && method === 'GET') {
       const { key } = await requireBrain(env, req, 'core:read');
+      requireAdmin(env, key);
       const [quality, calibration] = await Promise.all([qualityReport(db, key.organizationId), calibrationReport(db, key.organizationId)]);
       const kill = await killSwitchEngaged(db, key.organizationId);
       return json({ generated_at: new Date().toISOString(), quality, calibration, kill_switch: kill });
     }
     if (path === '/v1/reliability/kill-switch' && method === 'PUT') {
       const { key } = await requireBrain(env, req, 'core:write');
+      requireAdmin(env, key);
       const body = (await req.json().catch(() => ({}))) as Record<string, unknown>;
       const scope = body['scope'] === 'agent' ? 'agent' : 'global';
       if (typeof body['engaged'] !== 'boolean') throw new HttpError(400, 'validation_error', 'engaged (boolean) is required');
@@ -1506,6 +1674,7 @@ async function handleFetch(req: Request, env: Env, ctx?: ExecutionContext): Prom
     }
     if (path === '/v1/reliability/resolutions' && method === 'POST') {
       const { key } = await requireBrain(env, req, 'core:write');
+      requireAdmin(env, key);
       const body = (await req.json().catch(() => ({}))) as Record<string, unknown>;
       if (typeof body['agent_id'] !== 'string' || typeof body['task_type'] !== 'string' || typeof body['correct'] !== 'boolean') {
         throw new HttpError(400, 'validation_error', 'agent_id, task_type and correct (boolean) are required');
@@ -1522,6 +1691,7 @@ async function handleFetch(req: Request, env: Env, ctx?: ExecutionContext): Prom
     }
     if (path === '/v1/reliability/incidents' && method === 'POST') {
       const { key } = await requireBrain(env, req, 'core:write');
+      requireAdmin(env, key);
       const body = (await req.json().catch(() => ({}))) as Record<string, unknown>;
       const incident = await createIncident(db, {
         orgId: key.organizationId,
@@ -1555,6 +1725,7 @@ async function handleFetch(req: Request, env: Env, ctx?: ExecutionContext): Prom
     }
     if (path === '/v1/reliability/regression' && method === 'GET') {
       const { key } = await requireBrain(env, req, 'core:read');
+      requireAdmin(env, key);
       const { results: cases } = await db
         .prepare('SELECT id, failure_fingerprint, source_kind, status, created_at FROM regression_cases WHERE org_id = ? ORDER BY created_at DESC LIMIT 100')
         .bind(key.organizationId)
@@ -1567,6 +1738,7 @@ async function handleFetch(req: Request, env: Env, ctx?: ExecutionContext): Prom
     }
     if (path === '/v1/reliability/regression/run' && method === 'POST') {
       const { key } = await requireBrain(env, req, 'core:write');
+      requireAdmin(env, key);
       const body = (await req.json().catch(() => ({}))) as Record<string, unknown>;
       const result = await runRegressionSet(db, key.organizationId, {
         trigger: 'manual',
@@ -1576,6 +1748,7 @@ async function handleFetch(req: Request, env: Env, ctx?: ExecutionContext): Prom
     }
     if (path === '/v1/reliability/claims/verify' && method === 'POST') {
       const { key } = await requireBrain(env, req, 'core:write');
+      requireAdmin(env, key);
       const body = (await req.json().catch(() => ({}))) as Record<string, unknown>;
       const claims = Array.isArray(body['claims']) ? (body['claims'] as ClaimInput[]) : [];
       const snapshots = new Map<string, string>(Object.entries((body['snapshots'] as Record<string, string> | undefined) ?? {}));
@@ -1705,14 +1878,17 @@ async function handleFetch(req: Request, env: Env, ctx?: ExecutionContext): Prom
     // (src/llm-optimizer.ts owns the aggregation).
     if (path === '/v1/admin/llm-optimizer' && method === 'GET') {
       const { key } = await requireBrain(env, req, 'core:read');
+      requireAdmin(env, key);
       return json(await optimizerAdminView(env.DB, key.organizationId, env));
     }
     if (path === '/v1/admin/prompts' && method === 'GET') {
       const { key } = await requireBrain(env, req, 'core:read');
+      requireAdmin(env, key);
       return json({ prompts: await listAdminPrompts(env, key.organizationId) });
     }
     if (path === '/v1/admin/prompts' && method === 'POST') {
       const { key } = await requireBrain(env, req, 'core:write');
+      requireAdmin(env, key);
       const body = (await req.json().catch(() => ({}))) as Record<string, unknown>;
       const promptText = typeof body['prompt'] === 'string' ? body['prompt'].trim() : '';
       if (promptText.length < 3 || promptText.length > 4000) {
@@ -1724,6 +1900,7 @@ async function handleFetch(req: Request, env: Env, ctx?: ExecutionContext): Prom
     const promptDecide = /^\/v1\/admin\/prompts\/([^/]+)\/decide$/.exec(path);
     if (promptDecide && method === 'POST') {
       const { key } = await requireBrain(env, req, 'core:write');
+      requireAdmin(env, key);
       const body = (await req.json().catch(() => ({}))) as Record<string, unknown>;
       const decision = body['decision'] === 'approved' ? 'approved' : body['decision'] === 'rejected' ? 'rejected' : null;
       if (!decision) throw new HttpError(400, 'invalid_request', "decision must be 'approved' or 'rejected'");
@@ -1733,10 +1910,12 @@ async function handleFetch(req: Request, env: Env, ctx?: ExecutionContext): Prom
     }
     if (path === '/v1/admin/credentials/zadarma' && method === 'GET') {
       const { key } = await requireBrain(env, req, 'core:read');
+      requireAdmin(env, key);
       return json(await zadarmaCredentialStatus(env, key.organizationId));
     }
     if (path === '/v1/admin/credentials/zadarma' && method === 'PUT') {
       const { key } = await requireBrain(env, req, 'core:write');
+      requireAdmin(env, key);
       const body = (await req.json().catch(() => ({}))) as Record<string, unknown>;
       const apiKey = typeof body['api_key'] === 'string' ? body['api_key'] : '';
       const apiSecret = typeof body['api_secret'] === 'string' ? body['api_secret'] : '';
@@ -1746,6 +1925,7 @@ async function handleFetch(req: Request, env: Env, ctx?: ExecutionContext): Prom
     }
     if (path === '/v1/admin/credentials/zadarma' && method === 'DELETE') {
       const { key } = await requireBrain(env, req, 'core:write');
+      requireAdmin(env, key);
       return json(await clearZadarmaCredentials(env, key.organizationId, key.keyId));
     }
 
@@ -2056,6 +2236,10 @@ export default {
    * night run and pushed after 07:00 Warsaw — no third trigger);
    * the 30 1 * * * trigger starts the DREAMS night cycle, chunked
    * onto the core-events queue (or the named inline fallback).
+   * CF-20: on the deployed account only the 15-minute trigger fits
+   * the Free-plan Cron limit, so the default branch ALSO attempts
+   * the night run inside the Warsaw 01:00-05:00 window (idempotent
+   * per night; the dedicated trigger, where it exists, still works).
    * Errors are logged, never thrown into the scheduler. */
   async scheduled(controller: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
     env = wrapEnvDb(env);
@@ -2128,6 +2312,28 @@ export default {
         });
         if (learn && learn.completed > 0) {
           console.log(`core learn cycles: organizations=${learn.organizations} completed=${learn.completed}`);
+        }
+        // CF-20: DREAMS on the single cron. The account's Free-plan
+        // Cron Trigger limit leaves CORE only the */15 trigger (the
+        // dedicated DREAMS_CRON trigger does not fit), so the night
+        // cycle rides this branch: inside the Warsaw 01:00-05:00
+        // window the */15 tick also attempts the night run.
+        // runDreamsNight is idempotent per (organization, Warsaw
+        // run_date) and refuses outside the window itself, so the
+        // extra ticks are cheap no-ops after the first one lands.
+        // Best-effort by construction: a failure here is logged and
+        // never breaks the WATCH branch above.
+        const now = new Date();
+        if (isDreamWindow(now)) {
+          const dreams = await runDreamsNight(env).catch((e: unknown) => {
+            console.error('core dreams night (single-cron) failed:', e instanceof Error ? e.message : String(e));
+            return null;
+          });
+          if (dreams) {
+            console.log(
+              `core dreams (single-cron, warsaw hour=${warsawClock(now).hour}): status=${dreams.status} orgs=${dreams.organizations}`,
+            );
+          }
         }
       })(),
     );

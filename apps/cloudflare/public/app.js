@@ -6,7 +6,7 @@
  * (pl-PL) and is labelled as such; server transcription exists only
  * when the Worker has a Groq key (see /v1/core/status). */
 var $ = function (id) { return document.getElementById(id); };
-var state = { sessionId: null, busy: false, wakeLock: null, recognition: null };
+var state = { sessionId: null, busy: false, wakeLock: null, recognition: null, isAdmin: false };
 
 function key() { return localStorage.getItem('core_api_key') || ''; }
 function api(path, init) {
@@ -30,18 +30,32 @@ function errText(body, status) {
 
 // ------------------------------------------------------------ views
 function showView(name) {
-  document.querySelectorAll('nav button').forEach(function (b) { b.classList.toggle('on', b.getAttribute('data-view') === name); });
-  document.querySelectorAll('.view').forEach(function (v) { v.classList.toggle('on', v.id === 'view-' + name); });
-  if (name === 'counter') refreshCounter();
-  if (name === 'integrations') refreshIntegrations();
-  if (name === 'memory') { refreshMemory(); refreshSummaries(); refreshLogs(); }
-  if (name === 'mission') refreshMission();
-  if (name === 'approvals') refreshApprovals();
-  if (name === 'dreams') { refreshBrief(); refreshDreams(); }
-  if (name === 'admin') refreshAdmin();
+  if (!name) return;
+  // CF-20: the admin panel is hidden from non-admin sessions —
+  // the menu row is not rendered and the view itself bounces to
+  // the menu (the server also rejects /v1/admin/* for them).
+  if (name === 'admin' && !state.isAdmin) name = 'more';
+  var apply = function () {
+    document.querySelectorAll('nav button, #navExtra button').forEach(function (b) { b.classList.toggle('on', b.getAttribute('data-view') === name); });
+    document.querySelectorAll('.view').forEach(function (v) { v.classList.toggle('on', v.id === 'view-' + name); });
+    if (name === 'chat') fillDayThing();
+    if (name === 'counter') refreshCounter();
+    if (name === 'integrations') refreshIntegrations();
+    if (name === 'memory') { refreshMemory(); refreshSummaries(); refreshLogs(); }
+    if (name === 'mission') refreshMission();
+    if (name === 'approvals') refreshApprovals();
+    if (name === 'dreams') { refreshBrief(); refreshDreams(); }
+    if (name === 'admin') refreshAdmin();
+    if (name === 'tutorial') renderTutorial();
+  };
+  // UI_SYSTEM §3: one motion language — the ultimate-vt-*
+  // transitions; skipped under reduced motion.
+  if (document.startViewTransition && !reducedMotion()) document.startViewTransition(apply);
+  else apply();
 }
-document.querySelectorAll('nav button').forEach(function (b) {
-  b.addEventListener('click', function () { showView(b.getAttribute('data-view')); });
+document.querySelectorAll('button[data-view]').forEach(function (b) {
+  var v = b.getAttribute('data-view');
+  b.addEventListener('click', function () { showView(v); });
 });
 document.addEventListener('visibilitychange', function () {
   // Mission Control refreshes on return to the tab — no background
@@ -58,6 +72,14 @@ document.addEventListener('visibilitychange', function () {
 // (barge-in must silence the server audio too).
 var serverAudio = null;
 var serverAudioUrl = null;
+/* CF-20 call mode reads this: whether CORE is audibly speaking
+ * right now, and when voice activity last happened (the 5-second
+ * silence rule is measured from it). */
+var voiceActivity = { speaking: false, last: Date.now() };
+function voiceMark(speaking) {
+  voiceActivity.speaking = speaking;
+  voiceActivity.last = Date.now();
+}
 function speakBrowser(text) {
   if (!('speechSynthesis' in window)) {
     $('voiceNote').textContent = 'Ta przeglądarka nie ma syntezy mowy — odpowiedzi tylko tekstowo.';
@@ -66,10 +88,13 @@ function speakBrowser(text) {
   try {
     var u = new SpeechSynthesisUtterance(text);
     u.lang = 'pl-PL';
+    u.onstart = function () { voiceMark(true); };
+    u.onend = function () { voiceMark(false); };
+    u.onerror = function () { voiceMark(false); };
     window.speechSynthesis.speak(u);
   } catch (e) { /* browser voice unavailable */ }
 }
-function speak(text) {
+function speakNow(text) {
   if ($('modeSel').value !== 'voice') return;
   var headers = { 'content-type': 'application/json' };
   if (key()) headers['authorization'] = 'Bearer ' + key();
@@ -82,9 +107,53 @@ function speak(text) {
       stopServerAudio();
       serverAudioUrl = URL.createObjectURL(blob);
       serverAudio = new Audio(serverAudioUrl);
-      serverAudio.play().catch(function () { speakBrowser(text); });
+      serverAudio.onended = function () { voiceMark(false); };
+      serverAudio.onerror = function () { voiceMark(false); speakBrowser(text); };
+      voiceMark(true);
+      serverAudio.play().catch(function () { voiceMark(false); speakBrowser(text); });
     })
     .catch(function () { speakBrowser(text); });
+}
+/* CF-20: CORE knows when the owner is typing. Typing in the
+ * chat field (or the call screen's field) is owner activity: it
+ * resets the call's silence clock, and while it lasts CORE does
+ * not speak — a reply generated meanwhile is held and spoken
+ * the moment typing stops. Sending the message consumes the
+ * typing state, so the reply to a just-sent message is never
+ * held back. */
+var typingState = { lastAt: 0 };
+function ownerIsTyping() {
+  var a = document.activeElement;
+  if (a !== $('chatInput') && a !== $('callInput')) return false;
+  return (a.value || '').length > 0 && (Date.now() - typingState.lastAt < 4000);
+}
+function typingMark() {
+  typingState.lastAt = Date.now();
+  if (typeof callState !== 'undefined' && callState.active) callPoke();
+  $('typingNote').hidden = !ownerIsTyping();
+}
+['chatInput', 'callInput'].forEach(function (id) {
+  var el = $(id);
+  if (!el) return;
+  el.addEventListener('input', typingMark);
+  el.addEventListener('focus', typingMark);
+});
+setInterval(function () { var n = $('typingNote'); if (n) n.hidden = !ownerIsTyping(); }, 1000);
+var pendingSpeech = null;
+var speechFlushTimer = null;
+function speak(text) {
+  if (!ownerIsTyping()) { speakNow(text); return; }
+  pendingSpeech = text;
+  if (!speechFlushTimer) {
+    speechFlushTimer = setInterval(function () {
+      if (!ownerIsTyping() && pendingSpeech) {
+        var t = pendingSpeech;
+        pendingSpeech = null;
+        speakNow(t);
+      }
+      if (!pendingSpeech) { clearInterval(speechFlushTimer); speechFlushTimer = null; }
+    }, 500);
+  }
 }
 function stopServerAudio() {
   if (serverAudio) { try { serverAudio.pause(); } catch (e) {} serverAudio = null; }
@@ -92,6 +161,7 @@ function stopServerAudio() {
 }
 function stopPlayback() {
   stopServerAudio();
+  voiceMark(false);
   if (window.speechSynthesis) window.speechSynthesis.cancel();
   if (state.recognition) { try { state.recognition.stop(); } catch (e) {} state.recognition = null; }
 }
@@ -127,11 +197,25 @@ function addMsg(role, text, meta) {
   }
   $('msgs').appendChild(div);
   div.scrollIntoView({ behavior: reducedMotion() ? 'auto' : 'smooth', block: 'end' });
+  // CF-20: the call screen mirrors the conversation live in the
+  // background — utterances AND tool/action lines — so the owner
+  // keeps control of what CORE is doing during a voice call.
+  if (typeof callState !== 'undefined' && callState.active) callLogAdd(role, text);
 }
 function setBusy(b) {
   state.busy = b;
   $('btnBarge').disabled = !b;
   $('btnSend').disabled = b;
+}
+// CF-20: admin visibility is decided by the SERVER (declared
+// ADMIN_EMAIL identity + an admin-scoped key) and reported by
+// /v1/core/status; the PWA only mirrors it. Default: hidden.
+function refreshAdminVisibility() {
+  api('/v1/core/status').then(function (r) {
+    state.isAdmin = r.status === 200 && !!r.body.admin;
+    var btn = $('menuAdminBtn');
+    if (btn) btn.hidden = !state.isAdmin;
+  }).catch(function () { /* stays hidden */ });
 }
 function refreshMinutesPill() {
   api('/v1/core/balance').then(function (r) {
@@ -186,6 +270,8 @@ function sendTurn() {
   if (!text || state.busy) return;
   if (!state.sessionId) { addMsg('tool', 'Najpierw rozpocznij sesję.'); return; }
   $('chatInput').value = '';
+  typingState.lastAt = 0;
+  $('typingNote').hidden = true;
   addMsg('user', text);
   setBusy(true);
   $('filler').textContent = 'CORE myśli…';
@@ -323,7 +409,11 @@ $('btnRenewScan').addEventListener('click', function () {
     refreshNumbers();
   });
 });
-$('btnSaveNumSettings').addEventListener('click', function () {
+// CF-20: settings save themselves — flipping a switch or leaving
+// a field IS the confirmation (one tap), the button stays as an
+// explicit alternative. Programmatic fills in refreshNumbers do
+// not fire 'change', so this cannot loop.
+function saveNumSettings() {
   var budget = $('numBudget').value.trim();
   var patch = {
     require_approval: $('numRequireApproval').checked,
@@ -336,6 +426,10 @@ $('btnSaveNumSettings').addEventListener('click', function () {
     $('numbersNote').textContent = r.status === 200 ? 'Ustawienia numerów zapisane.' : 'Błąd zapisu: ' + errText(r.body, r.status);
     refreshNumbers();
   });
+}
+$('btnSaveNumSettings').addEventListener('click', saveNumSettings);
+['numRequireApproval', 'numAutoProvision', 'numAutoRenew', 'numBudget', 'numSip'].forEach(function (id) {
+  $(id).addEventListener('change', saveNumSettings);
 });
 
 // ------------------------------------------------------------ Mission Control
@@ -460,22 +554,42 @@ function refreshCounter() {
     $('packsList').innerHTML = html + '</table>';
   });
 }
+// CF-20: purchases go through Stripe Checkout when the server
+// has Stripe configured — the browser is redirected to Stripe and
+// activation happens only after the verified webhook. When the
+// server answers payment_unconfigured, the legacy manual path
+// below runs and the note says so, as before.
+function buyViaCheckout(checkoutPath, noteEl, fallback) {
+  api(checkoutPath, { method: 'POST', body: '{}' }).then(function (r) {
+    if (r.status === 201 && r.body.checkout_url) {
+      $(noteEl).textContent = 'Przekierowuję do bezpiecznej płatności Stripe… Po opłaceniu agent/pakiet włączy się sam.';
+      location.href = r.body.checkout_url;
+      return;
+    }
+    if (r.status === 409 && r.body.error && r.body.error.code === 'payment_unconfigured') { fallback(); return; }
+    $(noteEl).textContent = 'Błąd: ' + errText(r.body, r.status);
+  });
+}
 $('btnBuy').addEventListener('click', function () {
-  api('/v1/core/agents', { method: 'POST', body: JSON.stringify({ label: 'Agent CORE' }) }).then(function (r) {
-    $('buyNote').textContent = r.status === 201
-      ? 'Dodano agenta: +60 minut stacjonarnych i +60 komórkowych, +99 zł brutto/mies. Płatność nadal payment_unconfigured (aktywacja manualna).'
-      : 'Błąd: ' + errText(r.body, r.status);
-    refreshCounter();
-    refreshMinutesPill();
+  buyViaCheckout('/v1/core/agents/checkout', 'buyNote', function () {
+    api('/v1/core/agents', { method: 'POST', body: JSON.stringify({ label: 'Agent CORE' }) }).then(function (r) {
+      $('buyNote').textContent = r.status === 201
+        ? 'Dodano agenta: +60 minut stacjonarnych i +60 komórkowych, +99 zł brutto/mies. Płatność nadal payment_unconfigured (aktywacja manualna).'
+        : 'Błąd: ' + errText(r.body, r.status);
+      refreshCounter();
+      refreshMinutesPill();
+    });
   });
 });
 $('btnBuyPack').addEventListener('click', function () {
-  api('/v1/core/minute-packs', { method: 'POST', body: '{}' }).then(function (r) {
-    $('packNote').textContent = r.status === 201
-      ? 'Dokupiono pakiet: +200 minut komórkowych i +100 stacjonarnych za 49 zł brutto. Płatność nadal payment_unconfigured (aktywacja manualna).'
-      : 'Błąd: ' + errText(r.body, r.status);
-    refreshCounter();
-    refreshMinutesPill();
+  buyViaCheckout('/v1/core/minute-packs/checkout', 'packNote', function () {
+    api('/v1/core/minute-packs', { method: 'POST', body: '{}' }).then(function (r) {
+      $('packNote').textContent = r.status === 201
+        ? 'Dokupiono pakiet: +200 minut komórkowych i +100 stacjonarnych za 49 zł brutto. Płatność nadal payment_unconfigured (aktywacja manualna).'
+        : 'Błąd: ' + errText(r.body, r.status);
+      refreshCounter();
+      refreshMinutesPill();
+    });
   });
 });
 
@@ -496,7 +610,11 @@ function refreshPresets() {
         + (p.required_fields.length ? ' · wymaga: ' + p.required_fields.map(esc).join(', ') : '')
         + (p.required_secrets.length ? ' · sekret (nazwa): ' + p.required_secrets.map(esc).join(', ') : '')
         + '</span>'
-        + '<div class="row" style="margin-top:4px"><input class="grow" id="presetUrl' + idx + '" placeholder="endpoint_url (https)"><input class="grow" id="presetSecret' + idx + '" placeholder="nazwa sekretu (opcjonalnie)"><button class="act" data-preset="' + esc(p.preset_key) + '" data-idx="' + idx + '">Aktywuj</button></div>'
+        // CF-20: the secret NAME is data the preset itself declares,
+        // so it arrives pre-filled — activation is one tap. The
+        // endpoint stays empty unless the owner points the preset
+        // at their own tool; empty means an honest unconfigured.
+        + '<div class="row" style="margin-top:4px"><input class="grow" id="presetUrl' + idx + '" placeholder="Adres usługi (tylko dla własnych narzędzi)"><input class="grow" id="presetSecret' + idx + '" placeholder="Nazwa sekretu" value="' + esc(p.required_secrets && p.required_secrets.length ? p.required_secrets[0] : '') + '"><button class="act" data-preset="' + esc(p.preset_key) + '" data-idx="' + idx + '">Aktywuj</button></div>'
         + '</div></div>';
     });
     $('presetList').innerHTML = html;
@@ -776,6 +894,9 @@ function drawSignal(canvas, shape) {
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.clearRect(0, 0, w, h);
   var hc = document.body.classList.contains('hc');
+  var lightTheme = document.documentElement.dataset.theme === 'light';
+  var sigColor = hc ? (lightTheme ? '#000000' : '#ffffff') : lightTheme ? '#0b7c74' : '#7df0e4';
+  var flatColor = lightTheme ? '#9db2c4' : '#3a4353';
   var pts = shape.points;
   ctx.beginPath();
   for (var i = 0; i < pts.length; i++) {
@@ -785,7 +906,7 @@ function drawSignal(canvas, shape) {
     var y = h - v * h;
     if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
   }
-  ctx.strokeStyle = shape.hasData ? (hc ? '#ffffff' : '#7df0e4') : '#3a4353';
+  ctx.strokeStyle = shape.hasData ? sigColor : flatColor;
   ctx.lineWidth = hc ? 3 : 1.6;
   ctx.shadowBlur = (!hc && shape.hasData && !reducedMotion()) ? 8 : 0;
   ctx.shadowColor = 'rgba(57,208,196,0.8)';
@@ -795,7 +916,7 @@ function drawSignal(canvas, shape) {
   var lastV = Math.max(0.02, Math.min(0.98, pts[pts.length - 1]));
   ctx.beginPath();
   ctx.arc(w - 2, h - lastV * h, hc ? 3.5 : 2.5, 0, 6.2832);
-  ctx.fillStyle = shape.hasData ? (hc ? '#ffffff' : '#7df0e4') : '#3a4353';
+  ctx.fillStyle = shape.hasData ? sigColor : flatColor;
   ctx.fill();
 }
 function drawSignals() {
@@ -805,7 +926,7 @@ function drawSignals() {
 }
 function setSignalShape(shape) {
   signalState.shape = shape;
-  var label = shape.hasData ? '' : 'brak danych — linia w spoczynku (Mission Control nie zgłasza aktywności tej organizacji)';
+  var label = shape.hasData ? '' : 'Spokojnie — na razie nic się nie dzieje.';
   if ($('sigChatState')) $('sigChatState').textContent = label;
   if ($('sigMissionState')) $('sigMissionState').textContent = label;
   drawSignals();
@@ -820,7 +941,7 @@ function startSignalLoop() {
     if (document.hidden) return;
     signalState.phase += 0.2 + signalState.shape.activity * 0.5;
     drawSignals();
-  }, 140);
+  }, 150);
 }
 function refreshSignal() {
   api('/v1/mission-control').then(function (r) {
@@ -936,11 +1057,27 @@ $('btnZadarmaClear').addEventListener('click', function () {
 });
 
 // ------------------------------------------------------------ settings & boot
+// CF-20 zero-typing sign-in: the owner's start link carries the
+// API key in the URL FRAGMENT (#key=rdr_...). A fragment is never
+// sent to the server and never lands in query logs; we adopt it
+// into the same localStorage slot the Settings field uses, then
+// scrub the address bar so the key does not linger on screen.
+(function adoptFragmentKey() {
+  try {
+    var m = /(?:^#|&)key=([^&]+)/.exec(location.hash || '');
+    if (m) {
+      var candidate = decodeURIComponent(m[1]);
+      if (candidate.indexOf('rdr_') === 0) localStorage.setItem('core_api_key', candidate);
+      history.replaceState(null, '', location.pathname + location.search);
+    }
+  } catch (e) { /* storage/history unavailable — the Settings field still works */ }
+})();
 $('btnSaveKey').addEventListener('click', function () {
   localStorage.setItem('core_api_key', $('apiKey').value.trim());
   $('keyMsg').textContent = 'Zapisano.';
   refreshMinutesPill();
   refreshApprovalPill();
+  refreshAdminVisibility();
   refreshTelephony();
 });
 $('apiKey').value = key();
@@ -952,11 +1089,15 @@ if ('serviceWorker' in navigator) {
   navigator.serviceWorker.register('/sw.js').catch(function () {});
 }
 applyContrast();
+applyTheme();
+fillDayThing();
 refreshMinutesPill();
 refreshApprovalPill();
+refreshAdminVisibility();
 refreshTelephony();
 refreshNumbers();
 refreshSignal();
+bootEcosystem();
 
 // ------------------------------------------------------------ CF-19 voice dock (LUMEN ULTIMATE)
 // Talk from ANY view: the dock never covers the app. Commands are
@@ -966,6 +1107,7 @@ function dockSetState(s) { $('voiceDock').dataset.state = s; }
 function dockLine(text) { $('dockLine').textContent = text; }
 function dockSay(text) {
   dockLine(text);
+  if (typeof callState !== 'undefined' && callState.active) callLogAdd('assistant', text);
   dockSetState('speaking');
   speak(text);
   setTimeout(function () { if ($('voiceDock').dataset.state === 'speaking') dockSetState('idle'); }, 7000);
@@ -1077,6 +1219,213 @@ $('dockStop').addEventListener('click', function () {
   dockLine('Przerwano.');
   $('dockStop').hidden = true;
 });
+// ------------------------------------------------------------ UI_SYSTEM v1.0: theme + the one thing of the day
+// Variants are obligatory (UI_SYSTEM §3): dark, light,
+// high-contrast (body.hc) and forced-colors (CSS). The theme
+// defaults to the system preference on first run and remembers
+// the owner's choice afterwards.
+function applyTheme() {
+  var t = 'dark';
+  try {
+    t = localStorage.getItem('core_theme') || (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark');
+  } catch (e) { /* storage unavailable */ }
+  document.documentElement.dataset.theme = t;
+  if ($('themeSel')) $('themeSel').value = t;
+  drawSignals();
+}
+if ($('themeSel')) $('themeSel').addEventListener('change', function () {
+  try { localStorage.setItem('core_theme', $('themeSel').value); } catch (e) { /* storage unavailable */ }
+  applyTheme();
+});
+// UI_SYSTEM §1.2: the start screen carries exactly ONE most
+// important thing of the day, computed from real data.
+function fillDayThing() {
+  var el = $('dayThing');
+  if (!el) return;
+  Promise.all([api('/v1/approvals'), api('/v1/core/balance')]).then(function (rs) {
+    var n = 0;
+    if (rs[0].status === 200 && rs[0].body && rs[0].body.items) n = rs[0].body.items.length;
+    if (n > 0) {
+      el.innerHTML = 'Dziś najważniejsze: <b>' + n + ' ' + (n === 1 ? 'sprawa czeka' : 'sprawy czekają') + ' na Twoją decyzję</b> — otwórz Potwierdzenia albo powiedz „co czeka na akceptację".';
+      return;
+    }
+    var bal = rs[1].status === 200 ? rs[1].body : null;
+    if (bal && bal.minutes_limit_total > 0 && bal.minutes_remaining <= 10) {
+      el.innerHTML = 'Dziś najważniejsze: <b>kończą się minuty</b> — zostało ' + bal.minutes_remaining + ' z ' + bal.minutes_limit_total + '. Dokup agenta albo pakiet w Liczniku.';
+      return;
+    }
+    el.innerHTML = 'Dziś spokojnie: <b>nic nie czeka na decyzję</b>. Powiedz, co masz do zrobienia.';
+  }).catch(function () { /* the line simply stays empty */ });
+}
+
+// ------------------------------------------------------------ CF-20 minimal start + chips + call mode
+// The start surface stays nearly empty: the conversation, the one
+// thing of the day, the signal line and the phone button. ALL the
+// machinery lives in the "Więcej" menu view — nothing expands into
+// the start screen and no open state is remembered (owner
+// correction 2026-12-15: "wszystko dałeś na widok").
+function expandNav() { showView('more'); }
+$('btnMore').addEventListener('click', expandNav);
+
+// Quick-action chips: the owner taps instead of inventing a
+// prompt. Each chip speaks the canonical phrase through the very
+// same command path as the voice dock.
+document.querySelectorAll('#chipRow .chip').forEach(function (b) {
+  b.addEventListener('click', function () {
+    var kind = b.getAttribute('data-chip');
+    if (kind === 'contrast') {
+      $('hcChk').checked = !$('hcChk').checked;
+      $('hcChk').dispatchEvent(new Event('change'));
+      return;
+    }
+    var phrases = { balance: 'ile mam minut', approvals: 'co czeka na akceptację', learn: 'czego się nauczyłeś' };
+    if (phrases[kind]) dockHandleTranscript(phrases[kind]);
+  });
+});
+
+// Call mode: a phone-call surface inside the app, on the existing
+// STT/TTS pipeline (browser recognition + speak()). CORE speaks
+// short and clear (the voice system prompt); the owner speaks;
+// any speech resets the silence clock. Five seconds of unbroken
+// silence and CORE says "Rozłączam się — cisza." and ends the
+// session through the normal end path, so minutes settle exactly
+// like a manual end. The depleting ring around the end button
+// makes the countdown visible before it happens. This is an
+// in-app voice call — it never pretends to be a carrier (PSTN)
+// call; the SIP bridge is a separate scope (CF-14).
+var CALL_SILENCE_MS = 5000;
+var callState = { active: false, muted: false, ending: false, startedAt: 0, lastActivity: 0, timer: null, watch: null, recognition: null };
+function callPoke() { callState.lastActivity = Date.now(); }
+function callSetStatus(t) { $('callStatus').textContent = t; }
+function callSetState(s) { $('callScreen').dataset.state = s; }
+/* The live background transcript of the call: utterances and
+ * action/status lines, newest at the bottom, auto-scrolling.
+ * State-changing actions still pass the approvals gate — the
+ * log shows them as waiting, never as silently done. */
+function callLogAdd(role, text) {
+  var log = $('callLog');
+  if (!log || !text) return;
+  var who = role === 'user' ? 'Ty' : role === 'assistant' ? 'CORE' : 'Akcja';
+  var div = document.createElement('div');
+  div.className = 'log-line log-' + role;
+  var b = document.createElement('b');
+  b.textContent = who + ': ';
+  div.appendChild(b);
+  div.appendChild(document.createTextNode(text));
+  log.appendChild(div);
+  while (log.children.length > 60) log.removeChild(log.firstChild);
+  log.scrollTop = log.scrollHeight;
+}
+function callStartListening() {
+  if (!callState.active || callState.muted || callState.recognition || voiceActivity.speaking || state.busy || ownerIsTyping()) return;
+  var SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (!SR) return;
+  var rec = new SR();
+  callState.recognition = rec;
+  rec.lang = 'pl-PL';
+  rec.interimResults = true;
+  rec.addEventListener('result', function (ev) {
+    callPoke();
+    var res = ev.results[ev.results.length - 1];
+    if (res.isFinal) {
+      var text = res[0].transcript;
+      callLogAdd('user', text);
+      try { rec.stop(); } catch (e) { /* already stopped */ }
+      if (callState.recognition === rec) callState.recognition = null;
+      dockHandleTranscript(text);
+    }
+  });
+  rec.addEventListener('end', function () { if (callState.recognition === rec) callState.recognition = null; });
+  rec.addEventListener('error', function () { if (callState.recognition === rec) callState.recognition = null; });
+  try { rec.start(); callSetState('listening'); } catch (e) { callState.recognition = null; }
+}
+function callFinish() {
+  callState.active = false;
+  callState.ending = false;
+  if (callState.timer) clearInterval(callState.timer);
+  if (callState.watch) clearInterval(callState.watch);
+  if (callState.recognition) { try { callState.recognition.stop(); } catch (e) { /* noop */ } callState.recognition = null; }
+  stopPlayback();
+  if (state.sessionId) $('btnEnd').click();
+  $('callScreen').hidden = true;
+  dockSetState('idle');
+  dockLine('Rozmowa zakończona.');
+}
+function endCall(auto) {
+  if (!callState.active || callState.ending) return;
+  callState.ending = true;
+  if (callState.recognition) { try { callState.recognition.stop(); } catch (e) { /* noop */ } callState.recognition = null; }
+  if (!auto) { callFinish(); return; }
+  callSetStatus('Rozłączam się — cisza.');
+  callSetState('speaking');
+  speak('Rozłączam się — cisza.');
+  var waited = 0;
+  var iv = setInterval(function () {
+    waited += 200;
+    if (!voiceActivity.speaking || waited > 2600) { clearInterval(iv); callFinish(); }
+  }, 200);
+}
+function startCall() {
+  showView('chat');
+  $('modeSel').value = 'voice';
+  dockEnsureSession().then(function () {
+    callState.active = true;
+    callState.ending = false;
+    callState.muted = false;
+    callState.startedAt = Date.now();
+    callPoke();
+    $('btnCallMute').textContent = 'Wycisz mikrofon';
+    $('callLog').innerHTML = '';
+    $('silenceRing').style.setProperty('--p', '1');
+    $('callScreen').hidden = false;
+    callSetState('idle');
+    var SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (!SR) {
+      callSetStatus('Ta przeglądarka nie ma rozpoznawania mowy.');
+      $('callNote').textContent = 'Rozpoznawanie mowy jest niedostępne w tej przeglądarce, więc tryb połączenia Cię tu nie usłyszy. W Chrome na telefonie połączenie działa głosowo; zawsze możesz też po prostu pisać w rozmowie.';
+    } else {
+      callSetStatus('Połączono. Mów śmiało.');
+    }
+    callState.timer = setInterval(function () {
+      var sec = Math.floor((Date.now() - callState.startedAt) / 1000);
+      $('callTimer').textContent = Math.floor(sec / 60) + ':' + ('0' + (sec % 60)).slice(-2);
+    }, 500);
+    callState.watch = setInterval(function () {
+      if (!callState.active || callState.ending) return;
+      if (voiceActivity.speaking) { callPoke(); callSetState('speaking'); callSetStatus('CORE mówi…'); $('silenceRing').style.setProperty('--p', '1'); return; }
+      if (state.busy) { callPoke(); callSetStatus('CORE myśli…'); $('silenceRing').style.setProperty('--p', '1'); return; }
+      if (ownerIsTyping()) { callPoke(); callSetStatus('Piszesz — CORE poczeka i nie rozłączy.'); $('silenceRing').style.setProperty('--p', '1'); return; }
+      if (callState.muted) { callSetStatus('Mikrofon wyciszony — odliczanie ciszy wstrzymane.'); return; }
+      callStartListening();
+      var idle = Date.now() - callState.lastActivity;
+      $('silenceRing').style.setProperty('--p', String(Math.max(0, 1 - idle / CALL_SILENCE_MS)));
+      if (idle >= CALL_SILENCE_MS) { endCall(true); return; }
+      if (idle > 3000) callSetStatus('Cisza… za chwilę się rozłączę.');
+      else if (callState.recognition) { callSetState('listening'); callSetStatus('Słucham…'); }
+    }, 250);
+  });
+}
+$('btnCall').addEventListener('click', startCall);
+$('btnCallEnd').addEventListener('click', function () { endCall(false); });
+$('btnCallMute').addEventListener('click', function () {
+  callState.muted = !callState.muted;
+  callPoke();
+  if (callState.muted && callState.recognition) { try { callState.recognition.stop(); } catch (e) { /* noop */ } callState.recognition = null; }
+  $('btnCallMute').textContent = callState.muted ? 'Włącz mikrofon' : 'Wycisz mikrofon';
+});
+/* Typing inside the call: the same session and the same
+ * transcript — the text goes through the normal chat turn. */
+function callSendTyped() {
+  var v = $('callInput').value.trim();
+  if (!v) return;
+  $('callInput').value = '';
+  typingState.lastAt = 0;
+  $('chatInput').value = v;
+  sendTurn();
+}
+$('btnCallSend').addEventListener('click', callSendTyped);
+$('callInput').addEventListener('keydown', function (ev) { if (ev.key === 'Enter') callSendTyped(); });
+
 // Voice profile enrollment (admin view).
 function refreshVoiceProfile() {
   api('/v1/core/voice-profile').then(function (r) {
@@ -1094,6 +1443,47 @@ if ($('btnVoiceEnroll')) $('btnVoiceEnroll').addEventListener('click', function 
     if (r.status === 200) { $('voiceSamples').value = ''; refreshVoiceProfile(); }
   });
 });
+
+// ------------------------------------------------------------ RODO i prawo (legal view)
+// The ONLY place with legal documents in the app: the four texts
+// of the owner's legal package (served as /legal.js, generated
+// from ~/workspace/pakiet-prawny — the single source of truth),
+// plus cookie-consent management in the same place. Consent
+// categories mirror the Cookies Policy: necessary always on,
+// functional and analytics opt-in, withdrawal as easy as consent.
+function showLegalDoc(name) {
+  var docs = window.LEGAL_DOCS || {};
+  document.querySelectorAll('#legalTabs .chip').forEach(function (b) { b.classList.toggle('on', b.getAttribute('data-doc') === name); });
+  $('legalDoc').innerHTML = docs[name] || '<p class="meta">Dokument chwilowo niedostępny — odśwież stronę. Administrator: Axel Gadomski, kontakt: axelgadomski@gmail.com.</p>';
+  $('legalDoc').scrollTop = 0;
+}
+document.querySelectorAll('#legalTabs .chip').forEach(function (b) {
+  b.addEventListener('click', function () { showLegalDoc(b.getAttribute('data-doc')); });
+});
+function consentLoad() {
+  try { return JSON.parse(localStorage.getItem('core_cookie_consent') || 'null'); } catch (e) { return null; }
+}
+function consentRender() {
+  var c = consentLoad();
+  if ($('consentFunctional')) $('consentFunctional').checked = !!(c && c.functional);
+  if ($('consentAnalytics')) $('consentAnalytics').checked = !!(c && c.analytics);
+  if ($('consentState')) $('consentState').textContent = c
+    ? 'Zapisano ' + new Date(c.ts).toLocaleString('pl-PL') + ': funkcjonalne ' + (c.functional ? 'WŁĄCZONE' : 'wyłączone') + ', analityczne ' + (c.analytics ? 'WŁĄCZONE' : 'wyłączone') + '. Cookies niezbędne są zawsze aktywne.'
+    : 'Brak zapisanej decyzji — obowiązują ustawienia domyślne (tylko niezbędne).';
+}
+function consentSave() {
+  var c = { necessary: true, functional: $('consentFunctional').checked, analytics: $('consentAnalytics').checked, ts: Date.now() };
+  try { localStorage.setItem('core_cookie_consent', JSON.stringify(c)); } catch (e) { /* storage unavailable */ }
+  consentRender();
+}
+if ($('btnConsentSave')) $('btnConsentSave').addEventListener('click', consentSave);
+if ($('btnConsentWithdraw')) $('btnConsentWithdraw').addEventListener('click', function () {
+  $('consentFunctional').checked = false;
+  $('consentAnalytics').checked = false;
+  consentSave();
+});
+showLegalDoc('prywatnosc');
+consentRender();
 
 // ------------------------------------------------------------ CF-10 reliability (admin view)
 function refreshReliability() {
@@ -1129,4 +1519,260 @@ if ($('btnRegressionRun')) $('btnRegressionRun').addEventListener('click', funct
   api('/v1/reliability/regression/run', { method: 'POST', body: '{}' }).then(function (r) {
     $('reliabilityMsg').textContent = r.status === 200 ? 'Zestaw regresyjny: przeszło ' + r.body.passed + '/' + r.body.total + ', fail: ' + r.body.failed + ', pominięte: ' + r.body.skipped + '.' : 'Błąd: ' + errText(r.body, r.status);
   });
+});
+
+// ------------------------------------------------------------ CF-21 DZIEŃ DOBRY (rejestracja ekosystemu + samouk)
+// Kolejność startu jest standardem ekosystemu (ECOSYSTEM_IDENTITY.md
+// §3a): (1) rejestracja — pola umowne + auto-uzupełnianie GUS po NIP
+// + zgody z pakietu prawnego, (2) samouczek krok po kroku, (3)
+// dopiero aplikacja. Ten sam workflow CORE dostarcza wszystkim
+// aplikacjom rodziny; HALO dokłada po samouku własną bramkę numeru
+// Zadarma (poza zakresem CORE). Wejście kluczem właściciela działa
+// jak dotąd i omija ten przepływ.
+var ecoAccount = null;
+
+function isEcoSession() { return key().indexOf('eco_') === 0; }
+
+function bootEcosystem() {
+  loadConsentCatalogue();
+  if (!key()) { showView('welcome'); return; }
+  if (!isEcoSession()) return; // klucz właściciela — bez zmian
+  api('/v1/ecosystem/me').then(function (r) {
+    if (r.status !== 200) { showView('login'); return; }
+    ecoAccount = r.body.account;
+    renderAccountCard();
+    var t = ecoAccount.tutorial || {};
+    if (!t.done && !t.skipped) { tutStep = t.step || 0; showView('tutorial'); }
+  }).catch(function () { /* zostaje widok rozmowy */ });
+}
+
+function renderAccountCard() {
+  var card = $('accountCard');
+  if (!card || !ecoAccount) return;
+  card.hidden = false;
+  var links = 'CORE · SALDO · Halo';
+  $('accountInfo').textContent = ecoAccount.display_name + ' · ' + ecoAccount.email + ' · organizacja ' + String(ecoAccount.organization_id || '').slice(0, 13) + '… · aplikacje: ' + links + ' (active)';
+}
+
+// ------------------------------------------------------------ zgody (pakiet prawny) + tryby rejestracji
+var consentCatalogue = [];
+var regMode = 'firma'; // 'firma' (jdg/spolka/fundacja, auto-fill GUS) | 'osoba' (osoba prywatna, ręcznie)
+function regSubjectType() { return regMode === 'osoba' ? 'osoba_prywatna' : $('regSubjectType').value; }
+function renderConsents() {
+  var box = $('regConsents');
+  if (!box) return;
+  var type = regSubjectType();
+  box.innerHTML = '';
+  consentCatalogue.filter(function (c) { return !c.applies_to || c.applies_to.indexOf(type) !== -1; }).forEach(function (c) {
+    var label = document.createElement('label');
+    label.className = 'kv';
+    var span = document.createElement('span');
+    var link = document.createElement('button');
+    link.type = 'button';
+    link.className = 'ghost';
+    link.textContent = c.label;
+    link.addEventListener('click', function () { showView('legal'); showLegalDoc(c.document); });
+    span.appendChild(link);
+    if (!c.required) { var opt = document.createElement('span'); opt.className = 'meta'; opt.textContent = ' (dobrowolna)'; span.appendChild(opt); }
+    var input = document.createElement('input');
+    input.type = 'checkbox';
+    input.id = 'consent_' + c.key;
+    input.checked = false;
+    label.appendChild(span);
+    label.appendChild(input);
+    box.appendChild(label);
+  });
+}
+function loadConsentCatalogue() {
+  fetch('/v1/ecosystem/consents').then(function (res) { return res.json(); }).then(function (body) {
+    consentCatalogue = body.consents || [];
+    if (body.legal_package_version) $('legalVersion').textContent = body.legal_package_version;
+    renderConsents();
+  }).catch(function () { /* formularz pokaże błąd dopiero przy wysyłce */ });
+}
+function setRegMode(mode) {
+  regMode = mode;
+  $('entityFields').hidden = mode !== 'firma';
+  $('privateFields').hidden = mode !== 'osoba';
+  $('subjectTypeWrap').hidden = mode !== 'firma';
+  $('btnModeFirma').className = mode === 'firma' ? 'act' : 'ghost';
+  $('btnModeOsoba').className = mode === 'osoba' ? 'act' : 'ghost';
+  $('modeNote').textContent = mode === 'firma'
+    ? 'Firma występuje w rejestrze GUS — po NIP-ie pobierzemy nazwę i adres sami.'
+    : 'Osoba prywatna nie występuje w rejestrach firm (GUS/CEIDG/KRS) — dlatego tu wpisujesz dane ręcznie. To normalne: żaden rejestr ich nie zna.';
+  renderConsents();
+}
+$('btnModeFirma').addEventListener('click', function () { setRegMode('firma'); });
+$('btnModeOsoba').addEventListener('click', function () { setRegMode('osoba'); });
+$('regSubjectType').addEventListener('change', renderConsents);
+
+// ------------------------------------------------------------ NIP -> GUS + biała lista VAT
+$('btnNipLookup').addEventListener('click', function () {
+  var nip = $('regNip').value.trim();
+  var status = $('nipStatus');
+  if (!nip) { status.textContent = 'Najpierw wpisz NIP — albo pomiń ten krok i wpisz dane ręcznie.'; return; }
+  status.textContent = 'Sprawdzam rejestr GUS i białą listę VAT…';
+  $('vatStatus').hidden = true;
+  fetch('/v1/ecosystem/nip-lookup', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ nip: nip }) })
+    .then(function (res) { return res.json().then(function (body) { return { status: res.status, body: body }; }); })
+    .then(function (r) {
+      var b = r.body || {};
+      if (b.status === 'invalid_nip') { status.textContent = 'Ten NIP ma nieprawidłową sumę kontrolną — sprawdź cyfry. Nic nie pobrałem.'; return; }
+      if (b.status === 'gus_unconfigured') {
+        status.textContent = 'Rejestr GUS nie jest jeszcze podłączony na serwerze (gus_unconfigured — brak klucza GUS BIR). Wpisz nazwę i adres ręcznie; białą listę VAT sprawdziłem osobno poniżej.';
+      } else if (b.status === 'not_found') {
+        status.textContent = 'GUS nie znalazł podmiotu o tym NIP-ie. Wpisz dane ręcznie albo popraw NIP.';
+      } else if (b.status === 'found' && b.profile) {
+        var p = b.profile;
+        if (p.name) $('regName').value = p.name;
+        var addr = [p.address, [p.postalCode, p.city].filter(Boolean).join(' ')].filter(Boolean).join(', ');
+        if (addr) $('regAddress').value = addr;
+        if (p.phone && !$('regPhone').value) $('regPhone').value = p.phone;
+        var src = $('regNameSource');
+        src.hidden = false;
+        src.textContent = 'Dane pobrane z rejestru GUS (REGON ' + (p.regon || '—') + (p.legalForm ? ', ' + p.legalForm : '') + '). Jeśli rejestr się myli, popraw pola — zapisze się to, co widzisz.';
+        status.textContent = b.environment === 'test'
+          ? 'Pobrałem dane ze ŚRODOWISKA TESTOWEGO GUS (migawka z 2014 r.) — zweryfikuj je przed zapisem.'
+          : 'Pobrałem nazwę i adres z rejestru GUS. Sprawdź, czy wszystko się zgadza.';
+      } else {
+        status.textContent = 'Rejestr GUS teraz nie odpowiada. Wpisz dane ręcznie — rejestracja działa bez niego.';
+      }
+      if (b.vat) {
+        var v = $('vatStatus');
+        v.hidden = false;
+        var label = { active: 'czynny podatnik VAT', exempt: 'podatnik zwolniony z VAT', removed: 'WYKREŚLONY z rejestru VAT', not_registered: 'niezarejestrowany jako podatnik VAT', not_found: 'brak wpisu na białej liście VAT' }[b.vat.status] || b.vat.status;
+        v.textContent = 'Biała lista VAT: ' + label + (b.vat.name ? ' · ' + b.vat.name : '') + '.';
+      }
+    })
+    .catch(function () { status.textContent = 'Nie udało się połączyć z rejestrem. Wpisz dane ręcznie.'; });
+});
+
+// ------------------------------------------------------------ rejestracja / logowanie / wylogowanie
+// CF-21 flow state: after a successful REGISTRATION the user lands
+// on the dedicated 'greeting' state BEFORE the tutorial starts.
+// CF-22 hook: the WOW welcome animation (UI_SYSTEM.md §11) mounts
+// in #greetingMoment at exactly this point — registration success
+// → greeting → tutorial → app. Login does NOT pass through the
+// greeting (it is a one-time welcome moment).
+var justRegistered = false;
+function showGreeting() {
+  if (ecoAccount && ecoAccount.display_name) {
+    $('greetingText').textContent = 'Dzień dobry, ' + ecoAccount.display_name + '! Twoje konto ekosystemu jest gotowe.';
+  }
+  showView('greeting');
+}
+$('btnGreetStart').addEventListener('click', function () { showView('tutorial'); });
+$('btnGreetLater').addEventListener('click', function () { showView('chat'); });
+function ecoSessionAdopt(body) {
+  localStorage.setItem('core_api_key', body.session_token);
+  ecoAccount = body.account;
+  renderAccountCard();
+  refreshMinutesPill();
+  refreshApprovalPill();
+  refreshAdminVisibility();
+  var t = ecoAccount.tutorial || {};
+  tutStep = t.step || 0;
+  if (justRegistered && !t.done && !t.skipped) { justRegistered = false; showGreeting(); }
+  else if (!t.done && !t.skipped) showView('tutorial');
+  else showView('chat');
+}
+$('btnRegister').addEventListener('click', function () {
+  var consents = {};
+  consentCatalogue.forEach(function (c) { var el = $('consent_' + c.key); consents[c.key] = !!(el && el.checked); });
+  var type = regSubjectType();
+  var payload;
+  if (type === 'osoba_prywatna') {
+    var addr = [$('regStreet').value.trim(), $('regHouse').value.trim()].filter(Boolean).join(' ');
+    var full = [addr, [$('regPostal').value.trim(), $('regCity').value.trim()].filter(Boolean).join(' ')].filter(Boolean).join(', ');
+    payload = {
+      subject_type: type,
+      display_name: $('regNamePriv').value.trim(),
+      address: full || null,
+      address_correspondence: $('regCorr').value.trim() || null,
+      pesel: $('regPesel').value.trim() || null,
+    };
+  } else {
+    payload = {
+      subject_type: type,
+      display_name: $('regName').value.trim(),
+      nip: $('regNip').value.trim() || null,
+      address: $('regAddress').value.trim() || null,
+      representative: $('regRep').value.trim() || null,
+    };
+  }
+  payload.email = $('regEmail').value.trim();
+  payload.password = $('regPassword').value;
+  payload.phone = $('regPhone').value.trim() || null;
+  payload.consents = consents;
+  $('regMsg').textContent = 'Zakładam konto…';
+  fetch('/v1/ecosystem/register', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(payload) })
+    .then(function (res) { return res.json().then(function (body) { return { status: res.status, body: body }; }); })
+    .then(function (r) {
+      if (r.status === 201) { $('regMsg').textContent = 'Konto założone. Witaj w ekosystemie!'; justRegistered = true; ecoSessionAdopt(r.body); }
+      else $('regMsg').textContent = 'Nie udało się: ' + errText(r.body, r.status);
+    })
+    .catch(function () { $('regMsg').textContent = 'Brak połączenia z serwerem.'; });
+});
+$('btnLogin').addEventListener('click', function () {
+  $('loginMsg').textContent = 'Loguję…';
+  fetch('/v1/ecosystem/login', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ email: $('loginEmail').value.trim(), password: $('loginPassword').value }) })
+    .then(function (res) { return res.json().then(function (body) { return { status: res.status, body: body }; }); })
+    .then(function (r) {
+      if (r.status === 200) { $('loginMsg').textContent = 'Zalogowano.'; ecoSessionAdopt(r.body); }
+      else $('loginMsg').textContent = 'Nie udało się: ' + errText(r.body, r.status);
+    })
+    .catch(function () { $('loginMsg').textContent = 'Brak połączenia z serwerem.'; });
+});
+$('btnLogout').addEventListener('click', function () {
+  api('/v1/ecosystem/logout', { method: 'POST', body: '{}' }).catch(function () {}).then(function () {
+    localStorage.removeItem('core_api_key');
+    ecoAccount = null;
+    $('accountCard').hidden = true;
+    showView('welcome');
+  });
+});
+$('btnGoRegister').addEventListener('click', function () { showView('register'); });
+$('btnGoRegister2').addEventListener('click', function () { showView('register'); });
+$('btnGoLogin').addEventListener('click', function () { showView('login'); });
+
+// ------------------------------------------------------------ samouk „Na dzień dobry"
+var TUT_STEPS = [
+  { title: 'Na dzień dobry — witaj w ekosystemie', body: 'Masz jedno konto na wszystko. CORE to mózg i podstawa ekosystemu: na nim stoją SALDO (finanse i księgowość) oraz Halo (sekretarka głosowa). Nie musisz zakładać kolejnych kont ani niczego przepisywać — aplikacje rodziny rozpoznają Cię po tym koncie.', view: null },
+  { title: 'Krok 1: Rozmowa czatem', body: 'Na co dzień po prostu piszesz do CORE, jak do człowieka: „co mam dziś do zrobienia?", „ile mam minut?", „przygotuj podsumowanie". CORE odpowiada z Twoich danych i niczego nie robi po cichu — rzeczy ważne kładzie Ci do akceptacji.', view: 'chat' },
+  { title: 'Krok 2: Przycisk telefonu', body: 'Duży przycisk telefonu w Rozmowie otwiera rozmowę głosową w aplikacji: mówisz, CORE odpowiada na głos, a zapis rozmowy i akcje widać w tle. Po 5 sekundach ciszy CORE sam się rozłączy. To rozmowa przez aplikację, nie połączenie operatorskie.', view: 'chat' },
+  { title: 'Krok 3: Akceptacje', body: 'Każda akcja o skutkach — wywołanie integracji, zakup numeru, zmiana — najpierw czeka w „Potwierdzeniach" na Twoje „Zatwierdź". Odrzucenie niczego nie wykonuje. Decyzja zawsze należy do Ciebie.', view: 'approvals' },
+  { title: 'Krok 4: „Więcej" — cała maszyneria', body: 'Pod jednym przyciskiem „Więcej" mieszka wszystko: Mission Control, licznik minut, integracje, pamięć, ustawienia i pomoc. Na co dzień nie musisz tam zaglądać — wystarczy rozmowa. Kombajn jest w środku, spokój na zewnątrz.', view: 'more' },
+  { title: 'Krok 5: „RODO i prawo"', body: 'Wszystkie dokumenty prawne — polityka prywatności, polityka cookies, regulamin i klauzula AI — wiszą w jednym miejscu: zakładka „RODO i prawo" w „Więcej". Tam też zarządzasz swoimi zgodami cookies.', view: 'legal' },
+  { title: 'To wszystko. Zaczynamy?', body: 'Samouczek znajdziesz zawsze w „Więcej", gdybyś chciał(-a) do niego wrócić. A teraz: naciśnij przycisk telefonu albo napisz, co masz dziś do zrobienia.', view: 'chat' },
+];
+var tutStep = 0;
+function tutSave(patch) {
+  if (!isEcoSession()) return;
+  api('/v1/ecosystem/tutorial', { method: 'PUT', body: JSON.stringify(patch) }).then(function (r) {
+    if (r.status === 200 && r.body.account) ecoAccount = r.body.account;
+  }).catch(function () { /* postęp lokalny i tak jest pokazany */ });
+}
+function renderTutorial() {
+  var step = TUT_STEPS[Math.min(tutStep, TUT_STEPS.length - 1)];
+  $('tutTitle').textContent = step.title;
+  $('tutBody').textContent = step.body;
+  $('tutDots').textContent = 'Krok ' + (Math.min(tutStep, TUT_STEPS.length - 1) + 1) + ' z ' + TUT_STEPS.length;
+  var show = $('btnTutShow');
+  show.hidden = !step.view;
+  show.onclick = function () { showView(step.view); };
+  $('btnTutNext').textContent = tutStep >= TUT_STEPS.length - 1 ? 'Zaczynamy' : 'Dalej';
+}
+$('btnTutNext').addEventListener('click', function () {
+  if (tutStep >= TUT_STEPS.length - 1) {
+    tutSave({ step: TUT_STEPS.length - 1, done: true });
+    showView('chat');
+    return;
+  }
+  tutStep += 1;
+  tutSave({ step: tutStep });
+  renderTutorial();
+});
+$('btnTutSkip').addEventListener('click', function () {
+  tutSave({ step: tutStep, skipped: true });
+  showView('chat');
 });

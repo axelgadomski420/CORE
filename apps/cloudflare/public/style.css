@@ -17,9 +17,9 @@
   --bg: #0b0e13;
   --panel: #12161d;
   --panel2: #171c26;
-  --line: #232b38;
-  --txt: #e8edf4;
-  --mut: #8b96a5;
+  --line: #2b3648;
+  --txt: #eef3f9;
+  --mut: #a9b6c6;
   --acc: #39d0c4;
   --bad: #ff6b6b;
   --warn: #ffb454;
@@ -39,7 +39,8 @@ body {
     radial-gradient(120% 340px at 50% -80px, rgba(125, 240, 228, 0.07), rgba(11, 14, 19, 0) 70%),
     var(--bg);
   color: var(--txt);
-  font: 15px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  /* CF-20 readability first: 16px base, generous line height. */
+  font: 16px/1.55 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
 }
 header {
   display: flex;
@@ -57,7 +58,7 @@ header {
 h1 { font-size: 17px; margin: 0; letter-spacing: 0.14em; }
 .pill {
   margin-left: auto;
-  font-size: 12.5px;
+  font-size: 13.5px;
   color: var(--mut);
   border: 1px solid var(--line);
   border-radius: 999px;
@@ -99,9 +100,10 @@ nav button {
   color: var(--mut);
   border: 1px solid var(--line);
   border-radius: 8px;
-  padding: 7px 13px;
+  padding: 10px 16px;
+  min-height: 44px;
   cursor: pointer;
-  font-size: 14px;
+  font-size: 15px;
   transition: box-shadow 0.25s ease, border-color 0.25s ease, color 0.25s ease;
 }
 nav button.on {
@@ -135,15 +137,19 @@ main { padding: 14px 16px 30px; max-width: 900px; margin: 0 auto; }
   border-color: rgba(255, 180, 84, 0.55);
   box-shadow: 0 0 18px rgba(255, 180, 84, 0.22), inset 0 1px 0 rgba(255, 255, 255, 0.04);
 }
-.card h2 { font-size: 15px; margin: 0 0 8px; }
+.card h2 { font-size: 16.5px; margin: 0 0 8px; }
+/* CF-20: exactly one clear heading per view, set large. */
+.view-title { font-size: 21px; font-weight: 650; letter-spacing: 0.01em; margin: 2px 0 12px; }
 .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 input, textarea, select {
   background: var(--panel2);
   color: var(--txt);
   border: 1px solid var(--line);
   border-radius: 8px;
-  padding: 9px 11px;
+  padding: 11px 13px;
+  min-height: 44px;
   font: inherit;
+  font-size: 16px;
 }
 input:focus, textarea:focus, select:focus { outline: 2px solid var(--acc); outline-offset: 0; }
 button.act {
@@ -151,7 +157,9 @@ button.act {
   color: #06231f;
   border: 0;
   border-radius: 8px;
-  padding: 9px 15px;
+  padding: 10px 17px;
+  min-height: 44px;
+  font-size: 15.5px;
   font-weight: 600;
   cursor: pointer;
   box-shadow: 0 0 12px rgba(57, 208, 196, 0.3);
@@ -164,7 +172,9 @@ button.ghost {
   color: var(--txt);
   border: 1px solid var(--line);
   border-radius: 8px;
-  padding: 8px 13px;
+  padding: 10px 15px;
+  min-height: 44px;
+  font-size: 15px;
   cursor: pointer;
   transition: box-shadow 0.2s ease, border-color 0.2s ease;
 }
@@ -174,7 +184,9 @@ button.danger {
   color: var(--bad);
   border: 1px solid var(--bad);
   border-radius: 8px;
-  padding: 8px 13px;
+  padding: 10px 15px;
+  min-height: 44px;
+  font-size: 15px;
   cursor: pointer;
 }
 button:disabled { opacity: 0.45; cursor: default; }
@@ -188,7 +200,7 @@ button:disabled { opacity: 0.45; cursor: default; }
   border-top-color: var(--edge);
 }
 .msg.tool { align-self: flex-start; background: transparent; border: 1px dashed var(--line); color: var(--mut); font-size: 13px; }
-.meta { font-size: 12.5px; color: var(--mut); }
+.meta { font-size: 14px; color: var(--mut); }
 #filler { color: var(--acc); font-style: italic; min-height: 20px; }
 /* LUMEN numbers: large, light, tabular — the figure IS the panel,
  * the label steps back. */
@@ -212,11 +224,11 @@ button:disabled { opacity: 0.45; cursor: default; }
   background: linear-gradient(90deg, #c47b1e, var(--warn));
   box-shadow: 0 0 12px var(--warm-glow);
 }
-table { width: 100%; border-collapse: collapse; font-size: 13.5px; }
+table { width: 100%; border-collapse: collapse; font-size: 14.5px; }
 td, th { border-bottom: 1px solid var(--line); padding: 6px 8px; text-align: left; vertical-align: top; }
 .err { color: var(--bad); }
 .warn { color: var(--warn); }
-label { font-size: 13px; color: var(--mut); display: block; margin: 8px 0 3px; }
+label { font-size: 14.5px; color: var(--mut); display: block; margin: 8px 0 3px; }
 label.inline { display: inline-flex; align-items: center; gap: 6px; margin: 0; }
 textarea { width: 100%; min-height: 64px; }
 .grow { flex: 1; min-width: 180px; }
@@ -237,7 +249,7 @@ canvas.sig { display: block; width: 100%; height: 56px; }
 /* The light seal: shown on an action the owner has just decided
  * (approval resolved, DREAMS proposal decided) — the decision is
  * already in the audit chain; the seal makes that visible. */
-.seal {
+.seal, .lumen-seal {
   margin-top: 10px;
   padding: 8px 12px;
   border: 1px solid rgba(125, 240, 228, 0.5);
@@ -286,7 +298,7 @@ body.hc .card.alert-glow { border: 2px solid var(--warn); box-shadow: none; }
 @media (prefers-contrast: more) {
   .card { border-width: 2px; box-shadow: none; backdrop-filter: none; }
   .big { text-shadow: none; }
-  .bar > div, button.act, .seal { box-shadow: none; }
+  .bar > div, button.act, .seal, .lumen-seal { box-shadow: none; }
   .pill .dot.live, .pill .dot.failover { box-shadow: none; outline: 1px solid var(--txt); }
 }
 
@@ -338,3 +350,268 @@ body { padding-bottom: 96px; }
   #dockOrb .halo { animation: none; }
 }
 html[data-contrast="high"] #voiceDock { background: #000; border-color: #fff; }
+
+/* ------------------------------------------------------------ ULTRA UBER PRO (CF-20)
+   The finish layer over LUMEN ULTIMATE: type and spacing rhythm,
+   honest loading/empty states, finer micro-interactions. The
+   owner's CF-20 rule sits above this layer: READABILITY WINS over
+   decoration wherever the two fight — 16px base text, strong
+   contrast in the default theme too, 44px touch targets, one
+   clear heading per view, room to breathe. Pure presentation —
+   no selector here changes what the views do, and the global
+   reduced-motion block above still flattens every animation
+   introduced below. */
+::selection { background: rgba(57, 208, 196, 0.35); color: #f2fbff; }
+html { scroll-behavior: smooth; }
+body {
+  font-size: 16px;
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+::-webkit-scrollbar { width: 10px; height: 10px; }
+::-webkit-scrollbar-thumb { background: #26303f; border-radius: 99px; border: 2px solid var(--bg); }
+::-webkit-scrollbar-track { background: transparent; }
+
+header { padding: 13px 18px; }
+h1 { font-size: 18px; letter-spacing: 0.22em; font-weight: 650; }
+.pill { backdrop-filter: blur(8px); padding: 4px 12px; font-variant-numeric: tabular-nums; }
+main { max-width: 960px; padding: 18px 18px 34px; }
+
+nav { gap: 7px; padding: 12px 18px 2px; max-width: 960px; margin: 0 auto; }
+nav button { border-radius: 999px; padding: 10px 17px; backdrop-filter: blur(6px); }
+nav button:hover { color: var(--txt); border-color: var(--edge); transform: translateY(-1px); }
+nav button:focus-visible, button:focus-visible, #dockOrb:focus-visible {
+  outline: 2px solid var(--light); outline-offset: 2px;
+}
+
+.card { padding: 17px 18px 15px; margin-bottom: 14px; border-radius: 14px; }
+.card > b, .card h2 { font-size: 15.5px; letter-spacing: 0.015em; }
+.grid { gap: 14px; }
+.grid .card { margin-bottom: 0; }
+.kv { padding: 5px 0; }
+
+input, textarea, select { transition: border-color 0.2s ease, box-shadow 0.2s ease; }
+input:focus, textarea:focus, select:focus {
+  outline: none; border-color: var(--acc);
+  box-shadow: 0 0 0 3px rgba(57, 208, 196, 0.18), 0 0 14px rgba(57, 208, 196, 0.12);
+}
+button.ghost:active, nav button:active { transform: translateY(0) scale(0.98); }
+button.danger { transition: box-shadow 0.2s ease, background 0.2s ease; }
+button.danger:hover { background: rgba(255, 107, 107, 0.1); box-shadow: 0 0 10px rgba(255, 107, 107, 0.2); }
+
+th {
+  font-size: 11.5px; text-transform: uppercase; letter-spacing: 0.08em;
+  color: var(--mut); font-weight: 600;
+}
+tbody tr { transition: background 0.15s ease; }
+tbody tr:hover { background: rgba(125, 240, 228, 0.04); }
+
+.msg { animation: msg-in 0.35s cubic-bezier(0.22, 1.2, 0.36, 1); }
+@keyframes msg-in { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: translateY(0); } }
+/* The filler line is the chat's real loading state (a model turn
+ * is in flight): a soft breathing pulse instead of static italics. */
+#filler:not(:empty) { animation: filler-pulse 1.6s ease-in-out infinite; }
+@keyframes filler-pulse { 0%, 100% { opacity: 0.55; } 50% { opacity: 1; } }
+
+.empty {
+  display: block; padding: 10px 12px;
+  border: 1px dashed var(--line); border-radius: 10px;
+  background: rgba(255, 255, 255, 0.015);
+}
+canvas.sig { height: 64px; }
+.big { font-size: 60px; }
+
+/* The dock, finished: a larger, calmer orb, weightier line, and a
+ * lit rim that reads as one object with the halo. */
+#voiceDock { padding: 12px 16px; border-radius: 22px; gap: 14px; }
+#dockOrb { width: 56px; height: 56px; }
+#dockOrb .orb-core { inset: 15px; }
+#dockLine { font-size: 15px; font-weight: 500; letter-spacing: 0.005em; }
+#dockSub { letter-spacing: 0.04em; text-transform: uppercase; font-size: 10.5px; }
+
+@media (max-width: 640px) {
+  nav { flex-wrap: nowrap; overflow-x: auto; padding-bottom: 8px; scrollbar-width: none; }
+  nav::-webkit-scrollbar { display: none; }
+  nav button { flex: 0 0 auto; }
+  main { padding: 14px 12px 30px; }
+  .card { padding: 14px; }
+  .big { font-size: 44px; }
+  /* Wide data tables must fold into the card, never spill out of
+   * it: tighter cells and break-anywhere values on small screens. */
+  table { font-size: 13.5px; }
+  td, th { padding: 5px 6px; overflow-wrap: anywhere; }
+  header { flex-wrap: wrap; row-gap: 6px; }
+  .pill { margin-left: 0; }
+  #dockLine { white-space: normal; }
+}
+body.hc nav button:hover { transform: none; }
+body.hc input:focus, body.hc textarea:focus, body.hc select:focus {
+  box-shadow: none; outline: 2px solid var(--acc);
+}
+
+/* ------------------------------------------------------------ KOMBAJN (CF-20)
+   The owner's product philosophy as CSS: a harvester of enormous
+   power that nobody sees as clutter. The start surface is chat +
+   the phone button + the signal line; everything advanced lives
+   behind the single "Więcej" entry. Readability still outranks
+   decoration (16px base, 44px targets — set in the layers above). */
+.nav-extra { display: contents; }
+.nav-extra[hidden] { display: none; }
+#btnMore { border-style: dashed; }
+
+/* The phone hero: one big, unmistakable call button. */
+.call-hero { display: flex; gap: 16px; align-items: center; }
+.call-orb-btn {
+  flex: 0 0 auto; width: 84px; height: 84px; border-radius: 50%;
+  border: 1px solid rgba(125, 240, 228, 0.45); cursor: pointer;
+  display: flex; align-items: center; justify-content: center;
+  color: #06302a;
+  background: radial-gradient(circle at 35% 32%, #d9fff8, #39d0c4 58%, #1d8f86);
+  box-shadow: 0 0 26px rgba(57, 208, 196, 0.4), inset 0 1px 0 rgba(255, 255, 255, 0.5);
+  transition: transform 0.15s ease, box-shadow 0.2s ease;
+}
+.call-orb-btn:hover { transform: translateY(-1px); box-shadow: 0 0 34px rgba(57, 208, 196, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.5); }
+.call-orb-btn:active { transform: scale(0.97); }
+
+/* Quick-action chips: tap instead of typing. */
+.chips { margin-bottom: 10px; }
+.chip {
+  background: var(--glass-lo); color: var(--txt);
+  border: 1px solid var(--line); border-radius: 999px;
+  padding: 10px 15px; min-height: 44px; font-size: 14.5px; cursor: pointer;
+  transition: border-color 0.2s ease, box-shadow 0.2s ease;
+}
+.chip:hover { border-color: var(--acc); box-shadow: 0 0 10px rgba(57, 208, 196, 0.22); }
+
+/* The call screen: a phone call, inside the app. */
+#callScreen {
+  position: fixed; inset: 0; z-index: 90;
+  display: flex; align-items: center; justify-content: center;
+  padding: 22px 16px calc(22px + env(safe-area-inset-bottom));
+  background:
+    radial-gradient(90% 420px at 50% -60px, rgba(125, 240, 228, 0.1), rgba(11, 14, 19, 0) 70%),
+    var(--bg);
+}
+#callScreen[hidden] { display: none; }
+.call-inner { text-align: center; max-width: 540px; width: 100%; }
+.call-orb { position: relative; width: 132px; height: 132px; margin: 12px auto 6px; }
+.call-orb .orb-core {
+  position: absolute; inset: 34px; border-radius: 50%;
+  background: radial-gradient(circle at 35% 35%, #dbeafe, #60a5fa 55%, #1d4ed8);
+  box-shadow: 0 0 26px rgba(96, 165, 250, 0.55);
+  transition: transform 0.25s ease, box-shadow 0.25s ease, background 0.25s ease;
+}
+.call-orb .halo {
+  position: absolute; inset: 0; border-radius: 50%;
+  border: 1.5px solid rgba(147, 197, 253, 0.5);
+  animation: halo-breathe 3.6s ease-in-out infinite;
+}
+#callScreen[data-state="listening"] .halo { animation: halo-listen 1.1s ease-in-out infinite; border-color: rgba(125, 211, 252, 0.95); }
+#callScreen[data-state="listening"] .orb-core { transform: scale(1.12); box-shadow: 0 0 34px rgba(125, 211, 252, 0.8); }
+#callScreen[data-state="speaking"] .halo { animation: halo-speak 0.9s linear infinite; border-color: rgba(167, 243, 208, 0.9); }
+#callScreen[data-state="speaking"] .orb-core { background: radial-gradient(circle at 35% 35%, #ecfdf5, #34d399 55%, #065f46); box-shadow: 0 0 30px rgba(52, 211, 153, 0.6); }
+.call-status { font-size: 19px; font-weight: 600; min-height: 29px; margin-top: 8px; }
+.call-timer { font-size: 46px; font-weight: 200; line-height: 1.1; font-variant-numeric: tabular-nums; color: #f2fbff; }
+.call-note { max-width: 440px; margin: 10px auto 0; }
+.call-actions { display: flex; gap: 16px; justify-content: center; align-items: center; margin-top: 20px; flex-wrap: wrap; }
+.end-wrap { position: relative; display: inline-flex; }
+.silence-ring {
+  position: absolute; inset: -6px; border-radius: 999px; pointer-events: none;
+  border: 2px solid var(--warn);
+  opacity: var(--p, 1);
+}
+#callTranscript { margin-top: 16px; min-height: 21px; }
+@media (prefers-reduced-motion: reduce) {
+  .call-orb .halo { animation: none; }
+}
+body.hc .call-orb-btn, body.hc .chip:hover { box-shadow: none; }
+
+/* The call's live background transcript (CF-20 steer): what was
+   said and what CORE is doing, visible the whole time. */
+.call-log {
+  margin: 16px auto 0; max-width: 540px; max-height: 30vh; overflow-y: auto;
+  text-align: left; font-size: 14.5px; line-height: 1.5;
+  background: var(--glass-lo); border: 1px solid var(--line);
+  border-radius: var(--radius); padding: 10px 14px;
+}
+.call-log:empty { display: none; }
+.log-line { padding: 3px 0; overflow-wrap: anywhere; }
+.log-line b { color: var(--acc); }
+.log-user b { color: #f5d67b; }
+.log-tool { color: var(--mut); }
+.log-tool b { color: var(--mut); }
+.call-type { margin: 12px auto 0; max-width: 540px; }
+.call-type input { flex: 1; }
+#typingNote { color: var(--acc); }
+
+/* RODO i prawo: the legal documents as readable in-app views. */
+.legal-doc { font-size: 15.5px; line-height: 1.65; max-height: 62vh; overflow-y: auto; padding-right: 6px; }
+.legal-doc h3 { font-size: 19px; margin: 18px 0 8px; }
+.legal-doc h4 { font-size: 17px; margin: 16px 0 6px; }
+.legal-doc h5 { font-size: 15.5px; margin: 14px 0 6px; }
+.legal-doc p { margin: 8px 0; }
+.legal-doc ul, .legal-doc ol { margin: 8px 0 8px 22px; }
+.legal-doc li { margin: 4px 0; }
+.legal-doc blockquote { border-left: 3px solid var(--acc); padding: 4px 0 4px 12px; margin: 10px 0; color: var(--mut); }
+.legal-doc .tblwrap { overflow-x: auto; }
+.legal-doc table { font-size: 14px; }
+#legalTabs { margin-bottom: 12px; }
+#legalTabs .chip.on { border-color: var(--acc); color: var(--acc); box-shadow: 0 0 10px rgba(57, 208, 196, 0.25); }
+
+/* ------------------------------------------------------------ UI_SYSTEM v1.0 alignment (shared SALDO x CORE)
+   Tokens and scales from docs/UI_SYSTEM.md: the number-light
+   typography scale (§4), the light variant and forced-colors
+   (§3), the ultimate-vt-* view transitions (§3), the shared
+   .lumen-seal name (§3/§5). */
+.big { font-size: clamp(36px, 8vw, 60px); font-weight: 320; }
+.call-timer { font-size: clamp(28px, 6vw, 44px); font-weight: 320; }
+.day-thing { font-size: 17px; color: var(--mut); margin: 0 0 12px; }
+.day-thing b { color: var(--txt); }
+.day-thing:empty { display: none; }
+.seal.flash, .lumen-seal.flash { animation: seal-flash 1.2s ease-out; }
+::view-transition-old(root) { animation: ultimate-vt-out 0.18s ease-out; }
+::view-transition-new(root) { animation: ultimate-vt-in 0.22s ease-out; }
+@keyframes ultimate-vt-out { to { opacity: 0; transform: translateY(4px); } }
+@keyframes ultimate-vt-in { from { opacity: 0; transform: translateY(-4px); } }
+@media (prefers-reduced-motion: reduce) {
+  ::view-transition-old(root), ::view-transition-new(root) { animation: none; }
+}
+html[data-theme="light"] {
+  color-scheme: light;
+  --bg: #edf0f4; --panel: #ffffff; --panel2: #f2f5f9; --line: #bfcbda;
+  --txt: #13212f; --mut: #48596c; --acc: #0b7c74; --bad: #c62f3b; --warn: #96600a;
+  --glow: rgba(11, 124, 116, 0.35); --light: #0b7c74; --edge: rgba(19, 33, 47, 0.14);
+  --glass-hi: rgba(19, 33, 47, 0.05); --glass-lo: rgba(19, 33, 47, 0.02);
+  --warm-glow: rgba(150, 96, 10, 0.35);
+}
+html[data-theme="light"] body {
+  background:
+    radial-gradient(120% 340px at 50% -80px, rgba(11, 124, 116, 0.09), rgba(237, 240, 244, 0) 70%),
+    var(--bg);
+}
+html[data-theme="light"] header { background: rgba(255, 255, 255, 0.9); }
+html[data-theme="light"] .big, html[data-theme="light"] .call-timer { color: #0d2733; }
+html[data-theme="light"] .seal, html[data-theme="light"] .lumen-seal { color: #065f56; background: rgba(11, 124, 116, 0.08); }
+html[data-theme="light"] #callScreen {
+  background:
+    radial-gradient(90% 420px at 50% -60px, rgba(11, 124, 116, 0.1), rgba(237, 240, 244, 0) 70%),
+    var(--bg);
+}
+@media (forced-colors: active) {
+  * { box-shadow: none !important; text-shadow: none !important; }
+  .card, button, input, select, textarea, .pill, .chip, .seal, .lumen-seal { border: 1px solid ButtonText; }
+  .silence-ring { border-color: Highlight; }
+  .logo, .orb-core, .halo { filter: none !important; }
+}
+
+/* ------------------------------------------------------------ minimal start (owner correction 2026-12-15)
+   The signal line stands alone on the start screen; the Więcej
+   menu is a calm list of big rows. */
+.sig-solo { padding: 6px 2px 0; }
+.more-list { display: flex; flex-direction: column; gap: 10px; margin-top: 14px; }
+.more-list button {
+  display: flex; justify-content: space-between; align-items: baseline; gap: 14px;
+  width: 100%; min-height: 56px; padding: 14px 18px; text-align: left;
+  font-size: 18px; font-weight: 550;
+}
+.more-list button span { color: var(--mut); font-size: 15px; font-weight: 400; text-align: right; }

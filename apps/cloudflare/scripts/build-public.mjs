@@ -15,6 +15,7 @@ const appDir = join(dirname(fileURLToPath(import.meta.url)), '..');
 const FILES = [
   ['index.html', 'PUBLIC_INDEX_HTML'],
   ['app.js', 'PUBLIC_APP_JS'],
+  ['legal.js', 'PUBLIC_LEGAL_JS'],
   ['style.css', 'PUBLIC_STYLE_CSS'],
   ['manifest.json', 'PUBLIC_MANIFEST_JSON'],
   ['sw.js', 'PUBLIC_SW_JS'],

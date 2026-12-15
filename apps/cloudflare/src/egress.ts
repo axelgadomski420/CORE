@@ -139,6 +139,8 @@ export function resolveSourceDestination(env: Env, destinationId: string): Sourc
     }
     case 'eur-lex':
       return fixed('eur-lex', base(env.EURLEX_BASE_URL, 'https://publications.europa.eu'));
+    case 'vat-whitelist':
+      return fixed('vat-whitelist', base(env.VAT_WHITELIST_BASE_URL, 'https://wl-api.mf.gov.pl'));
     default:
       return null;
   }
@@ -1529,7 +1531,15 @@ export async function synthesizeSpeechGoogle(
   if (!apiKey) {
     return fail('unconfigured', 'Google Cloud API key is not configured (GOOGLE_CLOUD_API_KEY secret missing); Google text-to-speech is unavailable');
   }
-  const voiceName = request.voice ?? env.GOOGLE_TTS_VOICE;
+  // CORE speaks with a MALE voice (owner decision 2026-12-15;
+  // ecosystem roles, ECOSYSTEM_IDENTITY.md §8: CORE is the main
+  // conversational voice, HALO the female secretary). Default:
+  // pl-PL-Wavenet-G — verified MALE in the Google Cloud TTS voice
+  // list (cloud.google.com/text-to-speech/docs/voices; the
+  // 2025-01-27 European refresh consolidated the Polish male
+  // Wavenet voices B/C into G; F is the female line). Override
+  // with the GOOGLE_TTS_VOICE env var or a per-request voice.
+  const voiceName = request.voice ?? env.GOOGLE_TTS_VOICE ?? 'pl-PL-Wavenet-G';
   const body = JSON.stringify({
     input: { text: request.text },
     voice: {
@@ -1788,6 +1798,172 @@ export async function callZadarmaApi(
     await settleEgress(env, handle, 'failed', { errorCode: code, latencyMs: Date.now() - started });
     if (e instanceof ProviderError) throw e;
     throw new ProviderError(code, isTimeout ? 'Zadarma request timed out after 15000 ms' : `Zadarma request failed: ${e instanceof Error ? e.message : String(e)}`);
+  }
+}
+
+// ------------------------------------------------------------ stripe transport
+export interface StripeApiResult {
+  httpStatus: number;
+  json: unknown;
+  latencyMs: number;
+}
+
+/**
+ * The Stripe operation (CF-20): POSTs to the operator-configured
+ * Stripe base URL (default https://api.stripe.com) with the Worker
+ * secret STRIPE_SECRET_KEY injected HERE — callers (src/stripe.ts)
+ * pass only a /v1/ path and form fields, never a host or a header.
+ * Without the secret the gateway refuses as unconfigured and no
+ * connection is made.
+ */
+export async function callStripeApi(
+  env: Env,
+  ctx: EgressContext,
+  request: { path: string; form: Record<string, string> },
+): Promise<StripeApiResult> {
+  const baseUrl = base(env.STRIPE_BASE_URL, 'https://api.stripe.com');
+  let host = 'unknown';
+  try {
+    host = hostOf(baseUrl);
+  } catch {
+    /* the fixed-host derivation below reports it */
+  }
+  const beginBase: BeginEgressInput = {
+    egressClass: 'provider_api',
+    destinationId: 'stripe',
+    destinationHost: host,
+    method: 'POST',
+    requestBytes: 0,
+  };
+  const fail = async (code: string, message: string): Promise<never> => blockEgress(env, ctx, beginBase, code, message);
+  if (!request.path.startsWith('/v1/') || request.path.includes('..') || request.path.includes('?') || request.path.includes('#')) {
+    return fail('egress_destination_denied', `Stripe path '${request.path}' is outside the /v1/ API — no connection was made`);
+  }
+  const apiKey = env.STRIPE_SECRET_KEY;
+  if (!apiKey) {
+    return fail('unconfigured', 'Stripe secret key is not set (Worker secret STRIPE_SECRET_KEY) — payments are unconfigured');
+  }
+  let url: URL;
+  try {
+    url = new URL(baseUrl);
+  } catch {
+    return fail('invalid_url', 'STRIPE_BASE_URL is not a valid URL');
+  }
+  if (url.protocol !== 'https:' && env.ALLOW_PRIVATE_TARGETS !== 'true') {
+    return fail('blocked_scheme', `Stripe base URL must use https (got ${url.protocol})`);
+  }
+  const body = new URLSearchParams(request.form).toString();
+  beginBase.requestBytes = new TextEncoder().encode(body).byteLength;
+  const handle = await beginEgress(env, ctx, beginBase);
+  const started = Date.now();
+  try {
+    const res = await fetch(`${baseUrl}${request.path}`, {
+      method: 'POST',
+      headers: {
+        'user-agent': DEFAULT_USER_AGENT,
+        authorization: ['Bearer', apiKey].join(' '),
+        'content-type': 'application/x-www-form-urlencoded',
+      },
+      body,
+      redirect: 'manual',
+      signal: AbortSignal.timeout(15_000),
+    });
+    const { text, bytes } = await readBodyCapped(res, MAX_MODEL_BYTES);
+    const latencyMs = Date.now() - started;
+    await settleEgress(env, handle, 'completed', { httpStatus: res.status, responseBytes: bytes, latencyMs });
+    let json: unknown = null;
+    try {
+      json = JSON.parse(text) as unknown;
+    } catch {
+      throw new ProviderError('invalid_response', 'Stripe returned a non-JSON response');
+    }
+    return { httpStatus: res.status, json, latencyMs };
+  } catch (e) {
+    const isTimeout = e instanceof Error && (e.name === 'TimeoutError' || e.name === 'AbortError');
+    const code = isTimeout ? 'timeout' : e instanceof ProviderError ? e.code : 'network_error';
+    await settleEgress(env, handle, 'failed', { errorCode: code, latencyMs: Date.now() - started });
+    if (e instanceof ProviderError) throw e;
+    throw new ProviderError(code, isTimeout ? 'Stripe request timed out after 15000 ms' : `Stripe request failed: ${e instanceof Error ? e.message : String(e)}`);
+  }
+}
+
+// ------------------------------------------------------------ gus bir transport
+export interface GusBirApiResult {
+  httpStatus: number;
+  text: string;
+  latencyMs: number;
+}
+
+/**
+ * The GUS BIR operation (CF-21): SOAP 1.2 POSTs to the Polish Central
+ * Statistical Office REGON service (pattern ported from SALDO's CRM
+ * registry client). The destination is fixed: the host resolves from
+ * the operator's GUS_BIR_URL override or the caller's environment URL
+ * (production / public test service), and the caller (src/gus.ts)
+ * passes only a SOAP action name, an envelope body it built for that
+ * action and — after login — the session id header. The user key
+ * travels inside the Zaloguj envelope body, exactly as the BIR
+ * protocol defines; it can only ever reach this one registered host.
+ * Absent key (production environment) = 'unconfigured', blocked
+ * before any connection — the registration form then honestly shows
+ * gus_unconfigured and falls back to manual entry.
+ */
+export async function callGusBirApi(
+  env: Env,
+  ctx: EgressContext,
+  request: { url: string; action: string; envelope: string; sid?: string },
+): Promise<GusBirApiResult> {
+  let host = 'unknown';
+  try {
+    host = hostOf(request.url);
+  } catch {
+    /* the URL validation below reports it */
+  }
+  const beginBase: BeginEgressInput = {
+    egressClass: 'provider_api',
+    destinationId: 'gus-bir',
+    destinationHost: host,
+    method: 'POST',
+    requestBytes: new TextEncoder().encode(request.envelope).byteLength,
+  };
+  const fail = async (code: string, message: string): Promise<never> => blockEgress(env, ctx, beginBase, code, message);
+  const allowedHosts = new Set(['wyszukiwarkaregon.stat.gov.pl', 'wyszukiwarkaregontest.stat.gov.pl']);
+  let url: URL;
+  try {
+    url = new URL(request.url);
+  } catch {
+    return fail('invalid_url', 'GUS BIR service URL is not valid');
+  }
+  if (!allowedHosts.has(url.host) && env.ALLOW_PRIVATE_TARGETS !== 'true') {
+    return fail('egress_destination_denied', `GUS BIR URL host '${url.host}' is not the registered GUS service — no connection was made`);
+  }
+  if (url.protocol !== 'https:' && env.ALLOW_PRIVATE_TARGETS !== 'true') {
+    return fail('blocked_scheme', `GUS BIR service URL must use https (got ${url.protocol})`);
+  }
+  const handle = await beginEgress(env, ctx, beginBase);
+  const started = Date.now();
+  try {
+    const res = await fetch(request.url, {
+      method: 'POST',
+      headers: {
+        'user-agent': DEFAULT_USER_AGENT,
+        'content-type': 'application/soap+xml;charset=UTF-8',
+        ...(request.sid ? { sid: request.sid } : {}),
+      },
+      body: request.envelope,
+      redirect: 'manual',
+      signal: AbortSignal.timeout(20_000),
+    });
+    const { text, bytes } = await readBodyCapped(res, MAX_MODEL_BYTES);
+    const latencyMs = Date.now() - started;
+    await settleEgress(env, handle, 'completed', { httpStatus: res.status, responseBytes: bytes, latencyMs });
+    return { httpStatus: res.status, text, latencyMs };
+  } catch (e) {
+    const isTimeout = e instanceof Error && (e.name === 'TimeoutError' || e.name === 'AbortError');
+    const code = isTimeout ? 'timeout' : e instanceof ProviderError ? e.code : 'network_error';
+    await settleEgress(env, handle, 'failed', { errorCode: code, latencyMs: Date.now() - started });
+    if (e instanceof ProviderError) throw e;
+    throw new ProviderError(code, isTimeout ? 'GUS BIR request timed out after 20000 ms' : `GUS BIR request failed: ${e instanceof Error ? e.message : String(e)}`);
   }
 }
 

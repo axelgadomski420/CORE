@@ -767,3 +767,56 @@ idiolect — the fingerprint of how they speak, learned from STT
 transcripts only (audio is never stored). Voice BIOMETRICS stay
 `unconfigured`: no connected free provider offers a speaker-
 embedding model, and the API says so in `biometric_status`.
+
+## Ecosystem registration + welcome tutorial (CF-21 "DZIEŃ DOBRY")
+
+CORE is the identity home of the ecosystem
+(`docs/ECOSYSTEM_IDENTITY.md`): one account, registered once,
+works in CORE, SALDO and HALO. The start of every ecosystem app
+has the same order — (1) registration, (2) the step-by-step
+tutorial, (3) the application — and CF-21 builds that workflow in
+CORE as the standard the other apps adopt.
+
+Registration (migration `0024_ecosystem.sql`, `src/accounts.ts`)
+has TWO modes, chosen in plain language ("Zakładam konto jako:
+firma / osoba prywatna"):
+
+- **Entity (jdg / spolka / fundacja):** contract fields + NIP.
+  After the NIP is typed, the form auto-fills name and address
+  from GUS BIR (REGON) and checks the VAT white list
+  (`src/gus.ts` — the SALDO pattern ported: SOAP session, full
+  report, parsers; every call leaves through the egress gateway
+  only). Without a configured `GUS_BIR_KEY` the endpoint answers
+  the honest `gus_unconfigured` and the form finishes manually —
+  no invented data, ever.
+- **Private person (consumer):** in NO business registry, so no
+  auto-fill applies — a full manual form (name, home address in
+  parts, optional correspondence address, e-mail, phone) with an
+  OPTIONAL PESEL field that explains at the field why it is asked.
+
+Both modes collect the legal-package consents with the document
+version recorded per consent (`ecosystem_consents`): Regulamin +
+privacy (RODO) for everyone, the AI clause for entities, and the
+withdrawal-instruction acknowledgement for private persons;
+marketing is always separate and optional. Passwords are PBKDF2
+hashes; sessions are `eco_` tokens stored only as hashes; each
+account gets a personal API key (the raw key never leaves the
+server) and three active AppLinks (core/saldo/halo). Sign-in
+with Google/Apple is DESIGNED (buttons slot + status field) but
+`unconfigured` — OAuth is not wired in this increment and the UI
+says so instead of pretending.
+
+The welcome tutorial ("Samouczek", `view-tutorial`) walks a new
+user through chat → the phone button → approvals → "Więcej" →
+the "RODO i prawo" tab, in plain language, carrying the
+ecosystem message (CORE is the base; SALDO and HALO stand on
+it). It can be skipped and resumed from "Więcej"; progress is
+stored on the account. HALO adds its own number gate AFTER this
+tutorial (ecosystem contract §3a) — that step belongs to HALO,
+not to CF-21.
+The flow has one deliberate seam for CF-22: a separate
+**greeting state** (`view-greeting`, `#greetingMoment`) sits
+between registration success and the tutorial — static in CF-21;
+the WOW welcome animation (UI_SYSTEM.md §11, the signature line
+connecting SALDO–CORE–HALO) mounts there in CF-22. Login never
+passes through the greeting; it is a one-time welcome moment.

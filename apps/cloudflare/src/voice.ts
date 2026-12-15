@@ -222,7 +222,7 @@ export class CoreVoiceProvider implements VoiceProvider {
         status: 'unverified_live',
         provider: 'google',
         model: GOOGLE_TTS_MODEL,
-        note: 'Google Cloud TTS speaks Polish (pl-PL) natively; free quota 4M Standard / 1M Neural2 characters a month, Google Cloud terms (no training on customer content). Voice override: GOOGLE_TTS_VOICE.',
+        note: 'Google Cloud TTS speaks Polish (pl-PL) natively; CORE speaks with the Polish MALE voice pl-PL-Wavenet-G by default (owner decision 2026-12-15; override: GOOGLE_TTS_VOICE). Free quota 4M Standard / 1M Neural2 characters a month, Google Cloud terms (no training on customer content).',
       };
     }
     if (env.NVIDIA_API_KEY) {
