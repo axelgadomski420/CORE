@@ -2201,3 +2201,95 @@ if ($('btnCallVideo')) $('btnCallVideo').addEventListener('click', function () {
   if (videoState.on) { stopVideo(); videoStatusLine('Kamera wyłączona.'); callLogAdd('tool', 'Tryb wideo wyłączony.'); }
   else startVideo();
 });
+
+// ------------------------------------------------------------ CF-25: pasek intencji
+// Jedno zdanie -> rozbiór w CORE -> (odczyt: dowód od razu) albo
+// (zapis: plan -> Zatwierdź -> dowód + Cofnij). Pasek jest zwijalny
+// i nigdy nie zasłania treści (zasada widoczności LUMEN).
+var intentState = { currentId: null };
+function intentRender(html) { var box = $('intentResult'); if (box) box.innerHTML = html; }
+function intentRefreshBadge() {
+  if (!key()) return;
+  api('/v1/intents?status=awaiting_approval&limit=50').then(function (r) {
+    var badge = $('intentPendingBadge');
+    if (!badge) return;
+    var n = (r.status === 200 && r.body.items) ? r.body.items.length : 0;
+    badge.hidden = n === 0;
+    badge.textContent = n > 0 ? ('Czeka na Ciebie: ' + n) : '';
+  }).catch(function () { /* brak sieci: licznik zostaje ukryty */ });
+}
+function intentShow(dto) {
+  intentState.currentId = dto.id;
+  var html = '';
+  if (dto.status === 'executed' && dto.proof && dto.proof.steps) {
+    html = dto.proof.steps.map(function (s) {
+      return '<div class="intent-proof"><b>' + esc(s.capability_id) + '</b><br>' + esc(s.summary) +
+        (s.ref_id ? '<div class="intent-note">Dowód: rekord ' + esc(s.ref_id) + '</div>' : '') + '</div>';
+    }).join('');
+    if (dto.plan && dto.plan.reversible) {
+      html += '<div class="row"><button class="ghost" id="intentUndo">Cofnij</button></div>';
+    }
+  } else if (dto.status === 'awaiting_approval' && dto.plan) {
+    html = dto.plan.steps.map(function (s) {
+      return '<div class="intent-effect"><b>' + esc(s.title) + ' (' + esc(s.app.toUpperCase()) + ')</b>' + esc(s.effect) +
+        (s.availability !== 'live' ? '<div class="intent-note">Zdolność jeszcze niedostępna: ' + esc(s.pending_note || '') + '</div>' : '') + '</div>';
+    }).join('');
+    if (dto.plan.blocked_reason) {
+      html += '<div class="intent-note">Plan czeka — wykonanie ruszy, gdy zdolność będzie żywa. Niczego nie wykonano.</div>';
+    }
+    html += '<div class="row"><button class="act" id="intentApprove">Zatwierdź</button><button class="danger" id="intentReject">Odrzuć</button></div>';
+  } else if (dto.status === 'ambiguous' && dto.plan && dto.plan.options) {
+    html = '<div class="intent-effect"><b>' + esc(dto.question || 'Którą czynność masz na myśli?') + '</b></div>' +
+      dto.plan.options.map(function (o) {
+        return '<div class="row"><button class="ghost intent-option" data-cap="' + esc(o.capability_id) + '">' + esc(o.title) + '</button></div>';
+      }).join('');
+  } else if (dto.status === 'unrecognized') {
+    html = '<div class="intent-effect">' + esc(dto.message || 'Nie rozpoznałem tej intencji.') + '</div>';
+  } else if (dto.status === 'undone') {
+    html = '<div class="intent-proof">Cofnięto. Skutki intencji zostały wycofane zgodnie ze śladem cofnięcia.</div>';
+  } else if (dto.status === 'rejected') {
+    html = '<div class="intent-proof">Odrzucono — niczego nie wykonano.</div>';
+  } else if (dto.status === 'failed') {
+    html = '<div class="intent-effect">Wykonanie nie powiodło się (' + esc(dto.error_code || 'błąd') + '). Bez fałszywego dowodu: sprawdź status zdolności.</div>';
+  }
+  intentRender(html);
+  var approve = $('intentApprove');
+  if (approve) approve.addEventListener('click', function () { intentAct('approve'); });
+  var reject = $('intentReject');
+  if (reject) reject.addEventListener('click', function () { intentAct('reject'); });
+  var undo = $('intentUndo');
+  if (undo) undo.addEventListener('click', function () { intentAct('undo'); });
+  document.querySelectorAll('.intent-option').forEach(function (b) {
+    b.addEventListener('click', function () { intentSubmit(b.getAttribute('data-cap')); });
+  });
+  intentRefreshBadge();
+}
+function intentAct(action) {
+  if (!intentState.currentId) return;
+  api('/v1/intents/' + encodeURIComponent(intentState.currentId) + '/' + action, { method: 'POST', body: '{}' }).then(function (r) {
+    if (r.status === 200) intentShow(r.body);
+    else intentRender('<div class="intent-effect">' + esc(errText(r.body, r.status)) + '</div>');
+  });
+}
+function intentSubmit(resolveCapabilityId) {
+  var input = $('intentInput');
+  var text = input ? input.value.trim() : '';
+  if (!text) { intentRender('<div class="intent-effect">Najpierw wpisz jedno zdanie — np. „Zapamiętaj: …".</div>'); return; }
+  var payload = { text: text };
+  if (resolveCapabilityId) payload.resolve_capability_id = resolveCapabilityId;
+  intentRender('<div class="intent-note">Rozbieram zdanie…</div>');
+  api('/v1/intents', { method: 'POST', body: JSON.stringify(payload) }).then(function (r) {
+    if (r.status === 200 || r.status === 201) intentShow(r.body);
+    else intentRender('<div class="intent-effect">' + esc(errText(r.body, r.status)) + '</div>');
+  });
+}
+if ($('intentToggle')) $('intentToggle').addEventListener('click', function () {
+  var panel = $('intentPanel');
+  var open = panel.hidden;
+  panel.hidden = !open;
+  $('intentToggle').setAttribute('aria-expanded', open ? 'true' : 'false');
+  if (open) { intentRefreshBadge(); var inp = $('intentInput'); if (inp) inp.focus(); }
+});
+if ($('intentSend')) $('intentSend').addEventListener('click', function () { intentSubmit(null); });
+if ($('intentInput')) $('intentInput').addEventListener('keydown', function (e) { if (e.key === 'Enter') intentSubmit(null); });
+intentRefreshBadge();

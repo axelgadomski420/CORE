@@ -211,6 +211,22 @@
       <div class="meta" id="typingNote" hidden>CORE widzi, że piszesz — poczeka z odpowiedzią głosową i nie rozłączy rozmowy.</div>
       <div class="meta" id="voiceNote">Mów śmiało — CORE słucha po polsku. Przycisk „Przerwij" od razu ucisza CORE.</div>
     </div>
+    <!-- CF-25: pasek intencji — smukły i zwijalny (zasada widoczności LUMEN):
+         jedno zdanie steruje rodziną aplikacji przez CORE. Nigdy stały panel. -->
+    <div class="intent-bar" id="intentBar">
+      <button class="intent-toggle" id="intentToggle" aria-expanded="false" aria-controls="intentPanel">
+        <span>✦ Intencja — powiedz, co zrobić</span>
+        <span class="intent-badge" id="intentPendingBadge" hidden></span>
+      </button>
+      <div class="intent-panel" id="intentPanel" hidden>
+        <div class="row">
+          <input id="intentInput" class="grow" type="text" placeholder="Np. Zapamiętaj: … · Zbadaj rynek … · Co czeka na zatwierdzenie?" autocomplete="off">
+          <button class="act" id="intentSend">Wykonaj</button>
+        </div>
+        <div id="intentResult" class="intent-result" aria-live="polite"></div>
+        <div class="meta">Zapisy najpierw pokazują plan — wykonują się dopiero po Twoim zatwierdzeniu. Odczyty dzieją się od razu, z dowodem.</div>
+      </div>
+    </div>
   </section>
 
   <!-- ============================================ Więcej (menu) -->

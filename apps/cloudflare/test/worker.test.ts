@@ -3523,7 +3523,7 @@ describe('CF audit (whole edition)', () => {
       const freshDb = await fresh.getD1Database('DB');
       const migrationsDir = join(appDir, 'migrations');
       const files = readdirSync(migrationsDir).filter((f) => f.endsWith('.sql')).sort();
-      expect(files.length).toBe(27); // CF-15 added 0015, CF-16 added 0016, CF-10 added 0017-0019, CF-17 added 0020, CF-18 added 0021, CF-19 added 0022, CF-20 added 0023 (stripe_events), CF-21 added 0024 (ecosystem), CF-23 added 0025 (test plan), CF-22 added 0026 (applink tokens), CF-24 added 0027 (strategies + forecasts + context cache)
+      expect(files.length).toBe(28); // CF-15 added 0015, CF-16 added 0016, CF-10 added 0017-0019, CF-17 added 0020, CF-18 added 0021, CF-19 added 0022, CF-20 added 0023 (stripe_events), CF-21 added 0024 (ecosystem), CF-23 added 0025 (test plan), CF-22 added 0026 (applink tokens), CF-24 added 0027 (strategies + forecasts + context cache), CF-25 added 0028 (intent_requests)
       for (const file of files) {
         for (const statement of splitSqlStatements(readFileSync(join(migrationsDir, file), 'utf8'))) {
           await freshDb.prepare(statement).run();
@@ -8526,4 +8526,195 @@ describe('CF-24 strategies, forecasts and operational optimization', () => {
     const direct = await strategiesAdminView(db, 'org-a');
     expect(direct['forecasts']).toBeTruthy();
   }, 60_000);
+});
+
+// ------------------------------------------------------------ CF-25 Język Intencji
+// Sterowanie jednym zdaniem: reguły działają bez modelu (tryb nazwany
+// w odpowiedzi), odczyty wykonują się od razu z dowodem, zapisy idą
+// przez plan i zatwierdzenie, Cofnij cofa pamięć, a zdolności
+// pending_deploy nigdy nie udają wykonania.
+describe('CF-25 intent language', () => {
+  const KEY_INTENT = 'rdr_1a2b3c4d.intent-0123456789abcdef0123456789';
+  const KEY_INTENT_RO = 'rdr_5e6f7a8b.intentro-0123456789abcdef01234567';
+  const KEY_INTENT_OTHER = 'rdr_9c8d7e6f.intentx-0123456789abcdef01234567';
+
+  beforeAll(async () => {
+    await seedKey(KEY_INTENT, 'org-intent', ['core:read', 'core:write']);
+    await seedKey(KEY_INTENT_RO, 'org-intent', ['core:read']);
+    await seedKey(KEY_INTENT_OTHER, 'org-intent-2', ['core:read', 'core:write']);
+  });
+
+  it('registry lists live CORE capabilities and honest pending contracts', async () => {
+    const res = await api('/v1/intents/capabilities', KEY_INTENT);
+    expect(res.status).toBe(200);
+    const items = res.body['items'] as Record<string, unknown>[];
+    const byId = new Map(items.map((i) => [i['id'], i]));
+    expect(byId.get('core.memory.propose')?.['availability']).toBe('live');
+    expect(byId.get('core.mission.create')?.['level']).toBe('reversible_write');
+    expect(byId.get('saldo.invoice.issue')?.['availability']).toBe('pending_deploy');
+    expect(byId.get('saldo.invoice.issue')?.['level']).toBe('critical_write');
+    expect(byId.get('lumen.search')?.['availability']).toBe('pending_deploy');
+    // The parse mode is always named in the response (the shared test
+    // Worker carries fixture provider keys, so either value is honest).
+    expect(['ready', 'unconfigured']).toContain((res.body['model_parse'] as Record<string, unknown>)['status']);
+  });
+
+  it('read intent executes immediately with proof and names the rules mode', async () => {
+    const res = await api('/v1/intents', KEY_INTENT, {
+      method: 'POST',
+      body: JSON.stringify({ text: 'Jaki jest status CORE?' }),
+    });
+    expect(res.status).toBe(201);
+    expect(res.body['status']).toBe('executed');
+    expect(res.body['parse_mode']).toBe('rules');
+    const proof = res.body['proof'] as { steps: Record<string, unknown>[] };
+    expect(proof.steps[0]?.['capability_id']).toBe('core.status');
+  });
+
+  it('memory write goes plan -> approve -> proof, and undo supersedes the memory', async () => {
+    const planned = await api('/v1/intents', KEY_INTENT, {
+      method: 'POST',
+      body: JSON.stringify({ text: 'Zapamiętaj: faktury od Kontomatika przychodzą w piątki' }),
+    });
+    expect(planned.status).toBe(201);
+    expect(planned.body['status']).toBe('awaiting_approval');
+    const plan = planned.body['plan'] as { steps: Record<string, unknown>[]; mandate_level: string };
+    expect(plan.mandate_level).toBe('reversible_write');
+    expect(String(plan.steps[0]?.['effect'])).toContain('odwracalny');
+    const id = String(planned.body['id']);
+
+    const approved = await api(`/v1/intents/${id}/approve`, KEY_INTENT, { method: 'POST', body: '{}' });
+    expect(approved.status).toBe(200);
+    expect(approved.body['status']).toBe('executed');
+    const proof = approved.body['proof'] as { steps: Record<string, unknown>[] };
+    const memoryId = String(proof.steps[0]?.['ref_id']);
+    expect(memoryId.length).toBeGreaterThan(8);
+    const memRow = await db.prepare('SELECT status FROM brain_memories WHERE id = ?').bind(memoryId).first<{ status: string }>();
+    expect(memRow?.status).toBe('active');
+
+    const undone = await api(`/v1/intents/${id}/undo`, KEY_INTENT, { method: 'POST', body: '{}' });
+    expect(undone.status).toBe(200);
+    expect(undone.body['status']).toBe('undone');
+    const memAfter = await db.prepare('SELECT status FROM brain_memories WHERE id = ?').bind(memoryId).first<{ status: string }>();
+    expect(memAfter?.status).toBe('superseded');
+  });
+
+  it('rejection executes nothing', async () => {
+    const before = await db
+      .prepare("SELECT COUNT(*) AS n FROM brain_memories WHERE organization_id = 'org-intent'")
+      .first<{ n: number }>();
+    const planned = await api('/v1/intents', KEY_INTENT, {
+      method: 'POST',
+      body: JSON.stringify({ text: 'Zapamiętaj: tego wpisu nie wolno zapisać' }),
+    });
+    const id = String(planned.body['id']);
+    const rejected = await api(`/v1/intents/${id}/reject`, KEY_INTENT, { method: 'POST', body: '{}' });
+    expect(rejected.status).toBe(200);
+    expect(rejected.body['status']).toBe('rejected');
+    const after = await db
+      .prepare("SELECT COUNT(*) AS n FROM brain_memories WHERE organization_id = 'org-intent'")
+      .first<{ n: number }>();
+    expect(after?.n).toBe(before?.n);
+  });
+
+  it('mission intent creates a real Brain task on approve', async () => {
+    const planned = await api('/v1/intents', KEY_INTENT, {
+      method: 'POST',
+      body: JSON.stringify({ text: 'Zbadaj rynek agregatorów płatności w Polsce' }),
+    });
+    expect(planned.body['status']).toBe('awaiting_approval');
+    const id = String(planned.body['id']);
+    const approved = await api(`/v1/intents/${id}/approve`, KEY_INTENT, { method: 'POST', body: '{}' });
+    expect(approved.status).toBe(200);
+    expect(approved.body['status']).toBe('executed');
+    const proof = approved.body['proof'] as { steps: Record<string, unknown>[] };
+    const taskId = String(proof.steps[0]?.['ref_id']);
+    const task = await db.prepare('SELECT id, template_key FROM brain_tasks WHERE id = ?').bind(taskId).first<{ id: string; template_key: string }>();
+    expect(task?.template_key).toBe('market-scan');
+  });
+
+  it('compound sentence becomes one multi-step plan under one mandate', async () => {
+    const planned = await api('/v1/intents', KEY_INTENT, {
+      method: 'POST',
+      body: JSON.stringify({ text: 'Zapamiętaj: test wielokrokowy działa i zbadaj rynek energii w Polsce' }),
+    });
+    expect(planned.body['status']).toBe('awaiting_approval');
+    const plan = planned.body['plan'] as { steps: Record<string, unknown>[]; mandate_level: string };
+    expect(plan.steps.map((s) => s['capability_id'])).toEqual(['core.memory.propose', 'core.mission.create']);
+    expect(plan.mandate_level).toBe('reversible_write');
+  });
+
+  it('a tie between two capabilities asks ONE question with options instead of guessing', async () => {
+    const res = await api('/v1/intents', KEY_INTENT, {
+      method: 'POST',
+      body: JSON.stringify({ text: 'status core kalibracja prognoz' }),
+    });
+    expect(res.status).toBe(200);
+    expect(res.body['status']).toBe('ambiguous');
+    const plan = res.body['plan'] as { options: Record<string, unknown>[] };
+    expect(plan.options.map((o) => o['capability_id'])).toEqual(expect.arrayContaining(['core.status', 'core.forecast.accuracy']));
+  });
+
+  it('pending_deploy capability plans honestly and refuses execution with 409', async () => {
+    const planned = await api('/v1/intents', KEY_INTENT, {
+      method: 'POST',
+      body: JSON.stringify({ text: 'Wystaw fakturę dla klienta za konsultacje' }),
+    });
+    expect(planned.body['status']).toBe('awaiting_approval');
+    const plan = planned.body['plan'] as { blocked_reason: string | null; mandate_level: string };
+    expect(plan.mandate_level).toBe('critical_write');
+    expect(String(plan.blocked_reason)).toContain('capability_pending_deploy');
+    const id = String(planned.body['id']);
+    const approve = await api(`/v1/intents/${id}/approve`, KEY_INTENT, { method: 'POST', body: '{}' });
+    expect(approve.status).toBe(409);
+    const after = await api(`/v1/intents/${id}`, KEY_INTENT);
+    expect(after.body['status']).toBe('awaiting_approval');
+    expect(after.body['proof']).toBeNull();
+  });
+
+  it('unrecognized sentence is honest about the rules-only mode', async () => {
+    const res = await api('/v1/intents', KEY_INTENT, {
+      method: 'POST',
+      body: JSON.stringify({ text: 'Zrób coś fajnego z niczym konkretnym' }),
+    });
+    expect(res.status).toBe(200);
+    expect(res.body['status']).toBe('unrecognized');
+    // The response names the parse situation instead of faking a model.
+    expect(['ready', 'unconfigured']).toContain((res.body['model_parse'] as Record<string, unknown>)['status']);
+    expect(String(res.body['message'] ?? '').length).toBeGreaterThan(10);
+  });
+
+  it('a user correction lands in Failure Memory as a proposal', async () => {
+    const planned = await api('/v1/intents', KEY_INTENT, {
+      method: 'POST',
+      body: JSON.stringify({ text: 'Co pamiętasz?' }),
+    });
+    const id = String(planned.body['id']);
+    const corrected = await api(`/v1/intents/${id}/correct`, KEY_INTENT, {
+      method: 'POST',
+      body: JSON.stringify({ correct_capability_id: 'core.memory.list', note: 'test korekty' }),
+    });
+    expect(corrected.status).toBe(200);
+    const fm = corrected.body['failure_memory'] as Record<string, unknown>;
+    expect(fm['kind']).toBe('failure_memory');
+    expect(fm['status']).toBe('proposed');
+    const row = await db
+      .prepare("SELECT COUNT(*) AS n FROM brain_memories WHERE organization_id = 'org-intent' AND kind = 'failure_memory' AND subject_key = 'intent-language'")
+      .first<{ n: number }>();
+    expect(row?.n).toBeGreaterThan(0);
+  });
+
+  it('scope and organization boundaries hold', async () => {
+    const forbidden = await api('/v1/intents', KEY_INTENT_RO, {
+      method: 'POST',
+      body: JSON.stringify({ text: 'Jaki jest status CORE?' }),
+    });
+    expect(forbidden.status).toBe(403);
+    const planned = await api('/v1/intents', KEY_INTENT, {
+      method: 'POST',
+      body: JSON.stringify({ text: 'Co czeka na zatwierdzenie?' }),
+    });
+    const foreign = await api(`/v1/intents/${String(planned.body['id'])}`, KEY_INTENT_OTHER);
+    expect(foreign.status).toBe(404);
+  });
 });

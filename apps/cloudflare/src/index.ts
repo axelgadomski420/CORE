@@ -154,6 +154,18 @@ import {
   type MorningBriefRow,
 } from './dreams.js';
 import { listPendingApprovals, resolveApproval } from './approvals.js';
+import {
+  CAPABILITIES,
+  approveIntent,
+  capabilityDto,
+  correctIntent,
+  getIntent,
+  listIntents,
+  modelParseStatus,
+  rejectIntent,
+  submitIntent,
+  undoIntent,
+} from './intent.js';
 import { getMissionControl } from './missioncontrol.js';
 import {
   CONSENT_CATALOGUE,
@@ -2272,6 +2284,54 @@ async function handleFetch(req: Request, env: Env, ctx?: ExecutionContext): Prom
       }
       const result = await resolveApproval(env, key, targetId, body['decision'], ctx ? (p) => ctx.waitUntil(p) : undefined);
       return json(result);
+    }
+
+    // ---------------------------------------------------------- Język Intencji (CF-25)
+    // Sterowanie rodziną aplikacji jednym zdaniem (docs/INTENT_LANGUAGE.md).
+    // Ta sama autoryzacja co reszta /v1: klucz API albo sesja ekosystemu.
+    // Odczyty wykonują się od razu z dowodem; zapisy idą przez plan
+    // i zatwierdzenie; zdolności pending_deploy nigdy nie udają wykonania.
+    if (path === '/v1/intents/capabilities' && method === 'GET') {
+      await requireApiKey(env, req, 'core:read');
+      return json({ items: CAPABILITIES.map(capabilityDto), model_parse: modelParseStatus(env) });
+    }
+    if (path === '/v1/intents' && method === 'POST') {
+      const key = await requireApiKey(env, req, 'core:write');
+      const body = (await req.json().catch(() => null)) as Record<string, unknown> | null;
+      if (!body) throw new HttpError(400, 'invalid_body', 'JSON body required');
+      const result = await submitIntent(
+        env,
+        key,
+        {
+          text: String(body['text'] ?? ''),
+          source: body['source'] === 'voice' ? 'voice' : 'text',
+          resolveCapabilityId: typeof body['resolve_capability_id'] === 'string' ? String(body['resolve_capability_id']) : undefined,
+        },
+        ctx ? (p) => ctx.waitUntil(p) : undefined,
+      );
+      return json(result.dto, result.status);
+    }
+    if (path === '/v1/intents' && method === 'GET') {
+      const key = await requireApiKey(env, req, 'core:read');
+      const limitRaw = Math.floor(Number(url.searchParams.get('limit') ?? '50'));
+      return json({
+        items: await listIntents(db, key.organizationId, url.searchParams.get('status') ?? undefined, Number.isFinite(limitRaw) ? limitRaw : 50),
+      });
+    }
+    const intentMatch = /^\/v1\/intents\/([0-9a-f-]{36})(?:\/(approve|reject|undo|correct))?$/.exec(path);
+    if (intentMatch && method === 'GET' && !intentMatch[2]) {
+      const key = await requireApiKey(env, req, 'core:read');
+      return json(await getIntent(db, key.organizationId, intentMatch[1]!));
+    }
+    if (intentMatch && method === 'POST' && intentMatch[2]) {
+      const key = await requireApiKey(env, req, 'core:write');
+      const intentId = intentMatch[1]!;
+      const action = intentMatch[2];
+      if (action === 'approve') return json(await approveIntent(env, key, intentId, ctx ? (p) => ctx.waitUntil(p) : undefined));
+      if (action === 'reject') return json(await rejectIntent(env, key, intentId));
+      if (action === 'undo') return json(await undoIntent(env, key, intentId));
+      const body = (await req.json().catch(() => ({}))) as Record<string, unknown>;
+      return json(await correctIntent(env, key, intentId, body));
     }
 
     // ---------------------------------------------------------- push (CF-3 + CF-6)

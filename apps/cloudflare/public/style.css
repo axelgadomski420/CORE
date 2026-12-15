@@ -747,3 +747,20 @@ button.ghost[aria-pressed="true"] { border-color: var(--acc); color: var(--acc);
 }
 #view-chat .call-hero { border-top: 3px solid var(--acc); }
 .msg.assistant { border-left: 3px solid var(--acc); }
+
+/* CF-25: pasek intencji — smukły, zwijalny, na tokenach UI_SYSTEM v2.
+   Jedna linia, gdy zwinięty; karta planu tylko po wysłaniu zdania. */
+.intent-bar { margin-top: 12px; border: 1px solid var(--line); border-radius: 14px; overflow: hidden; }
+.intent-toggle { width: 100%; min-height: 44px; display: flex; align-items: center; justify-content: space-between; gap: 10px; background: transparent; color: inherit; border: 0; padding: 10px 14px; font-size: 16px; cursor: pointer; text-align: left; }
+.intent-toggle:focus-visible { outline: 2px solid var(--acc); outline-offset: -2px; }
+.intent-badge { background: var(--acc); color: var(--acc-ink); border-radius: 999px; padding: 2px 10px; font-size: 14px; font-weight: 600; white-space: nowrap; }
+.intent-panel { padding: 12px 14px 14px; border-top: 1px solid var(--line); }
+.intent-panel input { font-size: 16px; min-height: 44px; }
+.intent-panel .act, .intent-panel .ghost, .intent-panel .danger { min-height: 44px; }
+.intent-result { margin-top: 10px; font-size: 16px; }
+.intent-result:empty { margin-top: 0; }
+.intent-effect { border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; margin: 8px 0; }
+.intent-effect b { display: block; margin-bottom: 4px; }
+.intent-proof { border-left: 3px solid var(--acc); padding: 6px 10px; margin: 8px 0; }
+.intent-note { opacity: .8; font-size: 14px; margin-top: 6px; }
+@media (prefers-reduced-motion: reduce) { .intent-bar * { transition: none !important; animation: none !important; } }
