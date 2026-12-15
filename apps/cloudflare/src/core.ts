@@ -80,7 +80,7 @@ export function resolveCallType(mode: 'voice' | 'text', declared?: unknown): Cor
 }
 
 export interface CoreEventMessage {
-  kind: 'session_summary' | 'integration_call' | 'dream_chunk';
+  kind: 'session_summary' | 'integration_call' | 'dream_chunk' | 'number_order';
   organization_id: string | null;
   session_id?: string;
   tool_call_id?: string;
@@ -88,6 +88,9 @@ export interface CoreEventMessage {
    * section) — see src/dreams.ts. */
   run_id?: string;
   section?: string;
+  /** CF-15: one number order to execute (src/numbers.ts) — the
+   * consumer settles the order row exactly like a tool call. */
+  order_id?: string;
 }
 
 // ------------------------------------------------------------ balance, agents & packs

@@ -1683,3 +1683,132 @@ content assertions and the `buildSignalShape` unit test),
 typecheck and `wrangler deploy --dry-run` green. Next in the
 owner's queue: CF-10 (reliability layer; migrations renumber
 from 0015).
+
+### CF-15 — NUMBERS: automated number provisioning (built)
+
+Owner directive 2026-12-15 ("Napisz automatyzacje wykupywania
+numerow, podkrec aplikacje"): CORE now buys and renews its phone
+numbers itself. Provider of record is **Zadarma** — chosen over
+HaloNet/ACTIO/Twilio/Telnyx on the verified 2026-12-15 comparison
+(docs/CF14_TELEPHONY_HALONET_DESIGN.md): it is the only candidate
+with a real, free, documented order API
+(`/v1/direct_numbers/country|available|order|prolong|set_sip_id`)
+AND free on-net calls; HaloNet has no public API at all, Twilio
+sells no Polish geographic numbers and bills every leg. Version
+`0.15.0-cf15-numbers`, migration `0015_numbers.sql`.
+
+- **Signed egress, fifth class.** `callZadarmaApi` in
+  `src/egress.ts` (class `provider_api`; the egress_events CHECK
+  was rebuilt accordingly): fixed destination `zadarma` (host from
+  `ZADARMA_BASE_URL`, default api.zadarma.com), paths confined to
+  the documented `/v1/` set, audit-before-connect. The Zadarma
+  signature — base64 of the hex HMAC-SHA1 of
+  `path + query + md5(query)`, params sorted, PHP RFC1738
+  encoding — is computed inside the gateway; the secret
+  (`ZADARMA_API_KEY`/`ZADARMA_API_SECRET` Worker secrets) exists
+  nowhere else. MD5 is implemented in pure TypeScript
+  (`src/zadarma.ts`) because WebCrypto has none, and is
+  cross-checked against node:crypto in tests. Absent secrets =
+  blocked `unconfigured` before any connection.
+- **Orders are financial actions.** `src/numbers.ts`:
+  `number_orders` (order/prolong) settle exactly like tool calls —
+  created by `requestNumberOrder` under three rules: (1) approval
+  first by default (`telephony_settings.require_approval`, default
+  on) — the order parks as a `pending_approvals` row of the new
+  kind `number_order` (table rebuilt in 0015) and the approvals
+  resolver executes it exactly once; rejection closes it with no
+  provider call; (2) an optional monthly budget cap re-imposes
+  approval whenever an order's cost is unknown or would cross the
+  cap; (3) no double buys — dedupe on assigned numbers and open
+  orders, execution claims the row with a conditional UPDATE, and
+  number choice skips numbers the organization already holds.
+  With the gate relaxed, orders run through the core-events queue
+  (`number_order` message kind). Provider refusals settle the
+  order `failed` with the provider's own message.
+- **Automation.** `ensureCoreMainNumber` (the one CORE number),
+  `provisionNumberForPerson` (one `user_did` per person when
+  `auto_provision_users` is on), `scanNumberRenewals` (numbers
+  expiring within 7 days: a prolong order when `auto_renew` is on
+  — still through the same gates — or a named needs-attention list
+  when off), wired as the tenth DREAMS section `numbers`, plus
+  `syncNumbersFromProvider` reconciling the registry with the
+  provider account (adds/refreshes only, never deletes).
+  Bought numbers route to the organization's `sip_id` when set
+  (routing failure is a warning on the order, not a failed
+  purchase — the number exists). Registry: `phone_numbers` with
+  roles `core_main`/`user_did`/`unassigned`, provider payload kept
+  raw in `provider_json`.
+- **Surface.** Routes `GET /v1/core/numbers`, `PUT
+  /v1/core/numbers/settings`, `GET /v1/core/numbers/catalog`
+  (live destinations/available), `POST /v1/core/numbers/orders`,
+  `.../provision-person`, `.../sync`, `.../renew`. The PWA gained
+  a numbers panel next to telephony: provider status, registry,
+  orders, monthly known spend, expiring count, and the three
+  automation switches + budget + SIP target. The CF-12
+  `telephony_status` preset seed was corrected (it named a
+  nonexistent `HALONET_API_TOKEN`; now `ZADARMA_API_KEY`).
+- **Honest limits.** Live status `unverified_live`: no Zadarma
+  account/keys exist yet, so nothing has bought a real number;
+  tests run against a local fixture that VERIFIES the documented
+  signature with node:crypto (a wrong signer gets 401). Polish
+  numbers may require document verification at the provider — an
+  order can therefore land as connected-but-pending-verification
+  provider-side; the registry stores the provider payload raw
+  rather than paraphrasing it. The voice bridge itself (SIP/RTP)
+  remains CF-14 scope — CF-15 provisions numbers and routing, it
+  does not carry calls.
+Proof: 152/152 Miniflare tests (144 regression + 8 CF-15:
+signature vectors, unconfigured block, approval execute-once +
+dedupe, rejection, queue purchase + catalog, budget gate,
+renewal scan + prolong, sync + egress trail), typecheck green.
+Queue note: CF-10's migrations renumber from 0016 (0015 is taken
+by CF-15).
+
+### CF-16 — ADMIN: the owner's console (prompts + credential vault) (built)
+
+Owner directive 2026-12-15: expand the admin panel — improve the
+application by prompt from inside the panel, and a window to
+paste the Zadarma API keys. Version `0.16.0-cf16-admin`,
+migration `0016_admin.sql`. A new PWA view "Panel admina" carries
+both capabilities.
+
+- **Improvement prompts (src/admin.ts).** POST /v1/admin/prompts
+  records the owner's directive in `admin_prompts`; when a chat
+  model is configured, the existing router drafts an
+  implementation plan in Polish (status 'planned', provider and
+  model named on the row; no model → stays 'recorded' with an
+  honest note, the directive is never lost). The owner approves or
+  rejects in the panel. Approval executes NOTHING — the decide
+  response carries `executed: false` — it queues the directive
+  for the gated build pipeline (PROPOSE → REVIEW → TEST →
+  APPROVE → DEPLOY) that every CORE change goes through. A Worker
+  cannot rewrite or redeploy itself, and the panel says so in
+  plain Polish instead of pretending to self-modify.
+- **Credential vault (src/vault.ts).** PUT
+  /v1/admin/credentials/zadarma stores the pasted key pair in
+  `provider_credentials` encrypted with AES-GCM; the key is
+  derived per (organization, provider) by HKDF-SHA-256 from the
+  PEOPLE_HMAC_KEY Worker secret (domain salt 'core-vault-v1').
+  No PEOPLE_HMAC_KEY → the vault refuses (`vault_unconfigured`);
+  there is deliberately no fallback key for stored credentials.
+  Plaintext is never stored, logged, audited or returned — status
+  (GET) exposes only `configured`, the source and the key's last
+  4 characters; audits record the set/clear events with the key
+  tail only. DELETE removes the panel copy.
+- **One resolution order everywhere.** `resolveZadarmaCredentials`
+  (env secrets → vault → null) is now the single source the
+  egress gateway signs with; `zadarmaConfigured` became async and
+  organization-aware, and `numbersStatus` reports
+  `credential_source` ('env' | 'panel' | null). A wrong master
+  key or another organization's row resolves to unconfigured,
+  never to an error carrying material. Tests prove panel-stored
+  credentials drive a full fixture number purchase end-to-end,
+  with the fixture verifying the Zadarma signature of the
+  decrypted secret.
+Proof: 158/158 Miniflare tests (152 regression + 6 CF-16: vault
+roundtrip/refusals/precedence, panel-creds purchase, credentials
+API hygiene incl. audit metadata, prompts lifecycle with
+executed:false, scope gates, served admin shell), typecheck and
+wrangler dry-run green; SW shell cache bumped to
+`core-shell-v4-admin`. Queue note: CF-10's migrations renumber
+from 0017 (0015 = CF-15, 0016 = CF-16).

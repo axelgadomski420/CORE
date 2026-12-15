@@ -55,10 +55,14 @@ import {
   buildModelTaskPayload,
   callIntegration,
   callWorkersAiBinding,
+  callZadarmaApi,
   createModelPolicyDecision,
   deliverWebPush,
   fetchSourceRead,
 } from '../src/egress.js';
+import { buildZadarmaQuery, md5Hex, zadarmaSignature } from '../src/zadarma.js';
+import { executeNumberOrder, requestNumberOrder, scanNumberRenewals } from '../src/numbers.js';
+import { setZadarmaCredentials, clearZadarmaCredentials, resolveZadarmaCredentials, zadarmaCredentialStatus } from '../src/vault.js';
 import { buildCoreSystemPrompt } from '../src/core-models.js';
 import { dispatchMorningBriefs, expireDreamItems, processDreamChunk, runDreamsNight } from '../src/dreams.js';
 import { endCoreSession, extractSessionFacts, validateAgainstSchema, type CoreEventMessage } from '../src/core.js';
@@ -132,6 +136,14 @@ let githubLastAuthorization: string | undefined;
 let groqChatCount = 0;
 let groqLastAuthorization: string | undefined;
 let mistralChatCount = 0;
+// CF-15 fixture state: the Zadarma API stand-in. It VERIFIES the
+// documented signature (Authorization: key:base64(hex(hmac-sha1)))
+// with node:crypto before answering, so a broken signer in
+// src/zadarma.ts / src/egress.ts fails these tests end-to-end.
+let zadarmaOrderCount = 0;
+let zadarmaProlongCount = 0;
+let zadarmaRequestCount = 0;
+const zadarmaConnectedNumbers: string[] = [];
 let hooksEchoCount = 0;
 let hooksLastAuthorization: string | undefined;
 let hooksLastBody = '';
@@ -385,7 +397,7 @@ beforeAll(async () => {
         res.writeHead(pushStatusByPath.get(req.url ?? '') ?? pushResponseStatus);
         res.end();
       });
-    } else if (req.url?.startsWith('/groq/') || req.url?.startsWith('/mistral/') || req.url?.startsWith('/hooks/')) {
+    } else if (req.url?.startsWith('/groq/') || req.url?.startsWith('/mistral/') || req.url?.startsWith('/hooks/') || req.url?.startsWith('/zadarma/')) {
       // CF-11 fixture: Groq/Mistral chat completions, Groq Whisper
       // transcriptions and generic integration hooks. These routes
       // need the request body, so they collect it first.
@@ -459,6 +471,47 @@ beforeAll(async () => {
           mistralChatCount++;
           res.writeHead(200, { 'content-type': 'application/json' });
           res.end(JSON.stringify({ choices: [{ message: { role: 'assistant', content: 'mistral-fixture-reply' } }], usage: { prompt_tokens: 9, completion_tokens: 6 } }));
+        } else if (req.url?.startsWith('/zadarma/')) {
+          // CF-15 fixture: the Zadarma API. Signature is verified
+          // exactly as documented (params sorted by key,
+          // http_build_query RFC1738, base64 of the hex HMAC-SHA1 of
+          // path + query + md5(query)) — a wrong signer gets a 401.
+          zadarmaRequestCount++;
+          const zu = new URL(req.url, 'http://fixture.local');
+          const apiPath = zu.pathname.replace(/^\/zadarma/, '');
+          const rawParams = new URLSearchParams(req.method === 'GET' ? zu.search : bodyText);
+          const sorted = new URLSearchParams();
+          [...rawParams.keys()].sort().forEach((k) => sorted.set(k, rawParams.get(k) ?? ''));
+          const paramsStr = sorted.toString();
+          const md5 = createHash('md5').update(paramsStr).digest('hex');
+          const expected = 'test-zadarma-key:' + Buffer.from(createHmac('sha1', 'test-zadarma-secret').update(apiPath + paramsStr + md5).digest('hex')).toString('base64');
+          const json = (status: number, body: unknown): void => {
+            res.writeHead(status, { 'content-type': 'application/json' });
+            res.end(JSON.stringify(body));
+          };
+          if (req.headers.authorization !== expected) {
+            json(401, { status: 'error', message: 'Wrong signature (fixture)' });
+          } else if (apiPath === '/v1/info/balance/') {
+            json(200, { status: 'success', balance: 25.5, currency: 'USD' });
+          } else if (apiPath === '/v1/direct_numbers/country/') {
+            json(200, { status: 'success', info: [{ direction_id: 101, country: 'PL', description: 'Warszawa', monthly_fee: '2.00', currency: 'USD' }] });
+          } else if (apiPath === '/v1/direct_numbers/available/101/') {
+            json(200, { status: 'success', numbers: ['48221234567', '48221234568', '48221234569'] });
+          } else if (apiPath === '/v1/direct_numbers/order/') {
+            zadarmaOrderCount++;
+            const num = rawParams.get('number') ?? '';
+            if (!zadarmaConnectedNumbers.includes(num)) zadarmaConnectedNumbers.push(num);
+            json(200, { status: 'success', number: num });
+          } else if (apiPath === '/v1/direct_numbers/prolong/') {
+            zadarmaProlongCount++;
+            json(200, { status: 'success' });
+          } else if (apiPath === '/v1/direct_numbers/') {
+            json(200, { status: 'success', numbers: zadarmaConnectedNumbers.map((n) => ({ number: n })) });
+          } else if (apiPath === '/v1/direct_numbers/set_sip_id/') {
+            json(200, { status: 'success' });
+          } else {
+            json(404, { status: 'error', message: 'unknown method (fixture)' });
+          }
         } else if (req.url?.startsWith('/hooks/calendar.ics')) {
           // CF-12 preset fixture: a small static ICS feed (two
           // events, one all-day) for the calendar_ics preset test.
@@ -787,6 +840,12 @@ beforeAll(async () => {
             // CF-12: a resolvable secret NAME for the CRM preset test
             // (the registry stores names only; the value lives here).
             CRM_API_TOKEN: { type: 'text', value: 'test-crm-token' },
+            // CF-15: Zadarma telephony API against the local fixture
+            // (the fixture verifies the documented signature).
+            ZADARMA_API_KEY: { type: 'text', value: 'test-zadarma-key' },
+            PEOPLE_HMAC_KEY: { type: 'text', value: 'test-people-hmac-key-cf16-0123456789' },
+            ZADARMA_API_SECRET: { type: 'text', value: 'test-zadarma-secret' },
+            ZADARMA_BASE_URL: { type: 'text', value: `${fixtureBase}/zadarma` },
             ALLOW_PRIVATE_TARGETS: { type: 'text', value: 'true' },
             KRS_BASE_URL: { type: 'text', value: `${fixtureBase}/krsapi` },
             GDELT_BASE_URL: { type: 'text', value: `${fixtureBase}/gdelt` },
@@ -3172,7 +3231,7 @@ describe('CF audit (whole edition)', () => {
       const freshDb = await fresh.getD1Database('DB');
       const migrationsDir = join(appDir, 'migrations');
       const files = readdirSync(migrationsDir).filter((f) => f.endsWith('.sql')).sort();
-      expect(files.length).toBe(14);
+      expect(files.length).toBe(16); // CF-15 added 0015, CF-16 added 0016_admin.sql
       for (const file of files) {
         for (const statement of splitSqlStatements(readFileSync(join(migrationsDir, file), 'utf8'))) {
           await freshDb.prepare(statement).run();
@@ -5006,7 +5065,7 @@ describe('CF-9 DREAMS + Mission Control + PWA + approvals', () => {
     }) as unknown as D1Database;
     const failed = await processDreamChunk({ ...envDream(), DB: badDb } as Env, { organizationId: 'org-c', runId, section: 'people', now: NIGHT });
     expect(failed.status).toBe('failed');
-    for (const section of ['memory', 'failures', 'forecasts', 'budgets', 'integrations', 'audit', 'retention'] as const) {
+    for (const section of ['memory', 'failures', 'forecasts', 'budgets', 'integrations', 'audit', 'numbers', 'retention'] as const) { // 'numbers' added by CF-15
       await processDreamChunk(envDream(), { organizationId: 'org-c', runId, section, now: NIGHT });
     }
     run = await db.prepare('SELECT sections_json, status FROM dream_runs WHERE id = ?').bind(runId).first<{ sections_json: string; status: string }>();
@@ -5560,12 +5619,13 @@ describe('CORE CF-12 (improvement package)', () => {
     const items = list.body['items'] as Record<string, any>[];
     expect(items.map((i) => i['preset_key']).sort()).toEqual(['calendar_ics', 'crm_generic', 'telephony_status']);
     const tel = items.find((i) => i['preset_key'] === 'telephony_status')!;
-    expect(tel['required_secrets']).toContain('HALONET_API_TOKEN');
+    // CF-15 corrected the seed: the HALONET_API_TOKEN secret never existed.
+    expect(tel['required_secrets']).toContain('ZADARMA_API_KEY');
 
     const telAct = await api('/v1/core/presets/telephony_status/activate', KEY12_A, { method: 'POST', body: '{}' });
     expect(telAct.status).toBe(201);
     expect(telAct.body['configuration_status']).toBe('unconfigured');
-    expect(telAct.body['missing_requirements'] as string[]).toContain('HALONET_API_TOKEN');
+    expect(telAct.body['missing_requirements'] as string[]).toContain('ZADARMA_API_KEY');
     const telIntegration = telAct.body['integration'] as Record<string, unknown>;
     expect(telIntegration['status']).toBe('unconfigured');
     const telCall = await api(`/v1/core/integrations/${String(telIntegration['id'])}/call`, KEY12_A, { method: 'POST', body: JSON.stringify({ params: {} }) });
@@ -5638,7 +5698,7 @@ describe('CF-13 LUMEN (visual identity layer)', () => {
     const icon = await (await worker.fetch('http://radar.local/icon.svg')).text();
     expect(icon).toContain('polyline');
     const sw = await (await worker.fetch('http://radar.local/sw.js')).text();
-    expect(sw).toContain('core-shell-v3-lumen');
+    expect(sw).toContain('core-shell-v4-admin'); // CF-16 bumped the shell cache for the admin view
   }, 60_000);
 
   it('buildSignalShape: seeded Mission Control data draws a real deterministic line; no data stays flat', async () => {
@@ -5701,5 +5761,359 @@ describe('CF-13 LUMEN (visual identity layer)', () => {
     expect(new Set(empty.points).size).toBe(1);
     expect(empty.points[0]).toBe(0.5);
     expect(buildSignalShape(null).hasData).toBe(false);
+  }, 60_000);
+});
+
+// ============================================================ CF-15
+// NUMBERS — automated phone-number provisioning (owner directive
+// 2026-12-15). Provider of record: Zadarma (real order API + free
+// on-net calls; HaloNet has no API). The fixture verifies the
+// documented Zadarma signature with node:crypto, so the whole path
+// — signer (src/zadarma.ts), signed egress op (provider_api), the
+// approval gate, the queue consumer, dedupe, the budget gate and
+// the renewal scan — is exercised end-to-end. No real provider, no
+// real spend.
+describe('CORE CF-15 (numbers: automated provisioning)', () => {
+  const KEY15 = 'rdr_15150001.secret-cf15-0123456789abcdef0123';
+  beforeAll(async () => {
+    await seedKey(KEY15, 'org-a', ['core:read', 'core:write', 'brain:memory:read']);
+  });
+  const env15 = (extra: Record<string, unknown> = {}): Env =>
+    ({
+      DB: db,
+      ALLOW_PRIVATE_TARGETS: 'true',
+      ZADARMA_API_KEY: 'test-zadarma-key',
+      ZADARMA_API_SECRET: 'test-zadarma-secret',
+      ZADARMA_BASE_URL: `${fixtureBase}/zadarma`,
+      ...extra,
+    }) as unknown as Env;
+  const fakeBatch15 = (messages: CoreEventMessage[]): MessageBatch<CoreEventMessage> =>
+    ({
+      queue: 'core-events-queue',
+      messages: messages.map((body) => ({
+        id: crypto.randomUUID(),
+        timestamp: new Date(),
+        body,
+        attempts: 1,
+        ack() {},
+        retry() {},
+      })),
+    }) as unknown as MessageBatch<CoreEventMessage>;
+
+  it('md5 + Zadarma signature match the documented algorithm (node:crypto vectors)', async () => {
+    for (const sample of ['', 'abc', 'from=2026-01-01&to=2026-01-31', 'zażółć gęślą jaźń 1234567890'.repeat(9)]) {
+      expect(md5Hex(sample)).toBe(createHash('md5').update(sample).digest('hex'));
+    }
+    const params = { number: '48221234567', months: '1' };
+    const query = buildZadarmaQuery(params);
+    expect(query).toBe('months=1&number=48221234567');
+    const expected =
+      'test-zadarma-key:' +
+      Buffer.from(createHmac('sha1', 'test-zadarma-secret').update('/v1/direct_numbers/order/' + query + createHash('md5').update(query).digest('hex')).digest('hex')).toString('base64');
+    const sign = await zadarmaSignature('test-zadarma-secret', '/v1/direct_numbers/order/', query);
+    expect(`test-zadarma-key:${sign}`).toBe(expected);
+  });
+
+  it('unconfigured: without the secrets the egress op blocks before connecting and an order settles failed/unconfigured', async () => {
+    const bare = env15({ ZADARMA_API_KEY: undefined, ZADARMA_API_SECRET: undefined });
+    const before = zadarmaRequestCount;
+    const err = await callZadarmaApi(bare, { organizationId: 'org-a', actorType: 'system', actorId: 'cf15-test', purpose: 'telephony_numbers' }, { method: 'GET', path: '/v1/info/balance/', params: {} }).catch(
+      (e: unknown) => e,
+    );
+    expect(err).toMatchObject({ code: 'unconfigured' });
+    expect(zadarmaRequestCount).toBe(before);
+    const blocked = await db
+      .prepare("SELECT * FROM egress_events WHERE egress_class = 'provider_api' AND outcome = 'blocked' AND error_code = 'unconfigured' ORDER BY created_at DESC LIMIT 1")
+      .first<Record<string, unknown>>();
+    expect(blocked).not.toBeNull();
+
+    // Settings with the approval gate OFF, then an order created and
+    // executed against the secret-less env: it settles failed with
+    // the honest reason and the provider is never contacted.
+    await db
+      .prepare(
+        `INSERT INTO telephony_settings (organization_id, provider, country, require_approval, auto_provision_users, auto_renew, monthly_budget_minor, currency, sip_id, created_at, updated_at)
+         VALUES ('org-cf15-unconf', 'zadarma', 'PL', 0, 0, 0, NULL, 'PLN', NULL, '2026-12-15T00:00:00.000Z', '2026-12-15T00:00:00.000Z')`,
+      )
+      .run();
+    const created = await requestNumberOrder(bare, 'org-cf15-unconf', { kind: 'order', role: 'core_main', actorId: 'cf15-test' });
+    expect(created.outcome).toBe('queued');
+    const orderId = String((created as { order: Record<string, unknown> }).order['id']);
+    const settled = await executeNumberOrder(bare, orderId, 'cf15-test');
+    expect(settled.status).toBe('failed');
+    expect(settled.error).toContain('unconfigured');
+    expect(zadarmaRequestCount).toBe(before);
+    const status = await api('/v1/core/numbers', KEY15);
+    expect(status.body['provider']).toBe('zadarma');
+  }, 60_000);
+
+  it('approval flow: the main number parks for approval, executes exactly once on approve, and dedupe blocks a second buy', async () => {
+    const created = await api('/v1/core/numbers/orders', KEY15, { method: 'POST', body: JSON.stringify({ role: 'core_main' }) });
+    expect(created.status).toBe(201);
+    expect(created.body['outcome']).toBe('pending_approval');
+    const approvalId = String(created.body['approval_id']);
+    const ordersBefore = zadarmaOrderCount;
+
+    const list = await api('/v1/approvals', KEY15);
+    const entry = (list.body['items'] as Record<string, unknown>[]).find((i) => i['id'] === approvalId);
+    expect(entry).toBeDefined();
+    expect(entry!['kind']).toBe('number_order');
+
+    const resolved = await api(`/v1/approvals/${approvalId}/resolve`, KEY15, { method: 'POST', body: JSON.stringify({ decision: 'approved' }) });
+    expect(resolved.status).toBe(200);
+    expect(resolved.body['executed']).toBe(true);
+    expect(zadarmaOrderCount).toBe(ordersBefore + 1);
+
+    const numbers = await api('/v1/core/numbers', KEY15);
+    const main = (numbers.body['numbers'] as Record<string, unknown>[]).find((n) => n['role'] === 'core_main');
+    expect(main).toBeDefined();
+    expect(main!['number']).toBe('48221234567');
+    expect(main!['status']).toBe('active');
+    expect(main!['monthly_minor']).toBe(200);
+
+    // Dedupe: asking again returns the assigned number, no new order.
+    const again = await api('/v1/core/numbers/orders', KEY15, { method: 'POST', body: JSON.stringify({ role: 'core_main' }) });
+    expect(again.status).toBe(200);
+    expect(again.body['outcome']).toBe('already_assigned');
+    expect(zadarmaOrderCount).toBe(ordersBefore + 1);
+  }, 60_000);
+
+  it('rejection closes the order without any provider call', async () => {
+    const created = await api('/v1/core/numbers/orders', KEY15, { method: 'POST', body: JSON.stringify({ role: 'user_did', person_id: 'person-reject' }) });
+    expect(created.body['outcome']).toBe('pending_approval');
+    const approvalId = String(created.body['approval_id']);
+    const orderId = String((created.body['order'] as Record<string, unknown>)['id']);
+    const ordersBefore = zadarmaOrderCount;
+    const resolved = await api(`/v1/approvals/${approvalId}/resolve`, KEY15, { method: 'POST', body: JSON.stringify({ decision: 'rejected' }) });
+    expect(resolved.body['executed']).toBe(false);
+    const row = await db.prepare('SELECT status FROM number_orders WHERE id = ?').bind(orderId).first<{ status: string }>();
+    expect(row?.status).toBe('rejected');
+    expect(zadarmaOrderCount).toBe(ordersBefore);
+  }, 60_000);
+
+  it('relaxed gate: with approval off, a user number is bought through the queue consumer; catalog reads live provider data', async () => {
+    const put = await api('/v1/core/numbers/settings', KEY15, { method: 'PUT', body: JSON.stringify({ require_approval: false }) });
+    expect(put.status).toBe(200);
+    expect((put.body['settings'] as Record<string, unknown>)['require_approval']).toBe(false);
+
+    const catalog = await api('/v1/core/numbers/catalog?country=PL&direction=101', KEY15);
+    expect(catalog.status).toBe(200);
+    expect((catalog.body['destinations'] as unknown[]).length).toBe(1);
+    expect(catalog.body['available']).toContain('48221234568');
+
+    const created = await api('/v1/core/numbers/orders', KEY15, { method: 'POST', body: JSON.stringify({ role: 'user_did', person_id: 'person-y' }) });
+    expect(created.status).toBe(201);
+    expect(created.body['outcome']).toBe('queued');
+    const orderId = String((created.body['order'] as Record<string, unknown>)['id']);
+    await handleCoreEventsBatch(env15(), fakeBatch15([{ kind: 'number_order', organization_id: 'org-a', order_id: orderId }]));
+    const row = await db.prepare('SELECT status, number FROM number_orders WHERE id = ?').bind(orderId).first<{ status: string; number: string }>();
+    expect(row?.status).toBe('done');
+    const assigned = await db
+      .prepare("SELECT number FROM phone_numbers WHERE organization_id = 'org-a' AND role = 'user_did' AND person_id = 'person-y'")
+      .first<{ number: string }>();
+    expect(assigned?.number).toBe('48221234568');
+    // Redelivery is safe: executing the same order again changes nothing.
+    const ordersBefore = zadarmaOrderCount;
+    const again = await executeNumberOrder(env15(), orderId, 'cf15-test');
+    expect(again.status).toBe('done');
+    expect(zadarmaOrderCount).toBe(ordersBefore);
+  }, 60_000);
+
+  it('budget gate: a monthly cap re-imposes approval even when the gate is relaxed', async () => {
+    const put = await api('/v1/core/numbers/settings', KEY15, { method: 'PUT', body: JSON.stringify({ monthly_budget_minor: 100 }) });
+    expect(put.status).toBe(200);
+    const created = await api('/v1/core/numbers/orders', KEY15, { method: 'POST', body: JSON.stringify({ role: 'user_did', person_id: 'person-budget' }) });
+    expect(created.body['outcome']).toBe('pending_approval');
+    const detail = await db
+      .prepare('SELECT detail_json FROM pending_approvals WHERE id = ?')
+      .bind(String(created.body['approval_id']))
+      .first<{ detail_json: string }>();
+    expect((JSON.parse(detail!.detail_json) as Record<string, unknown>)['budget_forced']).toBe(true);
+    // Clean the parked approval up so later suites see a tidy queue.
+    await api(`/v1/approvals/${String(created.body['approval_id'])}/resolve`, KEY15, { method: 'POST', body: JSON.stringify({ decision: 'rejected' }) });
+    await api('/v1/core/numbers/settings', KEY15, { method: 'PUT', body: JSON.stringify({ monthly_budget_minor: null }) });
+  }, 60_000);
+
+  it('renewals: the scan reports expiring numbers, and with auto_renew it prolongs through an order', async () => {
+    const soon = new Date(Date.now() + 24 * 3_600_000).toISOString();
+    await db
+      .prepare(
+        `INSERT INTO phone_numbers (id, organization_id, provider, number, role, person_id, status, monthly_minor, currency, sip_id, period_end, provider_json, created_at, updated_at)
+         VALUES (?, 'org-a', 'zadarma', '48221234569', 'user_did', 'person-renew', 'active', 200, 'USD', NULL, ?, '{}', '2026-12-15T00:00:00.000Z', '2026-12-15T00:00:00.000Z')`,
+      )
+      .bind(crypto.randomUUID(), soon)
+      .run();
+    const off = await scanNumberRenewals(env15(), 'org-a');
+    expect(off.expiring).toBeGreaterThanOrEqual(1);
+    expect(off.renewal_orders_created).toBe(0);
+    expect(off.needs_attention.length).toBeGreaterThanOrEqual(1);
+
+    await api('/v1/core/numbers/settings', KEY15, { method: 'PUT', body: JSON.stringify({ auto_renew: true }) });
+    const on = await scanNumberRenewals(env15(), 'org-a');
+    expect(on.renewal_orders_created).toBe(1);
+    const order = await db
+      .prepare("SELECT id FROM number_orders WHERE organization_id = 'org-a' AND kind = 'prolong' AND status = 'queued' ORDER BY created_at DESC LIMIT 1")
+      .first<{ id: string }>();
+    expect(order).not.toBeNull();
+    const prolongsBefore = zadarmaProlongCount;
+    await handleCoreEventsBatch(env15(), fakeBatch15([{ kind: 'number_order', organization_id: 'org-a', order_id: order!.id }]));
+    expect(zadarmaProlongCount).toBe(prolongsBefore + 1);
+    const after = await db.prepare("SELECT period_end FROM phone_numbers WHERE number = '48221234569'").first<{ period_end: string }>();
+    expect(after!.period_end > soon).toBe(true);
+  }, 60_000);
+
+  it('sync imports the provider account state; egress trail shows provider_api rows', async () => {
+    const sync = await api('/v1/core/numbers/sync', KEY15, { method: 'POST', body: '{}' });
+    expect(sync.status).toBe(200);
+    expect(sync.body['total_reported']).toBe(zadarmaConnectedNumbers.length);
+    const events = await db
+      .prepare("SELECT COUNT(*) AS c FROM egress_events WHERE egress_class = 'provider_api' AND destination_id = 'zadarma' AND outcome = 'completed'")
+      .first<{ c: number }>();
+    expect(events!.c).toBeGreaterThan(0);
+    const audit = await db.prepare("SELECT COUNT(*) AS c FROM audit_logs WHERE action = 'numbers.order_executed'").first<{ c: number }>();
+    expect(audit!.c).toBeGreaterThanOrEqual(2);
+  }, 60_000);
+});
+
+// ============================================================ CF-16
+// ADMIN — the owner's console: improvement prompts (recorded,
+// planned by a model when configured, decided by the owner;
+// approval executes NOTHING) and the Zadarma credential vault
+// (AES-GCM under an HKDF key derived from PEOPLE_HMAC_KEY; env
+// secrets keep precedence; plaintext never stored or returned).
+describe('CORE CF-16 (admin console: prompts + credential vault)', () => {
+  const KEY16 = 'rdr_16160001.secret-cf16-0123456789abcdef0123';
+  const KEY16_RO = 'rdr_16160002.secret-cf16ro-0123456789abcdef01';
+  beforeAll(async () => {
+    await seedKey(KEY16, 'org-a', ['core:read', 'core:write', 'brain:memory:read']);
+    await seedKey(KEY16_RO, 'org-a', ['core:read']);
+  });
+  const env16 = (extra: Record<string, unknown> = {}): Env =>
+    ({
+      DB: db,
+      ALLOW_PRIVATE_TARGETS: 'true',
+      PEOPLE_HMAC_KEY: 'test-people-hmac-key-cf16-0123456789',
+      ZADARMA_BASE_URL: `${fixtureBase}/zadarma`,
+      ...extra,
+    }) as unknown as Env;
+
+  it('vault: without PEOPLE_HMAC_KEY nothing is stored; with it, credentials encrypt, resolve, and clear', async () => {
+    const noKey = await setZadarmaCredentials(env16({ PEOPLE_HMAC_KEY: undefined }), 'org-vault', 'test', { apiKey: 'vaultkey1234', apiSecret: 'vaultsecret1234' });
+    expect(noKey.ok).toBe(false);
+    if (!noKey.ok) expect(noKey.code).toBe('vault_unconfigured');
+    const rowAfterRefusal = await db.prepare("SELECT COUNT(*) AS n FROM provider_credentials WHERE organization_id = 'org-vault'").first<{ n: number }>();
+    expect(rowAfterRefusal!.n).toBe(0);
+
+    const set = await setZadarmaCredentials(env16(), 'org-vault', 'test', { apiKey: 'vaultkey1234', apiSecret: 'vaultsecret1234' });
+    expect(set.ok).toBe(true);
+    const row = await db.prepare("SELECT ciphertext, key_last4 FROM provider_credentials WHERE organization_id = 'org-vault'").first<{ ciphertext: string; key_last4: string }>();
+    expect(row!.key_last4).toBe('1234');
+    expect(row!.ciphertext).not.toContain('vaultsecret1234');
+    expect(row!.ciphertext).not.toContain('vaultkey1234');
+
+    const resolved = await resolveZadarmaCredentials(env16(), 'org-vault');
+    expect(resolved).toMatchObject({ apiKey: 'vaultkey1234', apiSecret: 'vaultsecret1234', source: 'panel' });
+    // A different master key cannot decrypt the row.
+    const wrongKey = await resolveZadarmaCredentials(env16({ PEOPLE_HMAC_KEY: 'another-master-key' }), 'org-vault');
+    expect(wrongKey).toBeNull();
+    // Another organization cannot resolve org-vault's credentials.
+    const otherOrg = await resolveZadarmaCredentials(env16(), 'org-other');
+    expect(otherOrg).toBeNull();
+    // Env secrets take precedence over the vault.
+    const envFirst = await resolveZadarmaCredentials(env16({ ZADARMA_API_KEY: 'envkey9999', ZADARMA_API_SECRET: 'envsecret9999' }), 'org-vault');
+    expect(envFirst).toMatchObject({ source: 'env', apiKey: 'envkey9999' });
+
+    const cleared = await clearZadarmaCredentials(env16(), 'org-vault', 'test');
+    expect(cleared.removed).toBe(true);
+    expect(await resolveZadarmaCredentials(env16(), 'org-vault')).toBeNull();
+  }, 60_000);
+
+  it('panel credentials drive a real (fixture) number order end-to-end', async () => {
+    const env = env16(); // no env Zadarma secrets — the vault is the only source
+    const set = await setZadarmaCredentials(env, 'org-panel', 'test', { apiKey: 'test-zadarma-key', apiSecret: 'test-zadarma-secret' });
+    expect(set.ok).toBe(true);
+    await db.prepare(
+      "INSERT INTO telephony_settings (organization_id, provider, country, require_approval, auto_provision_users, auto_renew, monthly_budget_minor, currency, sip_id, created_at, updated_at) VALUES ('org-panel', 'zadarma', 'PL', 0, 0, 0, NULL, 'PLN', NULL, '2026-12-15T00:00:00.000Z', '2026-12-15T00:00:00.000Z')",
+    ).run();
+    const before = zadarmaOrderCount;
+    const outcome = await requestNumberOrder(env, 'org-panel', { kind: 'order', role: 'core_main', actorId: 'test' });
+    expect(outcome.outcome).toBe('queued');
+    const done = await executeNumberOrder(env, (outcome.order as { id: string }).id, 'cf16-test');
+    expect(done.status).toBe('done');
+    expect(zadarmaOrderCount).toBe(before + 1);
+    const num = await db.prepare("SELECT number, status FROM phone_numbers WHERE organization_id = 'org-panel'").first<{ number: string; status: string }>();
+    expect(num!.status).toBe('active');
+  }, 60_000);
+
+  it('credentials API: status never leaks values; PUT stores encrypted; env source wins in the worker env', async () => {
+    const status = await api('/v1/admin/credentials/zadarma', KEY16);
+    expect(status.status).toBe(200);
+    expect(status.body['configured']).toBe(true);
+    expect(status.body['source']).toBe('env'); // worker bindings carry the env secrets
+    expect(JSON.stringify(status.body)).not.toContain('test-zadarma-secret');
+
+    const put = await api('/v1/admin/credentials/zadarma', KEY16, { method: 'PUT', body: JSON.stringify({ api_key: 'panelkey7777', api_secret: 'panelsecret7777' }) });
+    expect(put.status).toBe(200);
+    expect(put.body['key_last4']).toBe('7777');
+    expect(JSON.stringify(put.body)).not.toContain('panelsecret7777');
+    const row = await db.prepare("SELECT ciphertext FROM provider_credentials WHERE organization_id = 'org-a' AND provider = 'zadarma'").first<{ ciphertext: string }>();
+    expect(row).not.toBeNull();
+    expect(row!.ciphertext).not.toContain('panelsecret7777');
+    const audit = await db.prepare("SELECT metadata FROM audit_logs WHERE action = 'admin.credentials_set' ORDER BY seq DESC LIMIT 1").first<{ metadata: string }>();
+    expect(audit!.metadata).not.toContain('panelsecret7777');
+    expect(audit!.metadata).not.toContain('panelkey7777');
+
+    const del = await api('/v1/admin/credentials/zadarma', KEY16, { method: 'DELETE' });
+    expect(del.status).toBe(200);
+    expect(del.body['removed']).toBe(true);
+  }, 60_000);
+
+  it('prompts API: a directive is recorded, listed, and a decision executes nothing', async () => {
+    const post = await api('/v1/admin/prompts', KEY16, { method: 'POST', body: JSON.stringify({ prompt: 'Dodaj eksport CSV w Mission Control' }) });
+    expect(post.status).toBe(201);
+    const prompt = post.body['prompt'] as Record<string, unknown>;
+    expect(prompt['prompt']).toBe('Dodaj eksport CSV w Mission Control');
+    expect(['recorded', 'planned']).toContain(prompt['status']);
+    if (prompt['status'] === 'planned') {
+      expect(String(prompt['plan']).length).toBeGreaterThan(0);
+      expect(prompt['provider']).toBeTruthy();
+    }
+    const list = await api('/v1/admin/prompts', KEY16);
+    expect((list.body['prompts'] as Record<string, unknown>[]).some((p) => p['id'] === prompt['id'])).toBe(true);
+
+    const decide = await api(`/v1/admin/prompts/${String(prompt['id'])}/decide`, KEY16, { method: 'POST', body: JSON.stringify({ decision: 'approved' }) });
+    expect(decide.status).toBe(200);
+    expect(decide.body['executed']).toBe(false);
+    expect((decide.body['prompt'] as Record<string, unknown>)['status']).toBe('approved');
+    // Deciding twice is idempotent and still executes nothing.
+    const again = await api(`/v1/admin/prompts/${String(prompt['id'])}/decide`, KEY16, { method: 'POST', body: JSON.stringify({ decision: 'rejected' }) });
+    expect((again.body['prompt'] as Record<string, unknown>)['status']).toBe('approved');
+
+    const short = await api('/v1/admin/prompts', KEY16, { method: 'POST', body: JSON.stringify({ prompt: 'x' }) });
+    expect(short.status).toBe(400);
+  }, 120_000);
+
+  it('the PWA serves the admin view: prompt console and the Zadarma paste window', async () => {
+    const worker = await mf.getWorker();
+    const home = await worker.fetch('http://radar.local/');
+    const html = await home.text();
+    expect(html).toContain('data-view="admin"');
+    expect(html).toContain('id="view-admin"');
+    expect(html).toContain('id="adminPrompt"');
+    expect(html).toContain('id="zadarmaKey"');
+    expect(html).toContain('id="zadarmaSecret"');
+    const appJs = await (await worker.fetch('http://radar.local/app.js')).text();
+    expect(appJs).toContain('refreshAdmin');
+    expect(appJs).toContain('/v1/admin/prompts');
+    expect(appJs).toContain('/v1/admin/credentials/zadarma');
+  }, 60_000);
+
+  it('admin routes require the core scopes', async () => {
+    const readOnly = await api('/v1/admin/prompts', KEY16_RO); // core:read only
+    expect(readOnly.status).toBe(200);
+    const writeDenied = await api('/v1/admin/prompts', KEY16_RO, { method: 'POST', body: JSON.stringify({ prompt: 'próba bez zakresu zapisu' }) });
+    expect(writeDenied.status).toBe(403);
+    const credWriteDenied = await api('/v1/admin/credentials/zadarma', KEY16_RO, { method: 'PUT', body: JSON.stringify({ api_key: 'abcd1234', api_secret: 'efgh5678' }) });
+    expect(credWriteDenied.status).toBe(403);
   }, 60_000);
 });

@@ -9,6 +9,7 @@ import { fanOutPushEvent, getQueueBudget } from './pushqueue.js';
 import { getPushConfig } from './push.js';
 import { PROPOSAL_EVIDENCE_THRESHOLD } from './learning.js';
 import { runRetention } from './retention.js';
+import { scanNumberRenewals } from './numbers.js';
 import { getWriteBudget } from './governor.js';
 import type { Env } from './providers.js';
 
@@ -54,6 +55,13 @@ export const DREAM_SECTIONS = [
   'integrations',
   'audit',
   'alerts',
+  // CF-15: numbers — the renewal scan for phone numbers whose paid
+  // period ends within the window. With auto_renew on it creates
+  // prolong orders (which still pass the approval/budget gates in
+  // src/numbers.ts); with it off it only reports the expiring
+  // numbers as needing a human decision. It never buys anything by
+  // itself beyond what the organization's own settings allow.
+  'numbers',
   // CF-12: retention — the one section that DOES delete, under
   // the strict rules of src/retention.ts (never the newest
   // snapshot of a target, never an open session's turns, never
@@ -692,6 +700,19 @@ async function sectionRetention(ctx: SectionCtx): Promise<SectionResult> {
   };
 }
 
+async function sectionNumbers(ctx: SectionCtx): Promise<SectionResult> {
+  const { env, organizationId, now } = ctx;
+  const scan = await scanNumberRenewals(env, organizationId, now);
+  return {
+    status: 'ok',
+    proposals_created: 0,
+    expiring_numbers: scan.expiring,
+    renewal_orders_created: scan.renewal_orders_created,
+    needs_attention: scan.needs_attention.length,
+    provider_configured: scan.provider_configured,
+  };
+}
+
 const SECTION_FNS: Record<DreamSection, (ctx: SectionCtx) => Promise<SectionResult>> = {
   memory: sectionMemory,
   people: sectionPeople,
@@ -701,6 +722,7 @@ const SECTION_FNS: Record<DreamSection, (ctx: SectionCtx) => Promise<SectionResu
   integrations: sectionIntegrations,
   audit: sectionAudit,
   alerts: sectionAlerts,
+  numbers: sectionNumbers,
   retention: sectionRetention,
 };
 

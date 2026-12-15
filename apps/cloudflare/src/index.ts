@@ -98,6 +98,22 @@ import {
   type CoreMinutePackRow,
 } from './core.js';
 import { handleCoreEventsBatch } from './corequeue.js';
+import {
+  ensureCoreMainNumber,
+  getTelephonySettings,
+  listNumberOrders,
+  listPhoneNumbers,
+  numbersStatus,
+  provisionNumberForPerson,
+  requestNumberOrder,
+  scanNumberRenewals,
+  syncNumbersFromProvider,
+  updateTelephonySettings,
+  zadarmaClient,
+  zadarmaConfigured,
+} from './numbers.js';
+import { submitAdminPrompt, listAdminPrompts, decideAdminPrompt } from './admin.js';
+import { setZadarmaCredentials, clearZadarmaCredentials, zadarmaCredentialStatus } from './vault.js';
 import { chatProviderStatus } from './core-models.js';
 import { getWriteBudget, wrapEnvDb } from './governor.js';
 import { activatePreset, listPresets, presetMissingRequirements, type CorePresetRow } from './presets.js';
@@ -1433,6 +1449,135 @@ async function handleFetch(req: Request, env: Env, ctx?: ExecutionContext): Prom
         integrations: tels.map(integrationDto),
         recent_calls: calls.map(toolCallDto),
       });
+    }
+
+    // ---------------------------------------------------------- CF-15 NUMBERS (Zadarma provisioning)
+    // Automated number buying: registry + settings + orders. An
+    // order is a financial action — by default it parks in
+    // pending_approvals (kind 'number_order') and executes once on
+    // approval; execution itself runs through the core-events
+    // queue or the approval resolver, never inline here.
+    if (path === '/v1/core/numbers' && method === 'GET') {
+      const { key } = await requireBrain(env, req, 'core:read');
+      return json(await numbersStatus(env, key.organizationId));
+    }
+    if (path === '/v1/core/numbers/settings' && method === 'PUT') {
+      const { key } = await requireBrain(env, req, 'core:write');
+      const body = (await req.json().catch(() => ({}))) as Record<string, unknown>;
+      const settings = await updateTelephonySettings(db, key, body);
+      return json({ settings });
+    }
+    if (path === '/v1/core/numbers/catalog' && method === 'GET') {
+      const { key } = await requireBrain(env, req, 'core:read');
+      if (!(await zadarmaConfigured(env, key.organizationId))) {
+        return json({ status: 'unconfigured', destinations: [], available: [], note: 'Zadarma API credentials are not set — the catalog is empty because there is no provider to ask.' });
+      }
+      const settings = await getTelephonySettings(db, key.organizationId);
+      const country = url.searchParams.get('country') ?? settings.country;
+      const direction = url.searchParams.get('direction');
+      const client = zadarmaClient(env, { organizationId: key.organizationId, actorId: key.keyId, actorType: 'api_key' });
+      const destinations = await client.destinations(country);
+      const available = direction ? await client.available(direction, url.searchParams.get('mask') ?? undefined) : [];
+      return json({ status: 'configured', country, destinations, available });
+    }
+    if (path === '/v1/core/numbers/orders' && method === 'GET') {
+      const { key } = await requireBrain(env, req, 'core:read');
+      return json({ orders: await listNumberOrders(db, key.organizationId), numbers: await listPhoneNumbers(db, key.organizationId) });
+    }
+    if (path === '/v1/core/numbers/orders' && method === 'POST') {
+      const { key } = await requireBrain(env, req, 'core:write');
+      if (!(await zadarmaConfigured(env, key.organizationId))) {
+        throw new HttpError(409, 'telephony_unconfigured', 'Zadarma API credentials are not set (Worker secrets or the admin-panel vault) — no order can be created or executed');
+      }
+      const body = (await req.json().catch(() => ({}))) as Record<string, unknown>;
+      const role = body['role'] === 'user_did' ? 'user_did' : body['role'] === 'core_main' ? 'core_main' : null;
+      const personId = typeof body['person_id'] === 'string' ? body['person_id'] : null;
+      if (role === 'user_did' && !personId) {
+        throw new HttpError(400, 'invalid_request', 'role user_did requires person_id');
+      }
+      const outcome =
+        role === 'core_main'
+          ? await ensureCoreMainNumber(env, key.organizationId, key.keyId)
+          : role === 'user_did'
+            ? await requestNumberOrder(env, key.organizationId, { kind: 'order', role, personId, directionId: typeof body['direction_id'] === 'string' ? body['direction_id'] : null, number: typeof body['number'] === 'string' ? body['number'] : null, months: typeof body['months'] === 'number' ? body['months'] : undefined, actorId: key.keyId })
+            : await requestNumberOrder(env, key.organizationId, {
+                kind: 'order',
+                role: 'core_main',
+                directionId: typeof body['direction_id'] === 'string' ? body['direction_id'] : null,
+                number: typeof body['number'] === 'string' ? body['number'] : null,
+                months: typeof body['months'] === 'number' ? body['months'] : undefined,
+                actorId: key.keyId,
+              });
+      return json(outcome, outcome.outcome === 'pending_approval' || outcome.outcome === 'queued' ? 201 : 200);
+    }
+    if (path === '/v1/core/numbers/provision-person' && method === 'POST') {
+      const { key } = await requireBrain(env, req, 'core:write');
+      const body = (await req.json().catch(() => ({}))) as Record<string, unknown>;
+      const personId = typeof body['person_id'] === 'string' ? body['person_id'] : null;
+      if (!personId) throw new HttpError(400, 'invalid_request', 'person_id is required');
+      const outcome = await provisionNumberForPerson(env, key.organizationId, personId, key.keyId);
+      return json(outcome, outcome.outcome === 'queued' || outcome.outcome === 'pending_approval' ? 201 : 200);
+    }
+    if (path === '/v1/core/numbers/sync' && method === 'POST') {
+      const { key } = await requireBrain(env, req, 'core:write');
+      if (!(await zadarmaConfigured(env, key.organizationId))) {
+        throw new HttpError(409, 'telephony_unconfigured', 'Zadarma API credentials are not set — there is no provider account to sync from');
+      }
+      const result = await syncNumbersFromProvider(env, key.organizationId, key.keyId);
+      return json(result);
+    }
+    if (path === '/v1/core/numbers/renew' && method === 'POST') {
+      const { key } = await requireBrain(env, req, 'core:write');
+      const scan = await scanNumberRenewals(env, key.organizationId);
+      return json(scan);
+    }
+
+    // ---------------------------------------------------------- CF-16 ADMIN
+    // The owner's console: improvement prompts (recorded, planned
+    // by a model when configured, decided by the owner — approval
+    // executes NOTHING, it queues the directive for the gated
+    // build pipeline) and the Zadarma credential vault (values
+    // encrypted at rest in src/vault.ts, never returned).
+    if (path === '/v1/admin/prompts' && method === 'GET') {
+      const { key } = await requireBrain(env, req, 'core:read');
+      return json({ prompts: await listAdminPrompts(env, key.organizationId) });
+    }
+    if (path === '/v1/admin/prompts' && method === 'POST') {
+      const { key } = await requireBrain(env, req, 'core:write');
+      const body = (await req.json().catch(() => ({}))) as Record<string, unknown>;
+      const promptText = typeof body['prompt'] === 'string' ? body['prompt'].trim() : '';
+      if (promptText.length < 3 || promptText.length > 4000) {
+        throw new HttpError(400, 'invalid_request', 'prompt must be 3-4000 characters');
+      }
+      const result = await submitAdminPrompt(env, key, promptText);
+      return json(result, 201);
+    }
+    const promptDecide = /^\/v1\/admin\/prompts\/([^/]+)\/decide$/.exec(path);
+    if (promptDecide && method === 'POST') {
+      const { key } = await requireBrain(env, req, 'core:write');
+      const body = (await req.json().catch(() => ({}))) as Record<string, unknown>;
+      const decision = body['decision'] === 'approved' ? 'approved' : body['decision'] === 'rejected' ? 'rejected' : null;
+      if (!decision) throw new HttpError(400, 'invalid_request', "decision must be 'approved' or 'rejected'");
+      const result = await decideAdminPrompt(env, key, promptDecide[1]!, decision);
+      if (!result) throw new HttpError(404, 'not_found', 'admin prompt not found');
+      return json(result);
+    }
+    if (path === '/v1/admin/credentials/zadarma' && method === 'GET') {
+      const { key } = await requireBrain(env, req, 'core:read');
+      return json(await zadarmaCredentialStatus(env, key.organizationId));
+    }
+    if (path === '/v1/admin/credentials/zadarma' && method === 'PUT') {
+      const { key } = await requireBrain(env, req, 'core:write');
+      const body = (await req.json().catch(() => ({}))) as Record<string, unknown>;
+      const apiKey = typeof body['api_key'] === 'string' ? body['api_key'] : '';
+      const apiSecret = typeof body['api_secret'] === 'string' ? body['api_secret'] : '';
+      const result = await setZadarmaCredentials(env, key.organizationId, key.keyId, { apiKey, apiSecret });
+      if (!result.ok) throw new HttpError(result.code === 'vault_unconfigured' ? 409 : 400, result.code, result.message);
+      return json({ stored: true, key_last4: result.key_last4, source: 'panel' });
+    }
+    if (path === '/v1/admin/credentials/zadarma' && method === 'DELETE') {
+      const { key } = await requireBrain(env, req, 'core:write');
+      return json(await clearZadarmaCredentials(env, key.organizationId, key.keyId));
     }
 
     // ---------------------------------------------------------- CF-9 DREAMS API

@@ -69,6 +69,15 @@ export interface Env {
    * audit prefixes). Default 90; the owner's period decision is a
    * configuration value, not a code constant. */
   RETENTION_DAYS?: string;
+  /** CF-15: Zadarma telephony API credentials (secrets — set with
+   * `wrangler secret put`, never committed). Absent = telephony
+   * number provisioning honestly 'unconfigured': the registry and
+   * settings work, no order can execute. ZADARMA_BASE_URL overrides
+   * the API host only for tests (the egress destination stays the
+   * fixed 'zadarma' rule, resolved from this base). */
+  ZADARMA_API_KEY?: string;
+  ZADARMA_API_SECRET?: string;
+  ZADARMA_BASE_URL?: string;
   ALLOW_PRIVATE_TARGETS?: string;
   APP_VERSION?: string;
   // CF-3 Web Push (VAPID, RFC 8292 — see src/push.ts). The public key

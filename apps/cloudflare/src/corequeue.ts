@@ -1,5 +1,6 @@
 import { executeToolCallNow, processSessionSummary, type CoreEventMessage } from './core.js';
 import { processDreamChunk } from './dreams.js';
+import { executeNumberOrder } from './numbers.js';
 import type { Env } from './providers.js';
 
 /**
@@ -36,6 +37,13 @@ export async function handleCoreEventsBatch(env: Env, batch: MessageBatch<CoreEv
         // acked here exactly like the other two kinds; only an
         // infrastructure throw reaches the retry below.
         await processDreamChunk(env, { organizationId: body.organization_id, runId: body.run_id, section: body.section });
+      } else if (body.kind === 'number_order' && body.order_id) {
+        // CF-15: execute one number order. executeNumberOrder
+        // settles the order row itself for every domain outcome
+        // (done / failed incl. unconfigured and provider refusals),
+        // so those are acked here; only an infrastructure throw
+        // (no settled row) reaches the retry below.
+        await executeNumberOrder(env, body.order_id, 'core-events-queue');
       } else if (body.kind === 'integration_call' && body.tool_call_id) {
         const call = await env.DB
           .prepare('SELECT organization_id FROM core_tool_calls WHERE id = ?')

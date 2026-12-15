@@ -1,5 +1,7 @@
 import { appendAudit, newId, nowIso } from './db.js';
 import { canonicalJson, sha256Hex } from './util.js';
+import { buildZadarmaQuery, zadarmaSignature } from './zadarma.js'
+import { resolveZadarmaCredentials } from './vault.js';;
 import { assertPublicUrl, ChatProviderError, ProviderError, type Env } from './providers.js';
 
 export { ChatProviderError };
@@ -44,7 +46,7 @@ export { ChatProviderError };
  * in deployment.
  */
 
-export type EgressClass = 'source_read' | 'model_call' | 'web_push' | 'integration_call';
+export type EgressClass = 'source_read' | 'model_call' | 'web_push' | 'integration_call' | 'provider_api';
 export type EgressActorType = 'api_key' | 'workflow' | 'cron' | 'queue' | 'system';
 
 export interface EgressContext {
@@ -1276,6 +1278,108 @@ export async function callIntegration(
     await settleEgress(env, handle, 'failed', { errorCode: code, latencyMs: Date.now() - started });
     if (e instanceof ProviderError) throw e;
     throw new ProviderError(code, isTimeout ? `Integration '${row.tool_name}' timed out after ${timeoutMs} ms` : `Integration '${row.tool_name}' request failed: ${e instanceof Error ? e.message : String(e)}`);
+  }
+}
+
+// ------------------------------------------------------------ CF-15 provider_api (Zadarma)
+export interface ZadarmaApiResult {
+  httpStatus: number;
+  json: unknown;
+  latencyMs: number;
+}
+
+/**
+ * The provider_api operation (CF-15) — signed calls to the ONE
+ * telephony provider API, Zadarma. Like every fixed destination,
+ * the host resolves from the operator's env base URL (or the
+ * production default https://api.zadarma.com) and the request path
+ * must stay under /v1/ — the caller names a method path from the
+ * documented set, never a URL. The API secret exists only inside
+ * this function: the Zadarma signature (HMAC-SHA1 over
+ * path + query + md5(query), per the official API documentation)
+ * is computed here, after the destination check, and the audit
+ * entry is written before connecting (fail closed). Absent
+ * credentials = 'unconfigured', blocked before any connection.
+ */
+export async function callZadarmaApi(
+  env: Env,
+  ctx: EgressContext,
+  request: { method: 'GET' | 'POST' | 'PUT'; path: string; params: Record<string, string> },
+): Promise<ZadarmaApiResult> {
+  const baseUrl = base(env.ZADARMA_BASE_URL, 'https://api.zadarma.com');
+  let host = 'unknown';
+  try {
+    host = hostOf(baseUrl);
+  } catch {
+    /* the fixed-host derivation below reports it */
+  }
+  const beginBase: BeginEgressInput = {
+    egressClass: 'provider_api',
+    destinationId: 'zadarma',
+    destinationHost: host,
+    method: request.method,
+    requestBytes: 0,
+  };
+  const fail = async (code: string, message: string): Promise<never> => blockEgress(env, ctx, beginBase, code, message);
+  if (!request.path.startsWith('/v1/') || request.path.includes('..') || request.path.includes('?') || request.path.includes('#')) {
+    return fail('egress_destination_denied', `Zadarma path '${request.path}' is outside the documented /v1/ API — no connection was made`);
+  }
+  const resolved = await resolveZadarmaCredentials(env, ctx.organizationId);
+  if (!resolved) {
+    return fail('unconfigured', 'Zadarma API credentials are not set (Worker secrets ZADARMA_API_KEY / ZADARMA_API_SECRET, or the admin-panel credential vault) — telephony provisioning is unconfigured');
+  }
+  const apiKey = resolved.apiKey;
+  const apiSecret = resolved.apiSecret;
+  let url: URL;
+  try {
+    url = new URL(baseUrl);
+  } catch {
+    return fail('invalid_url', 'ZADARMA_BASE_URL is not a valid URL');
+  }
+  if (url.protocol !== 'https:' && env.ALLOW_PRIVATE_TARGETS !== 'true') {
+    return fail('blocked_scheme', `Zadarma base URL must use https (got ${url.protocol})`);
+  }
+  const query = buildZadarmaQuery(request.params);
+  const signature = await zadarmaSignature(apiSecret, request.path, query);
+  const headers: Record<string, string> = {
+    'user-agent': DEFAULT_USER_AGENT,
+    authorization: `${apiKey}:${signature}`,
+  };
+  let target = `${baseUrl}${request.path}`;
+  let body: string | undefined;
+  if (request.method === 'GET') {
+    if (query) target += `?${query}`;
+  } else {
+    body = query;
+    headers['content-type'] = 'application/x-www-form-urlencoded';
+    beginBase.requestBytes = new TextEncoder().encode(body).byteLength;
+  }
+  const handle = await beginEgress(env, ctx, beginBase);
+  const started = Date.now();
+  try {
+    const res = await fetch(target, {
+      method: request.method,
+      headers,
+      ...(body !== undefined ? { body } : {}),
+      redirect: 'manual',
+      signal: AbortSignal.timeout(15_000),
+    });
+    const { text, bytes } = await readBodyCapped(res, MAX_MODEL_BYTES);
+    const latencyMs = Date.now() - started;
+    await settleEgress(env, handle, 'completed', { httpStatus: res.status, responseBytes: bytes, latencyMs });
+    let json: unknown = null;
+    try {
+      json = JSON.parse(text) as unknown;
+    } catch {
+      throw new ProviderError('invalid_response', 'Zadarma returned a non-JSON response');
+    }
+    return { httpStatus: res.status, json, latencyMs };
+  } catch (e) {
+    const isTimeout = e instanceof Error && (e.name === 'TimeoutError' || e.name === 'AbortError');
+    const code = isTimeout ? 'timeout' : e instanceof ProviderError ? e.code : 'network_error';
+    await settleEgress(env, handle, 'failed', { errorCode: code, latencyMs: Date.now() - started });
+    if (e instanceof ProviderError) throw e;
+    throw new ProviderError(code, isTimeout ? 'Zadarma request timed out after 15000 ms' : `Zadarma request failed: ${e instanceof Error ? e.message : String(e)}`);
   }
 }
 

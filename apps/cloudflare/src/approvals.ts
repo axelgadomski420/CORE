@@ -2,6 +2,7 @@ import { HttpError, type ApiKeyContext } from './auth.js';
 import { appendAudit, nowIso } from './db.js';
 import { emitCoreEvent, executeToolCallNow, loadIntegration, type CoreToolCallRow } from './core.js';
 import { decideApproval, loadMission, loadSteps } from './missions.js';
+import { executeNumberOrder, rejectNumberOrder } from './numbers.js';
 import { selectExecutor } from './executor.js';
 import type { Env } from './providers.js';
 
@@ -29,13 +30,14 @@ import type { Env } from './providers.js';
 
 export interface PendingApprovalDto {
   id: string;
-  kind: 'integration_call' | 'mission_step';
+  kind: 'integration_call' | 'mission_step' | 'number_order';
   title: string;
   detail: Record<string, unknown>;
   status: string;
   created_at: string;
   integration_id?: string;
   tool_call_id?: string;
+  order_id?: string;
   mission_id?: string;
   step_id?: string;
   step_key?: string;
@@ -84,15 +86,17 @@ export async function listPendingApprovals(db: D1Database, organizationId: strin
     .bind(organizationId)
     .all<PendingApprovalRow>();
   for (const row of rows) {
+    const detail = JSON.parse(row.detail_json) as Record<string, unknown>;
     items.push({
       id: row.id,
-      kind: 'integration_call',
+      kind: row.kind === 'number_order' ? 'number_order' : 'integration_call',
       title: row.title,
-      detail: JSON.parse(row.detail_json) as Record<string, unknown>,
+      detail,
       status: row.status,
       created_at: row.created_at,
       integration_id: row.integration_id ?? undefined,
       tool_call_id: row.tool_call_id ?? undefined,
+      order_id: typeof detail['order_id'] === 'string' ? detail['order_id'] : undefined,
     });
   }
   const { results: steps } = await db
@@ -158,6 +162,12 @@ export async function resolveApproval(
         .bind(now, key.keyId, now, row.id)
         .run();
       if (row.tool_call_id) await settleToolCallBlocked(db, row.tool_call_id, 'approval_rejected');
+      if (row.kind === 'number_order') {
+        // CF-15: a rejected number order closes without executing —
+        // no provider call, no spend.
+        const detail = JSON.parse(row.detail_json) as Record<string, unknown>;
+        if (typeof detail['order_id'] === 'string') await rejectNumberOrder(db, detail['order_id']);
+      }
       await appendAudit(db, {
         organizationId: key.organizationId,
         actorType: 'api_key',
@@ -183,6 +193,33 @@ export async function resolveApproval(
       entityId: row.id,
       metadata: { kind: row.kind, tool_call_id: row.tool_call_id },
     });
+    if (row.kind === 'number_order') {
+      // CF-15: an approved number order executes exactly once
+      // through the numbers engine (its conditional claim makes an
+      // approval + queue redelivery safe). The engine settles the
+      // order row for every domain outcome.
+      const detail = JSON.parse(row.detail_json) as Record<string, unknown>;
+      const orderId = typeof detail['order_id'] === 'string' ? detail['order_id'] : null;
+      if (!orderId) {
+        throw new HttpError(500, 'internal_error', 'number_order approval row is missing its order reference');
+      }
+      let execution: Record<string, unknown>;
+      let finalStatus: 'executed' | 'failed' | 'approved';
+      try {
+        const settled = await executeNumberOrder(env, orderId, key.keyId);
+        execution = { mode: 'sync', order_status: settled.status, number: settled.number, error: settled.error };
+        finalStatus = settled.status === 'done' ? 'executed' : 'failed';
+      } catch (e) {
+        execution = { mode: 'sync', error: e instanceof Error ? e.message.slice(0, 300) : String(e) };
+        finalStatus = 'failed';
+      }
+      await db
+        .prepare('UPDATE pending_approvals SET status = ?, execution_json = ?, updated_at = ? WHERE id = ?')
+        .bind(finalStatus, JSON.stringify(execution), nowIso(), row.id)
+        .run();
+      const updated = await db.prepare('SELECT * FROM pending_approvals WHERE id = ?').bind(row.id).first<PendingApprovalRow>();
+      return { ...pendingApprovalDto(updated!), executed: finalStatus === 'executed', execution };
+    }
     if (!row.tool_call_id || !row.integration_id) {
       throw new HttpError(500, 'internal_error', 'pending approval row is missing its tool call reference');
     }

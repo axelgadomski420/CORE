@@ -1,4 +1,4 @@
-# CORE — Cloudflare edition (Stages CF-1..CF-8 + CF-11 CORE; built under the former name RADAR).
+# CORE — Cloudflare edition (Stages CF-1..CF-9 + CF-11..CF-13, CF-15, CF-16; built under the former name RADAR).
 # Local development/testing only until the owner creates a Cloudflare
 # account: database_id below is a placeholder; `wrangler deploy` requires
 # a real D1 database id from the owner's account (see
@@ -121,7 +121,7 @@ crons = ["*/15 * * * *", "30 1 * * *"]
 # cannot reach private ranges from the edge anyway, and this flag exists
 # solely so Miniflare tests can use a local HTTP fixture server.
 ALLOW_PRIVATE_TARGETS = "false"
-APP_VERSION = "0.14.0-cf13-lumen"
+APP_VERSION = "0.16.0-cf16-admin"
 # CF-12 global D1 write governor (src/governor.ts). Default in code:
 # 90000 = the Free plan's 100,000 rows written/day minus a 10% margin.
 # D1_WRITES_DAILY_LIMIT = "90000"
@@ -198,6 +198,14 @@ WORKFLOW_STEPS_DAILY_LIMIT = "3000"
 # Integration auth secrets (core_integrations.auth_secret_name
 # stores only the NAME) are ordinary Worker secrets too, e.g.
 # `wrangler secret put CRM_API_TOKEN`.
+# CF-15 telephony (Zadarma number provisioning) — SECRETS:
+#   ZADARMA_API_KEY    -> `wrangler secret put ZADARMA_API_KEY`
+#   ZADARMA_API_SECRET -> `wrangler secret put ZADARMA_API_SECRET`
+#                         (both from the Zadarma account: Settings
+#                         -> Integrations and API -> Keys and API;
+#                         absent = provisioning 'unconfigured')
+#   ZADARMA_BASE_URL   -> plain var, default https://api.zadarma.com
+#                         (tests point it at the local fixture).
 # CF-5 watch adapters — all optional operator vars:
 #   WIKIDATA_BASE_URL   -> default https://www.wikidata.org
 #   WIKIPEDIA_API_URL   -> URL template with {lang},

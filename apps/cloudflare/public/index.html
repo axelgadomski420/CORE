@@ -26,6 +26,7 @@
   <button data-view="memory">Pamięć i logi</button>
   <button data-view="dreams">Sny i brief</button>
   <button data-view="settings">Ustawienia</button>
+  <button data-view="admin">Panel admina</button>
 </nav>
 <main>
   <!-- ============================================ Centrum Komend i Głosu -->
@@ -71,6 +72,26 @@
     <div class="card">
       <h2>Połączenia telefoniczne</h2>
       <div id="telephonyBox" class="meta">—</div>
+    </div>
+    <div class="card">
+      <h2>Numery telefonów — automatyczny zakup (Zadarma)</h2>
+      <div id="numbersBox" class="meta">—</div>
+      <div class="row" style="margin-top:8px">
+        <button class="act" id="btnBuyMain">Kup numer główny CORE</button>
+        <button class="ghost" id="btnSyncNumbers">Synchronizuj z Zadarma</button>
+        <button class="ghost" id="btnRenewScan">Skanuj odnowienia</button>
+      </div>
+      <div class="row" style="margin-top:8px">
+        <label class="meta"><input type="checkbox" id="numRequireApproval"> zakup wymaga mojej akceptacji</label>
+        <label class="meta"><input type="checkbox" id="numAutoProvision"> numer dla każdego nowego użytkownika</label>
+        <label class="meta"><input type="checkbox" id="numAutoRenew"> automatyczne odnawianie</label>
+      </div>
+      <div class="row" style="margin-top:8px">
+        <input id="numBudget" type="number" min="0" step="1" placeholder="Limit budżetu mies. (zł, puste = brak)" style="max-width:230px">
+        <input id="numSip" type="text" placeholder="SIP ID / adres mostka (routing numerów)" class="grow">
+        <button class="ghost" id="btnSaveNumSettings">Zapisz ustawienia numerów</button>
+      </div>
+      <div class="meta" id="numbersNote">Zakup numeru to wydatek: przy włączonej akceptacji zamówienie czeka w „Potwierdzeniach" i rusza dopiero po Twoim „Zatwierdź". Bez kluczy API Zadarma (sekrety Workera) panel pokazuje stan unconfigured i niczego nie kupuje.</div>
     </div>
   </section>
 
@@ -202,6 +223,32 @@
       <b>Wyświetlanie — LUMEN</b>
       <label class="inline"><input type="checkbox" id="hcChk"> Wysoki kontrast: pogrubione linie i kontury zamiast poświaty</label>
       <p class="meta">Żywa linia sygnału w Centrum Komend i Mission Control jest rysowana z prawdziwych danych Mission Control (aktywność piramidy, findings, trafność FORECAST) — bez danych pozostaje płaska i przygaszona. Pulsowanie linii i przejścia widoków respektują systemowe ustawienie „ogranicz ruch" (prefers-reduced-motion): wtedy linia jest statyczna, a widoki zmieniają się bez animacji.</p>
+    </div>
+  </section>
+
+  <!-- ============================================ Panel admina (CF-16) -->
+  <section class="view" id="view-admin">
+    <div class="card">
+      <b>Popraw aplikację promptem</b>
+      <p class="meta">Wpisz dyrektywę (np. „dodaj eksport CSV w Mission Control"). Prompt zapisuje się jako dyrektywa właściciela; model — gdy jest skonfigurowany — przygotowuje plan wdrożenia. Zatwierdzenie NIE zmienia kodu samo: zatwierdzona dyrektywa trafia do bramki PROPOSE → REVIEW → TEST → APPROVE → DEPLOY i wraca do Ciebie jako gotowy przyrost do akceptacji wdrożenia.</p>
+      <label>Dyrektywa</label>
+      <textarea id="adminPrompt" class="grow" rows="3" placeholder="Co poprawić, dodać albo zmienić w CORE?"></textarea>
+      <div class="row" style="margin-top:10px"><button class="act" id="btnAdminPrompt">Wyślij dyrektywę</button><span class="meta" id="adminPromptMsg"></span></div>
+      <div id="adminPromptList" style="margin-top:10px">—</div>
+    </div>
+    <div class="card">
+      <b>API Zadarma — okno do wklejenia kluczy</b>
+      <p class="meta">Klucze z panelu Zadarma (Settings → Integrations and API). Wklejone tutaj trafiają do D1 zaszyfrowane AES-GCM (klucz szyfrowania pochodzi z sekretu Workera PEOPLE_HMAC_KEY) i nigdy nie są pokazywane z powrotem — widać tylko źródło i 4 ostatnie znaki klucza. Sekrety Workera ZADARMA_API_KEY / ZADARMA_API_SECRET mają pierwszeństwo przed panelem.</p>
+      <div id="zadarmaCredBox" class="meta">—</div>
+      <label>Klucz API (user key)</label>
+      <input id="zadarmaKey" class="grow" type="text" autocomplete="off" placeholder="np. 1a2b3c…">
+      <label>Sekret API</label>
+      <input id="zadarmaSecret" class="grow" type="password" autocomplete="off" placeholder="sekret z panelu Zadarma">
+      <div class="row" style="margin-top:10px">
+        <button class="act" id="btnZadarmaSave">Zapisz klucze</button>
+        <button class="act" id="btnZadarmaClear">Usuń zapisane z panelu</button>
+        <span class="meta" id="zadarmaCredMsg"></span>
+      </div>
     </div>
   </section>
 </main>

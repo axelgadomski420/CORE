@@ -38,6 +38,7 @@ function showView(name) {
   if (name === 'mission') refreshMission();
   if (name === 'approvals') refreshApprovals();
   if (name === 'dreams') { refreshBrief(); refreshDreams(); }
+  if (name === 'admin') refreshAdmin();
 }
 document.querySelectorAll('nav button').forEach(function (b) {
   b.addEventListener('click', function () { showView(b.getAttribute('data-view')); });
@@ -240,6 +241,74 @@ function refreshTelephony() {
     $('telephonyBox').innerHTML = html;
   });
 }
+
+// ------------------------------------------------------------ numbers (CF-15: automated provisioning)
+function refreshNumbers() {
+  api('/v1/core/numbers').then(function (r) {
+    if (r.status !== 200) { $('numbersBox').textContent = 'Brak danych — sprawdź klucz API.'; return; }
+    var d = r.body;
+    var s = d.settings || {};
+    $('numRequireApproval').checked = !!s.require_approval;
+    $('numAutoProvision').checked = !!s.auto_provision_users;
+    $('numAutoRenew').checked = !!s.auto_renew;
+    $('numBudget').value = s.monthly_budget_minor != null ? String(Math.round(s.monthly_budget_minor / 100)) : '';
+    $('numSip').value = s.sip_id || '';
+    var html = '';
+    html += kv('Dostawca', d.provider + ' — ' + d.status);
+    html += kv('Wydatki miesięczne (znane)', (d.monthly_spend_minor / 100).toFixed(2) + ' ' + esc(s.currency || 'PLN'));
+    html += kv('Numery wygasające w 7 dni', d.expiring_soon);
+    if (d.status === 'unconfigured') {
+      html += '<div class="empty">unconfigured — brak sekretów ZADARMA_API_KEY / ZADARMA_API_SECRET w Workerze. Rejestr i ustawienia działają, ale żaden zakup się nie wykona.</div>';
+    }
+    (d.numbers || []).forEach(function (n) {
+      html += '<div class="kv"><span>' + esc(n.number) + ' · ' + esc(n.role) + (n.person_id ? ' · ' + esc(n.person_id) : '') + '</span><b>' + esc(n.status) + (n.period_end ? ' · do ' + esc(String(n.period_end).slice(0, 10)) : '') + '</b></div>';
+    });
+    if (!d.numbers || d.numbers.length === 0) html += '<div class="empty">Brak numerów w rejestrze tej organizacji.</div>';
+    (d.orders || []).slice(0, 8).forEach(function (o) {
+      html += '<div class="kv"><span>Zamówienie ' + esc(o.kind) + (o.number ? ' · ' + esc(o.number) : '') + ' · ' + esc(o.created_at) + '</span><b>' + esc(o.status) + (o.error ? ' · ' + esc(o.error) : '') + '</b></div>';
+    });
+    $('numbersBox').innerHTML = html;
+  });
+}
+$('btnBuyMain').addEventListener('click', function () {
+  api('/v1/core/numbers/orders', { method: 'POST', body: JSON.stringify({ role: 'core_main' }) }).then(function (r) {
+    $('numbersNote').textContent = r.status === 409
+      ? 'telephony_unconfigured — ustaw sekrety Zadarma w Workerze, zanim kupisz numer.'
+      : 'Wynik: ' + (r.body.outcome || ('HTTP ' + r.status)) + (r.body.outcome === 'pending_approval' ? ' — zamówienie czeka w „Potwierdzeniach".' : '');
+    refreshNumbers();
+    if (typeof refreshApprovals === 'function') refreshApprovals();
+  });
+});
+$('btnSyncNumbers').addEventListener('click', function () {
+  api('/v1/core/numbers/sync', { method: 'POST', body: '{}' }).then(function (r) {
+    $('numbersNote').textContent = r.status === 200
+      ? 'Synchronizacja: zaimportowano ' + r.body.imported + ', odświeżono ' + r.body.refreshed + ', dostawca raportuje ' + r.body.total_reported + ' numerów.'
+      : 'Synchronizacja niedostępna: ' + errText(r.body, r.status);
+    refreshNumbers();
+  });
+});
+$('btnRenewScan').addEventListener('click', function () {
+  api('/v1/core/numbers/renew', { method: 'POST', body: '{}' }).then(function (r) {
+    $('numbersNote').textContent = r.status === 200
+      ? 'Skan odnowień: wygasa ' + r.body.expiring + ', utworzono zamówień przedłużenia: ' + r.body.renewal_orders_created + ', wymaga decyzji: ' + (r.body.needs_attention || []).length + '.'
+      : 'Skan niedostępny: ' + errText(r.body, r.status);
+    refreshNumbers();
+  });
+});
+$('btnSaveNumSettings').addEventListener('click', function () {
+  var budget = $('numBudget').value.trim();
+  var patch = {
+    require_approval: $('numRequireApproval').checked,
+    auto_provision_users: $('numAutoProvision').checked,
+    auto_renew: $('numAutoRenew').checked,
+    monthly_budget_minor: budget === '' ? null : Math.round(Number(budget) * 100),
+    sip_id: $('numSip').value.trim() === '' ? null : $('numSip').value.trim(),
+  };
+  api('/v1/core/numbers/settings', { method: 'PUT', body: JSON.stringify(patch) }).then(function (r) {
+    $('numbersNote').textContent = r.status === 200 ? 'Ustawienia numerów zapisane.' : 'Błąd zapisu: ' + errText(r.body, r.status);
+    refreshNumbers();
+  });
+});
 
 // ------------------------------------------------------------ Mission Control
 function kv(label, value) {
@@ -746,6 +815,70 @@ function applyContrast() {
   drawSignals();
 }
 
+
+// ------------------------------------------------------------ admin (CF-16)
+function refreshAdmin() {
+  api('/v1/admin/credentials/zadarma').then(function (r) {
+    if (r.status !== 200) { $('zadarmaCredBox').textContent = 'Brak danych — sprawdź klucz API.'; return; }
+    var d = r.body;
+    var html = '';
+    if (d.configured) {
+      html = kv('Status', 'configured — źródło: ' + (d.source === 'env' ? 'sekrety Workera' : 'panel admina') + ' · klucz …' + esc(d.key_last4 || '????'));
+    } else {
+      html = kv('Status', 'unconfigured — brak kluczy Zadarma');
+    }
+    if (!d.vault_available) html += '<div class="empty">Skarbiec panelu niedostępny: Worker nie ma sekretu PEOPLE_HMAC_KEY — wklejenie kluczy jest wyłączone do czasu jego ustawienia (albo ustaw sekrety ZADARMA_* w Workerze).</div>';
+    $('zadarmaCredBox').innerHTML = html;
+    $('btnZadarmaSave').disabled = !d.vault_available;
+  });
+  api('/v1/admin/prompts').then(function (r) {
+    if (r.status !== 200) { $('adminPromptList').textContent = 'Brak danych.'; return; }
+    var items = r.body.prompts || [];
+    if (items.length === 0) { $('adminPromptList').innerHTML = '<div class="empty">Brak dyrektyw. Pierwsza pojawi się tutaj po wysłaniu.</div>'; return; }
+    $('adminPromptList').innerHTML = items.map(function (p) {
+      var html = '<div class="kv"><span>' + esc(p.prompt) + ' · ' + esc(p.created_at) + '</span><b>' + esc(p.status) + '</b></div>';
+      if (p.plan) html += '<div class="meta" style="white-space:pre-wrap">' + esc(p.plan.slice(0, 600)) + (p.plan.length > 600 ? '…' : '') + (p.provider ? ' — plan: ' + esc(p.provider) + '/' + esc(p.model || '') : '') + '</div>';
+      if (p.note) html += '<div class="meta">' + esc(p.note) + '</div>';
+      if (p.status === 'recorded' || p.status === 'planned') {
+        html += '<div class="row"><button class="act" data-prompt-decide="approved" data-prompt-id="' + esc(p.id) + '">Zatwierdź do wdrożenia</button><button class="act" data-prompt-decide="rejected" data-prompt-id="' + esc(p.id) + '">Odrzuć</button></div>';
+      }
+      return html;
+    }).join('');
+    $('adminPromptList').querySelectorAll('[data-prompt-decide]').forEach(function (b) {
+      b.addEventListener('click', function () {
+        api('/v1/admin/prompts/' + b.getAttribute('data-prompt-id') + '/decide', { method: 'POST', body: JSON.stringify({ decision: b.getAttribute('data-prompt-decide') }) }).then(function () { refreshAdmin(); });
+      });
+    });
+  });
+}
+$('btnAdminPrompt').addEventListener('click', function () {
+  var text = $('adminPrompt').value.trim();
+  if (text.length < 3) { $('adminPromptMsg').textContent = 'Dyrektywa jest za krótka.'; return; }
+  $('adminPromptMsg').textContent = 'Zapisuję…';
+  api('/v1/admin/prompts', { method: 'POST', body: JSON.stringify({ prompt: text }) }).then(function (r) {
+    $('adminPromptMsg').textContent = r.status === 201 ? (r.body.drafted ? 'Zapisano — plan wygenerowany, czeka na Twoją decyzję.' : 'Zapisano jako dyrektywa (bez planu — model niedostępny).') : 'Błąd: ' + errText(r.body, r.status);
+    if (r.status === 201) $('adminPrompt').value = '';
+    refreshAdmin();
+  });
+});
+$('btnZadarmaSave').addEventListener('click', function () {
+  var k = $('zadarmaKey').value.trim();
+  var sec = $('zadarmaSecret').value.trim();
+  if (!k || !sec) { $('zadarmaCredMsg').textContent = 'Wklej oba: klucz i sekret.'; return; }
+  api('/v1/admin/credentials/zadarma', { method: 'PUT', body: JSON.stringify({ api_key: k, api_secret: sec }) }).then(function (r) {
+    $('zadarmaCredMsg').textContent = r.status === 200 ? 'Zapisano zaszyfrowane (klucz …' + (r.body.key_last4 || '') + ').' : 'Błąd: ' + errText(r.body, r.status);
+    if (r.status === 200) { $('zadarmaKey').value = ''; $('zadarmaSecret').value = ''; refreshNumbers(); }
+    refreshAdmin();
+  });
+});
+$('btnZadarmaClear').addEventListener('click', function () {
+  api('/v1/admin/credentials/zadarma', { method: 'DELETE' }).then(function (r) {
+    $('zadarmaCredMsg').textContent = r.status === 200 ? (r.body.removed ? 'Usunięto klucze zapisane z panelu.' : 'Nie było zapisanych kluczy panelu.') : 'Błąd: ' + errText(r.body, r.status);
+    refreshAdmin();
+    refreshNumbers();
+  });
+});
+
 // ------------------------------------------------------------ settings & boot
 $('btnSaveKey').addEventListener('click', function () {
   localStorage.setItem('core_api_key', $('apiKey').value.trim());
@@ -766,4 +899,5 @@ applyContrast();
 refreshMinutesPill();
 refreshApprovalPill();
 refreshTelephony();
+refreshNumbers();
 refreshSignal();

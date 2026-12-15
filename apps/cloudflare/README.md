@@ -657,3 +657,48 @@ no API, logic or migration changes; `APP_VERSION 0.14.0-cf13-lumen`.
 - The manifest keeps `theme_color #0b0e13`; the icon is the
   signal-line motif; the service worker cache is
   `core-shell-v3-lumen`.
+
+## Numbers — automated provisioning (CF-15)
+
+CORE buys and renews its own phone numbers through **Zadarma**
+(the only compared provider with a real order API and free on-net
+calls; see `docs/CF14_TELEPHONY_HALONET_DESIGN.md`). One main
+number per organization (`core_main`), optionally one per person
+(`user_did`), automatic renewal before expiry.
+
+- Secrets: `ZADARMA_API_KEY` + `ZADARMA_API_SECRET` (Worker
+  secrets, from Zadarma → Settings → Integrations and API). Not
+  set = `unconfigured`: registry/settings/approvals work, no order
+  executes.
+- Safety: buying is a financial action — orders park in
+  Potwierdzenia (`pending_approvals`, kind `number_order`) by
+  default and execute exactly once on approval; a monthly budget
+  cap (settings) re-imposes approval on unknown/over-cap costs;
+  dedupe + a conditional claim make double buys impossible.
+- API: `GET /v1/core/numbers`, `PUT /v1/core/numbers/settings`,
+  `GET /v1/core/numbers/catalog`, `POST /v1/core/numbers/orders`,
+  `POST /v1/core/numbers/provision-person`,
+  `POST /v1/core/numbers/sync`, `POST /v1/core/numbers/renew`.
+  Renewals also run nightly as the DREAMS `numbers` section.
+- All provider traffic is the signed `provider_api` egress class
+  (src/egress.ts `callZadarmaApi`); the signature lives only
+  there. Status: `unverified_live` until the owner's Zadarma
+  account exists and a first real number is bought.
+
+## Admin console (CF-16)
+
+The PWA's "Panel admina" view:
+
+- **Improvement prompts**: type a directive; it is recorded in
+  `admin_prompts`, a configured chat model drafts a plan, and you
+  approve/reject. Approval executes nothing — it queues the
+  directive for the gated build pipeline (the decide response says
+  `executed: false`). API: `GET/POST /v1/admin/prompts`,
+  `POST /v1/admin/prompts/:id/decide`.
+- **Zadarma credential vault**: paste the API key + secret in the
+  panel instead of setting Worker secrets. Stored AES-GCM
+  encrypted in D1 (key derived by HKDF from the `PEOPLE_HMAC_KEY`
+  Worker secret — without it the vault is `vault_unconfigured`).
+  Resolution order: Worker secrets first, then the vault. Values
+  are never displayed back; status shows source + last 4 chars.
+  API: `GET/PUT/DELETE /v1/admin/credentials/zadarma`.
