@@ -1,4 +1,30 @@
-import { HttpError, requireApiKey } from './auth.js';
+import { HttpError, requireApiKey, type ApiKeyContext } from './auth.js';
+import {
+  brainEnvelope,
+  createBrainTask,
+  decide,
+  forecastAccuracy,
+  getBrainTask,
+  listBrainTasks,
+  listMemory,
+  memoryDto,
+  proposeMemory,
+  requireBrain,
+  submitFeedback,
+} from './brain.js';
+import {
+  addFact,
+  addInteraction,
+  addPreference,
+  createPerson,
+  deletePerson,
+  exportPerson,
+  factDto,
+  loadPerson,
+  personDto,
+  readFactsForApp,
+  type PersonRow,
+} from './people.js';
 import { appendAudit, newId, nowIso, verifyAuditChain } from './db.js';
 import { selectExecutor } from './executor.js';
 import {
@@ -687,6 +713,204 @@ async function handleFetch(req: Request, env: Env, ctx?: ExecutionContext): Prom
       const result = await consumeExecutionToken(db, { organizationId: key.organizationId, token, package: pkg });
       if (!result.ok) throw new HttpError(409, 'token_rejected', result.reason);
       return json({ consumed: true, token_id: result.token_id, step_id: result.step_id });
+    }
+
+    // ---------------------------------------------------------- CF-8 Brain API
+    // The brain for the owner's applications (design:
+    // docs/CF8_BRAIN_DESIGN.md): tasks on the CF-7 pyramid, frozen
+    // FORECASTs settled by feedback, organizational memory, people
+    // (organization-scoped, never model material) and registered
+    // decisions. No webhooks, no callbacks — applications poll.
+    const brainCtx = (key: ApiKeyContext, app: { id: string }) => ({ organizationId: key.organizationId, applicationId: app.id });
+    if (path === '/v1/brain/tasks' && method === 'POST') {
+      const { key, app } = await requireBrain(env, req, 'brain:tasks:write');
+      const body = (await req.json().catch(() => null)) as Record<string, unknown> | null;
+      if (!body) throw new HttpError(400, 'invalid_body', 'JSON body required');
+      const result = await createBrainTask(env, key, app, body, req.headers.get('idempotency-key') ?? '', ctx ? (p) => ctx.waitUntil(p) : undefined);
+      return json(brainEnvelope(result.dto, brainCtx(key, app), { verification: result.verification }), result.status);
+    }
+    if (path === '/v1/brain/tasks' && method === 'GET') {
+      const { key, app } = await requireBrain(env, req, 'brain:tasks:read');
+      const items = await listBrainTasks(db, key.organizationId, url.searchParams.get('status') ?? undefined);
+      return json(brainEnvelope({ items }, brainCtx(key, app)));
+    }
+    if (path === '/v1/brain/forecast/accuracy' && method === 'GET') {
+      const { key, app } = await requireBrain(env, req, 'brain:tasks:read');
+      return json(brainEnvelope(await forecastAccuracy(db, key.organizationId), brainCtx(key, app)));
+    }
+    const brainTaskMatch = /^\/v1\/brain\/tasks\/([0-9a-f-]{36})$/.exec(path);
+    if (brainTaskMatch && method === 'GET') {
+      const { key, app } = await requireBrain(env, req, 'brain:tasks:read');
+      const { dto, verification } = await getBrainTask(db, key.organizationId, brainTaskMatch[1]!);
+      return json(brainEnvelope(dto, brainCtx(key, app), { verification }));
+    }
+    if (path === '/v1/brain/feedback' && method === 'POST') {
+      const { key, app } = await requireBrain(env, req, 'brain:feedback:write');
+      const body = (await req.json().catch(() => null)) as Record<string, unknown> | null;
+      if (!body) throw new HttpError(400, 'invalid_body', 'JSON body required');
+      const result = await submitFeedback(env, key, app, body);
+      return json(brainEnvelope(result, brainCtx(key, app)), 201);
+    }
+    if (path === '/v1/brain/memory' && method === 'GET') {
+      const { key, app } = await requireBrain(env, req, 'brain:memory:read');
+      const rows = await listMemory(db, key.organizationId, {
+        kind: url.searchParams.get('kind') ?? undefined,
+        subjectKey: url.searchParams.get('subject_key') ?? undefined,
+        status: url.searchParams.get('status') ?? undefined,
+        limit: Number(url.searchParams.get('limit') ?? '50') || 50,
+        offset: Number(url.searchParams.get('offset') ?? '0') || 0,
+      });
+      return json(brainEnvelope({ items: rows.map(memoryDto) }, brainCtx(key, app)));
+    }
+    if (path === '/v1/brain/memory' && method === 'POST') {
+      const { key, app } = await requireBrain(env, req, 'brain:memory:write');
+      const body = (await req.json().catch(() => null)) as Record<string, unknown> | null;
+      if (!body) throw new HttpError(400, 'invalid_body', 'JSON body required');
+      const row = await proposeMemory(env, key, app, body);
+      return json(brainEnvelope(memoryDto(row), brainCtx(key, app)), 201);
+    }
+    if (path === '/v1/brain/decide' && method === 'POST') {
+      const { key, app } = await requireBrain(env, req, 'brain:decide:write');
+      const body = (await req.json().catch(() => null)) as Record<string, unknown> | null;
+      if (!body) throw new HttpError(400, 'invalid_body', 'JSON body required');
+      const result = await decide(env, key, app, body);
+      return json(brainEnvelope(result, brainCtx(key, app)), 201);
+    }
+    // ---------------------------------------------------------- CF-8 people
+    if (path === '/v1/brain/people' && method === 'POST') {
+      const { key, app } = await requireBrain(env, req, 'brain:people:write');
+      const body = (await req.json().catch(() => null)) as Record<string, unknown> | null;
+      if (!body) throw new HttpError(400, 'invalid_body', 'JSON body required');
+      if (body['organization_id'] !== undefined) {
+        throw new HttpError(400, 'invalid_person', 'organization_id is not accepted — the organization comes from the API key, never from the request');
+      }
+      const externalIds = Array.isArray(body['external_ids'])
+        ? (body['external_ids'] as Record<string, unknown>[]).map((e) => ({
+            external_ref: String(e['external_ref'] ?? ''),
+            is_primary: e['is_primary'] === true,
+          }))
+        : typeof body['external_ref'] === 'string'
+          ? [{ external_ref: body['external_ref'], is_primary: true }]
+          : [];
+      const person = await createPerson(env, key, app, {
+        displayName: String(body['display_name'] ?? ''),
+        externalIds,
+      });
+      return json(brainEnvelope(await personDto(db, person), brainCtx(key, app)), 201);
+    }
+    if (path === '/v1/brain/people' && method === 'GET') {
+      const { key, app } = await requireBrain(env, req, 'brain:people:read');
+      const externalRef = url.searchParams.get('external_ref');
+      if (!externalRef) throw new HttpError(400, 'invalid_query', 'external_ref query parameter is required for lookup');
+      const row = await db
+        .prepare(
+          `SELECT p.* FROM persons p JOIN person_external_ids e ON e.person_id = p.id
+            WHERE p.organization_id = ? AND e.application_id = ? AND e.external_ref = ?`,
+        )
+        .bind(key.organizationId, app.id, externalRef)
+        .first<PersonRow>();
+      if (!row) throw new HttpError(404, 'not_found', 'Person not found');
+      return json(brainEnvelope(await personDto(db, row), brainCtx(key, app)));
+    }
+    const personMatch = /^\/v1\/brain\/people\/([0-9a-f-]{36})(?:\/(facts|corrections|preferences|interactions|export))?$/.exec(path);
+    if (personMatch) {
+      const personId = personMatch[1]!;
+      const sub = personMatch[2];
+      if (method === 'GET' && !sub) {
+        const { key, app } = await requireBrain(env, req, 'brain:people:read');
+        const person = await loadPerson(db, key.organizationId, personId);
+        return json(brainEnvelope(await personDto(db, person), brainCtx(key, app)));
+      }
+      if (method === 'PATCH' && !sub) {
+        const { key, app } = await requireBrain(env, req, 'brain:people:write');
+        const person = await loadPerson(db, key.organizationId, personId);
+        const body = (await req.json().catch(() => null)) as Record<string, unknown> | null;
+        const displayName = typeof body?.['display_name'] === 'string' ? body['display_name'].trim() : '';
+        if (!displayName) throw new HttpError(400, 'invalid_person', 'display_name is required (facts are never edited in place — use corrections)');
+        await db
+          .prepare('UPDATE persons SET display_name = ?, version = version + 1, updated_at = ? WHERE id = ?')
+          .bind(displayName, nowIso(), person.id)
+          .run();
+        const updated = await loadPerson(db, key.organizationId, personId);
+        return json(brainEnvelope(await personDto(db, updated), brainCtx(key, app)));
+      }
+      if (method === 'DELETE' && !sub) {
+        const { key, app } = await requireBrain(env, req, 'brain:people:write');
+        const result = await deletePerson(env, key, app, personId);
+        return json(brainEnvelope(result, brainCtx(key, app)));
+      }
+      if (method === 'GET' && sub === 'export') {
+        const { key, app } = await requireBrain(env, req, 'brain:people:read');
+        const exported = await exportPerson(env, key, app, personId);
+        return json(brainEnvelope(exported, brainCtx(key, app)));
+      }
+      if (method === 'GET' && sub === 'facts') {
+        const { key, app } = await requireBrain(env, req, 'brain:people:read');
+        const facts = await readFactsForApp(env, key, app, personId, {
+          status: url.searchParams.get('status') ?? undefined,
+          category: url.searchParams.get('category') ?? undefined,
+        });
+        return json(brainEnvelope({ items: facts }, brainCtx(key, app)));
+      }
+      if (method === 'POST' && (sub === 'facts' || sub === 'corrections')) {
+        const { key, app } = await requireBrain(env, req, 'brain:people:write');
+        const body = (await req.json().catch(() => null)) as Record<string, unknown> | null;
+        if (!body) throw new HttpError(400, 'invalid_body', 'JSON body required');
+        const fact = await addFact(env, key, app, personId, {
+          category: String(body['category'] ?? ''),
+          predicate: String(body['predicate'] ?? ''),
+          value: body['value'],
+          sourceKind: sub === 'corrections' ? 'explicit_correction' : String(body['source_kind'] ?? ''),
+          confidence: typeof body['confidence'] === 'number' ? body['confidence'] : undefined,
+          sourceRef: typeof body['source_ref'] === 'string' ? body['source_ref'] : null,
+          sourceEventId: typeof body['source_event_id'] === 'string' ? body['source_event_id'] : null,
+          observedAt: typeof body['observed_at'] === 'string' ? body['observed_at'] : undefined,
+          assertionState: typeof body['assertion_state'] === 'string' ? body['assertion_state'] : undefined,
+          inferenceMethod: typeof body['inference_method'] === 'string' ? body['inference_method'] : null,
+        });
+        const sensitiveVisible = app.people_sensitive_access === 1;
+        return json(brainEnvelope(factDto(fact, fact.sensitivity !== 'sensitive' || sensitiveVisible), brainCtx(key, app)), 201);
+      }
+      if (method === 'POST' && sub === 'preferences') {
+        const { key, app } = await requireBrain(env, req, 'brain:people:write');
+        const body = (await req.json().catch(() => null)) as Record<string, unknown> | null;
+        if (!body) throw new HttpError(400, 'invalid_body', 'JSON body required');
+        const pref = await addPreference(env, key, app, personId, {
+          preferenceKey: String(body['preference_key'] ?? ''),
+          value: body['value'],
+          sourceKind: String(body['source_kind'] ?? ''),
+          confidence: typeof body['confidence'] === 'number' ? body['confidence'] : undefined,
+        });
+        return json(
+          brainEnvelope(
+            {
+              id: pref.id,
+              preference_key: pref.preference_key,
+              value: JSON.parse(pref.value_json) as unknown,
+              is_explicit: pref.is_explicit === 1,
+              confidence: pref.confidence,
+              source_kind: pref.source_kind,
+              status: pref.status,
+            },
+            brainCtx(key, app),
+          ),
+          201,
+        );
+      }
+      if (method === 'POST' && sub === 'interactions') {
+        const { key, app } = await requireBrain(env, req, 'brain:people:write');
+        const body = (await req.json().catch(() => null)) as Record<string, unknown> | null;
+        if (!body) throw new HttpError(400, 'invalid_body', 'JSON body required');
+        const result = await addInteraction(env, key, app, personId, {
+          eventType: String(body['event_type'] ?? ''),
+          relatedType: typeof body['related_type'] === 'string' ? body['related_type'] : null,
+          relatedId: typeof body['related_id'] === 'string' ? body['related_id'] : null,
+          details: (body['details'] ?? {}) as Record<string, unknown>,
+          sourceKind: String(body['source_kind'] ?? 'application_event'),
+          occurredAt: typeof body['occurred_at'] === 'string' ? body['occurred_at'] : undefined,
+        });
+        return json(brainEnvelope(result, brainCtx(key, app)), 201);
+      }
     }
 
     // ---------------------------------------------------------- push (CF-3 + CF-6)

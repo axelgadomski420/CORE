@@ -388,3 +388,73 @@ carry findings/experience rates, drift and error cost, with
 synthesis step deduplicates findings, flags conflicts and produces
 a Top 3 + decision package (critical findings are never demoted by
 experience adjustments).
+
+## The Brain (CF-8): one egress gateway, Brain API, FORECAST, people
+
+Design: `docs/CF8_BRAIN_DESIGN.md`. Migrations `0009_egress_apps.sql`,
+`0010_brain_tasks_memory.sql`, `0011_people.sql`; modules
+`src/egress.ts`, `src/brain.ts`, `src/people.ts`.
+
+**Egress fortress.** `src/egress.ts` is the only module that calls
+`fetch()` (a static test scans all sources and fails otherwise;
+the Worker has zero runtime dependencies). It offers typed
+operations only — `fetchSourceRead` (GET-only provider reads
+against a destination registry in code; caller headers allowlisted;
+the GitHub token is injected by the gateway after the exact-host
+check), `callModel`/`callWorkersAiBinding` (registered provider +
+exact model + a fresh CF-7 policy decision the gateway
+re-validates; payloads are `ModelTaskPayload` — a closed shape with
+no field for a person, profile, facts, memory or secrets, plus a
+deterministic identifier scan), and `deliverWebPush` (endpoint
+loaded from D1 by subscription id + organization). Every exit is
+audited BEFORE connecting and settled in `egress_events` with
+host/class/method/bytes only. There is no webhook, callback,
+analytics or generic-HTTP destination class. All providers, model
+adapters and the push sender were refactored onto the gateway.
+
+**Brain API** (`radar-brain/1` envelope with provenance). The
+organization is the data boundary; an application is an actor
+inside it (key's `application_id`; pre-CF-8 keys attach to a
+`legacy` application; a disabled application refuses its keys).
+Scopes: `brain:tasks:read/write`, `brain:feedback:write`,
+`brain:memory:read/write`, `brain:people:read/write`,
+`brain:decide:write`. No webhooks — applications poll.
+
+- `POST /v1/brain/tasks` (Idempotency-Key per key) → a pyramid
+  mission; `GET /v1/brain/tasks[/:id]` → status, findings,
+  verification status (never "verified" without verified findings)
+  and the forecast. Foreign objects are 404.
+- **FORECAST**: before execution the brain freezes a forecast —
+  outcome probabilities from the organization's own settled
+  history for the task type, predicted consequences, risks from
+  Failure Memory. The prediction columns are trigger-frozen and
+  hash-audited. Feedback settles it with a deterministic Brier
+  score; below 10 settled forecasts per type the calibration
+  status is `insufficient_data` and forecasts say so.
+  `GET /v1/brain/forecast/accuracy` reports the track record.
+- `POST /v1/brain/feedback` → real outcomes feed Failure Memory,
+  experiences and scorecards; feedback alone never changes a
+  strategy, policy or budget.
+- `GET|POST /v1/brain/memory` → organizational memory with
+  provenance; only an explicit statement activates a record,
+  everything else stays a proposal.
+- **People** (`/v1/brain/people...`): facts with provenance and
+  per-source confidence caps (inference ≤ 0.49, always a candidate;
+  corrections supersede and need the application's
+  `can_assert_user_corrections` capability); sensitive categories
+  only from explicit sources and hidden without
+  `people_sensitive_access`; export counted, never stored; hard
+  delete + HMAC tombstones block silent re-import (set the
+  `PEOPLE_HMAC_KEY` secret in production — without it a documented
+  development fallback keys the tombstones).
+- `POST /v1/brain/decide` → registered decision types only
+  (`task_route`, `fact_precedence`, `memory_retrieval`,
+  `notification_priority`), deterministic rules with rationale
+  codes and abstention. A decision executes nothing.
+
+**Honest statuses.** Workers AI is still `unverified_live` — the
+gateway path is proven against a fake binding with the same
+interface; the first live call waits for the owner's test deploy.
+The meta-muse track is still `unconfigured` (no key; paid budget
+0 USD). No client application consumes the Brain API yet — it is
+proven by the Miniflare suite (102 tests), not by a live app.

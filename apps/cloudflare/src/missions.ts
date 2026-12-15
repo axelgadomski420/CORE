@@ -642,6 +642,15 @@ async function executeModelStep(
   }
   const dataClass = input['data_class'] === 'confidential' ? ('confidential' as const) : ('public' as const);
   const track = input['track'] === 'meta-muse' ? ('meta-muse' as const) : ('workers-ai' as const);
+  // CF-8: a Brain task linked to a person record carries the flag in
+  // the mission input; the model gate refuses external HTTP models
+  // for such tasks (design §1.6).
+  let personLinked = false;
+  try {
+    personLinked = (JSON.parse(mission.input) as Record<string, unknown>)['brain_person_linked'] === true;
+  } catch {
+    personLinked = false;
+  }
   let tier: PyramidTier =
     (step.agent_tier as PyramidTier | null) ?? tierForAgent(step.agent_id) ?? contract.pyramidTier;
   const prompt = buildModelPrompt(step, ctx);
@@ -655,6 +664,7 @@ async function executeModelStep(
     prompt,
     dataClass,
     track,
+    personLinked,
   });
   // Escalation chain: a provider failure retries on the next tier up
   // until the coordinator — the top tier's failure is final.
@@ -678,6 +688,7 @@ async function executeModelStep(
       prompt,
       dataClass,
       track,
+      personLinked,
     });
   }
   if (result.status === 'blocked') {
@@ -710,6 +721,7 @@ async function executeModelStep(
         dataClass,
         track,
         forVerification: true,
+        personLinked,
       });
       if (verification.status === 'completed') {
         const verdict = (verification.text ?? '').includes('VERDICT:FAIL') ? 'fail' : 'pass';
@@ -740,6 +752,7 @@ async function executeModelStep(
             prompt,
             dataClass,
             track,
+            personLinked,
           });
           if (retry.status === 'completed') {
             Object.assign(output, retry.output ?? {}, { tier: verifierTier, escalated_after_rejection: true });

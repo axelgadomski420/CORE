@@ -1309,3 +1309,83 @@ pierwsze prawdziwe wywołanie bindingu `AI`, rzeczywisty pomiar
 neuronów wobec cennika oraz tor meta-muse (klucz i budżet po
 stronie właściciela). Następny krok: push całości (audyt CF +
 CF-7) po zatwierdzeniu właściciela, potem deploy testowy.
+
+### CF-8: MÓZG — FORTECA EGRESS, BRAIN API, FORECAST, LUDZIE (2026-12-15)
+
+Zbudowane lokalnie jako jeden przyrost (8a+8b+8c) wg
+docs/CF8_BRAIN_DESIGN.md, z funkcją FORECAST zleconą przez
+właściciela w trakcie (przewidywanie skutków i prawdopodobieństw
+przed wykonaniem). Migracje 0009–0011, APP_VERSION 0.8.0-cf8,
+**102/102 testów Miniflare** (85/85 regresji CF-1..CF-7 + audyt,
+17 nowych CF-8), typecheck i `wrangler deploy --dry-run` zielone.
+Bez pusha i deploya.
+
+**Zakaz przekazywania danych — egzekwowanie z dowodami**:
+src/egress.ts jest jedynym modułem wywołującym fetch (test
+statyczny skanuje wszystkie źródła po odrzuceniu komentarzy i
+stringów; zero zależności runtime w package.json). Trzy klasy
+wyjścia: source_read (rejestr destynacji w kodzie, host przypięty
+do bazy operatora, nagłówki wywołującego z allowlisty, token
+GitHuba wstrzykuje brama po sprawdzeniu hosta), model_call
+(ModelTaskPayload — zamknięty zestaw pól, brak pola na osobę/
+profil/fakty/pamięć/sekrety; skan identyfikatorów: e-mail, PESEL
+z sumą kontrolną, tokeny; świeża decyzja polityki CF-7
+re-walidowana przez bramę z tabeli model_policy_decisions, TTL
+5 min), web_push (endpoint ładowany z D1 po id+organizacji).
+Każde wyjście ma wpis audytowy PRZED połączeniem (fail closed),
+odmowy zapisują egress.blocked przed rzuceniem błędu; rozliczenie
+w egress_events bez query, treści, promptów i pełnych endpointów.
+Test dowodowy: niedozwolony host odrzucony przed połączeniem
+(audyt i event istnieją, upstream nietknięty). Zadanie powiązane
+z osobą nigdy nie wywołuje zewnętrznego modelu HTTP
+(blocked_person_context_external_model w bramce CF-7).
+
+**Brain API**: organizacja = granica danych, aplikacja = aktor
+(brain_applications, klucze z application_id, wyłączenie aplikacji
+działa natychmiast), zero webhooków/callbacków. Zadania na
+piramidzie CF-7 z idempotencją per klucz i limitem dziennym
+aplikacji; feedback rozlicza prognozę, zasila Failure Memory i
+doświadczenia, ale nie omija bramek uczenia CF-7; pamięć
+organizacyjna z regułą promocji (tylko explicit_statement
+aktywuje, reszta to propozycje).
+
+**FORECAST**: przed startem executora mózg zapisuje zamrożoną
+prognozę (prawdopodobieństwa success/partial/failure z historii
+organizacji dla typu zadania, konsekwencje per wynik, ryzyka z
+Failure Memory); kolumny prognozy chronią triggery migracji 0010,
+hash prognozy trafia do audytu. Feedback rozlicza wynikiem
+Briera (deterministyczny). Poniżej 10 rozliczonych prognoz dla
+typu: calibration_status = insufficient_data — prognoza nigdy nie
+wychodzi jako pewność. GET /v1/brain/forecast/accuracy raportuje
+trafność per typ.
+
+**Ludzie**: fakty z provenance i capami pewności per źródło
+(korekta 1.00 … inferencja 0.49, przekroczenie = 422, nie clamp),
+inferencja zawsze candidate z datą przeglądu, kategorie wrażliwe
+tylko ze źródła jawnego i ukryte bez zdolności aplikacji
+(odczyt audytowany), korekty wymagają can_assert_user_corrections,
+eksport liczony wyłącznie liczbami rekordów, twarde usunięcie +
+tombstony HMAC blokujące reimport (409), decide tylko dla
+zarejestrowanych typów decyzji z abstain i śladem reguł.
+
+**Odchyłki od projektu (z powodami)**: (1) skan statyczny zamiast
+AST — TypeScript 7 w tym repo nie udostępnia API kompilatora
+Node'owi (require zwraca stub wersji); ten sam tryb awarii, słabszy
+parser, nazwane wprost; (2) operacja sendWebPush mieszka w push.ts
+(krypto RFC), a wyjście sieciowe deliverWebPush w bramie — fetch
+i tak istnieje tylko w egress.ts; (3) audyt egress pomijany w
+hand-built envach testowych bez D1 (produkcja zawsze ma binding);
+(4) aktywne preferencje tylko ze źródeł jawnych (422 dla reszty) —
+pojedyncze wywołanie nie wytwarza preferencji inferowanej;
+(5) pamięć Brain: status proposed + częściowy indeks unikalny na
+bieżących wierszach (zwykły UNIQUE ze szkicu uniemożliwiał
+wersjonowanie); (6) decyzje polityki jako tabela
+model_policy_decisions zamiast tokenu bezstanowego.
+
+**Werdykt CF-8: GO (kod)**. Statusy uczciwe bez zmian: Workers AI
+nadal unverified_live (ścieżka bramy ćwiczona na fałszywym
+bindingu o tym samym interfejsie), meta-muse unconfigured (brak
+klucza, budżet 0 USD), żadna aplikacja kliencka Brain jeszcze nie
+istnieje — API udowodnione testami, nie konsumującą aplikacją.
+Następny krok: push całości (audyt CF + CF-7 + CF-8) po
+zatwierdzeniu właściciela, potem deploy testowy i CF-9.

@@ -1,4 +1,5 @@
 import { appendAudit } from './db.js';
+import { deliverWebPush } from './egress.js';
 import { assertPublicUrl, type Env } from './providers.js';
 
 /**
@@ -299,25 +300,46 @@ export async function sendPushMessage(
   subscription: PushSubscriptionRow,
   payload: string,
 ): Promise<number> {
-  const url = assertPublicUrl(subscription.endpoint, env);
+  assertPublicUrl(subscription.endpoint, env);
   const body = await encryptPushPayload(payload, subscription.p256dh_key, subscription.auth_key);
   const authorization = await buildVapidAuthorization(config, subscription.endpoint);
-  const res = await fetch(url.toString(), {
-    method: 'POST',
-    headers: {
-      authorization,
-      'content-encoding': 'aes128gcm',
-      'content-type': 'application/octet-stream',
-      ttl: '3600',
-      urgency: 'normal',
+  // CF-8a: the network exit goes through the ONE egress gateway
+  // (deliverWebPush in src/egress.ts), which re-loads the endpoint
+  // from D1 by subscription id + organization and audits before
+  // connecting. This module keeps the RFC 8291/8292 crypto and the
+  // payload policy; it no longer calls fetch() itself.
+  return deliverWebPush(
+    env,
+    {
+      organizationId: subscription.organization_id,
+      actorType: 'system',
+      actorId: subscription.id,
+      purpose: 'web_push_delivery',
     },
-    body: body as BodyInit,
-    redirect: 'manual',
-    signal: AbortSignal.timeout(15_000),
-  });
-  // Drain the body so the connection can close cleanly.
-  await res.arrayBuffer().catch(() => undefined);
-  return res.status;
+    { subscriptionId: subscription.id, organizationId: subscription.organization_id, body, authorization },
+  );
+}
+
+/**
+ * The typed web_push operation (design §1.1/§1.5C): the caller names
+ * a subscription and an event type — never an endpoint, never a
+ * payload. The gateway loads the endpoint from D1; the payload is
+ * the closed generic event text. Cross-organization subscription
+ * ids resolve to nothing and send nothing.
+ */
+export async function sendWebPush(
+  env: Env,
+  input: { subscriptionId: string; organizationId: string; eventType: PushEventType },
+): Promise<{ status: 'sent' | 'unconfigured' | 'not_found'; httpStatus?: number }> {
+  const config = await getPushConfig(env);
+  if (!config) return { status: 'unconfigured' };
+  const sub = await env.DB
+    .prepare('SELECT id, organization_id, endpoint, p256dh_key, auth_key FROM push_subscriptions WHERE id = ? AND organization_id = ?')
+    .bind(input.subscriptionId, input.organizationId)
+    .first<PushSubscriptionRow>();
+  if (!sub) return { status: 'not_found' };
+  const httpStatus = await sendPushMessage(env, config, sub, buildPushPayload(input.eventType));
+  return { status: 'sent', httpStatus };
 }
 
 export interface PushDeliveryResult {

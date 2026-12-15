@@ -1,4 +1,5 @@
 import { canonicalJson, extractHtml, parseFeed, sha256Hex, stringifySorted } from './util.js';
+import { fetchSourceRead, systemEgressContext, type EgressContext } from './egress.js';
 import type { PushQueueMessage } from './pushqueue.js';
 
 /**
@@ -107,6 +108,11 @@ export interface Env {
    * what a cron check may wait — a timeout is an honest error, never
    * a hung cron invocation. */
   EURLEX_TIMEOUT_MS?: string;
+  /** CF-8c: HMAC key (SECRET) for person-deletion tombstones
+   * (src/people.ts). Without it a documented development fallback is
+   * used — production must set it so tombstones cannot be forged or
+   * correlated across deployments. */
+  PEOPLE_HMAC_KEY?: string;
 }
 
 export class ProviderError extends Error {
@@ -225,6 +231,16 @@ export function assertPublicUrl(rawUrl: string, env: Env): URL {
 }
 
 // ------------------------------------------------------------ safe fetch
+/**
+ * CF-8a: safeFetch is now a thin delegation to the ONE egress
+ * gateway (src/egress.ts, fetchSourceRead) — this module no longer
+ * calls fetch() itself. The signature is kept for the adapters and
+ * the test suite: `skipSsrf` selects the gateway's 'operator-base'
+ * destination (operator-configured first URL, fully guarded
+ * redirect hops); adapters pass an explicit destinationId from the
+ * registry instead. SSRF rules live in assertPublicUrl above and in
+ * the gateway's per-hop validation.
+ */
 export interface SafeFetchResult {
   status: number;
   text: string;
@@ -234,82 +250,18 @@ export interface SafeFetchResult {
   headers: Record<string, string>;
 }
 
-const MAX_BYTES = 2_000_000;
-
 export async function safeFetch(
   rawUrl: string,
   env: Env,
-  opts: { timeoutMs?: number; skipSsrf?: boolean; headers?: Record<string, string> } = {},
+  opts: { timeoutMs?: number; skipSsrf?: boolean; headers?: Record<string, string>; destinationId?: string; ctx?: EgressContext } = {},
 ): Promise<SafeFetchResult> {
-  const timeoutMs = opts.timeoutMs ?? 15_000;
-  const started = Date.now();
-  let current = rawUrl;
-  for (let hop = 0; hop <= 3; hop++) {
-    // skipSsrf trusts only the FIRST URL (an operator-configured
-    // provider base). Redirect targets are untrusted whoever sent
-    // them, so every hop after the first passes the full guard —
-    // before the CF audit, a provider response could redirect a
-    // skipSsrf request at an internal address unchecked (area 5).
-    const url = opts.skipSsrf && hop === 0 ? new URL(current) : assertPublicUrl(current, env);
-    let res: Response;
-    try {
-      res = await fetch(url.toString(), {
-        method: 'GET',
-        headers: {
-          'user-agent': 'RADAR-CF/0.1 (+https://github.com/axelgadomski420/RADAR)',
-          accept: '*/*',
-          ...(opts.headers ?? {}),
-        },
-        redirect: 'manual',
-        signal: AbortSignal.timeout(timeoutMs),
-      });
-    } catch (e) {
-      if (e instanceof Error && (e.name === 'TimeoutError' || e.name === 'AbortError')) {
-        throw new ProviderError('timeout', `Request to ${url.hostname} timed out after ${timeoutMs} ms`);
-      }
-      throw new ProviderError('network_error', `Request to ${url.hostname} failed: ${e instanceof Error ? e.message : String(e)}`);
-    }
-    if (res.status >= 300 && res.status < 400) {
-      const location = res.headers.get('location');
-      if (!location) throw new ProviderError('bad_redirect', `Redirect without Location from ${url.hostname}`);
-      if (hop === 3) throw new ProviderError('too_many_redirects', `Too many redirects from ${rawUrl}`);
-      current = new URL(location, url).toString();
-      continue;
-    }
-    const text = await readBodyCapped(res, MAX_BYTES);
-    const headers: Record<string, string> = {};
-    res.headers.forEach((value, key) => {
-      headers[key.toLowerCase()] = value;
-    });
-    return { status: res.status, text, finalUrl: url.toString(), latencyMs: Date.now() - started, headers };
-  }
-  throw new ProviderError('too_many_redirects', `Too many redirects from ${rawUrl}`);
-}
-
-async function readBodyCapped(res: Response, maxBytes: number): Promise<string> {
-  if (!res.body) return '';
-  const reader = res.body.getReader();
-  const chunks: Uint8Array[] = [];
-  let total = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    if (value) {
-      total += value.byteLength;
-      if (total > maxBytes) {
-        await reader.cancel().catch(() => undefined);
-        throw new ProviderError('response_too_large', `Response exceeded ${maxBytes} bytes`);
-      }
-      chunks.push(value);
-    }
-  }
-  const merged = new Uint8Array(total);
-  let offset = 0;
-  for (const chunk of chunks) {
-    merged.set(chunk, offset);
-    offset += chunk.byteLength;
-  }
-  return new TextDecoder().decode(merged);
+  const destinationId = opts.destinationId ?? (opts.skipSsrf ? 'operator-base' : 'web-page');
+  return fetchSourceRead(env, opts.ctx ?? systemEgressContext('source_read'), {
+    destinationId,
+    url: rawUrl,
+    timeoutMs: opts.timeoutMs,
+    headers: opts.headers,
+  });
 }
 
 /** Retry instant from rate-limit headers: GitHub's x-ratelimit-reset
@@ -330,9 +282,9 @@ export function retryAtFromHeaders(headers: Record<string, string>): string | un
 async function jsonRequest(
   url: string,
   env: Env,
-  opts: { timeoutMs?: number; headers?: Record<string, string> } = {},
+  opts: { timeoutMs?: number; headers?: Record<string, string>; destinationId: string },
 ): Promise<{ json: unknown; latencyMs: number; headers: Record<string, string> }> {
-  const res = await safeFetch(url, env, { skipSsrf: true, timeoutMs: opts.timeoutMs, headers: opts.headers });
+  const res = await safeFetch(url, env, { timeoutMs: opts.timeoutMs, headers: opts.headers, destinationId: opts.destinationId });
   const host = new URL(url).hostname;
   if (res.status < 200 || res.status >= 300) {
     // Upstream JSON error message when there is one (GitHub/dane.gov.pl
@@ -411,7 +363,7 @@ export interface WatchContent {
 }
 
 export async function fetchWebPage(env: Env, targetRef: string): Promise<WatchContent> {
-  const res = await safeFetch(targetRef, env);
+  const res = await safeFetch(targetRef, env, { destinationId: 'web-page' });
   if (res.status < 200 || res.status >= 300) throw new ProviderError('http_error', `HTTP ${res.status} from ${new URL(targetRef).hostname}`);
   const page = extractHtml(res.text);
   return {
@@ -422,7 +374,7 @@ export async function fetchWebPage(env: Env, targetRef: string): Promise<WatchCo
 }
 
 export async function fetchRss(env: Env, targetRef: string): Promise<WatchContent> {
-  const res = await safeFetch(targetRef, env);
+  const res = await safeFetch(targetRef, env, { destinationId: 'rss-feed' });
   if (res.status < 200 || res.status >= 300) throw new ProviderError('http_error', `HTTP ${res.status} from ${new URL(targetRef).hostname}`);
   const items = parseFeed(res.text);
   const content = items.map((i) => `${i.guid ?? i.link} | ${i.title}`).join('\n');
@@ -462,14 +414,14 @@ export async function fetchKrs(env: Env, krsNumber: string): Promise<WatchConten
   const digits = krsNumber.replace(/\D/g, '');
   if (digits.length !== 10) throw new ProviderError('unsupported_query', 'KRS lookup requires a 10-digit KRS number');
   const url = `${base(env.KRS_BASE_URL, 'https://api-krs.ms.gov.pl/api/krs')}/OdpisAktualny/${digits}?rejestr=P&format=json`;
-  const { json, latencyMs } = await jsonRequest(url, env);
+  const { json, latencyMs } = await jsonRequest(url, env, { destinationId: 'krs' });
   const structured = { krs: digits, ...parseKrsExtract(json) };
   return { content: stringifySorted(structured), summary: structured, sourceId: 'krs' };
 }
 
 export async function fetchEli(env: Env, query: string): Promise<WatchContent & { latencyMs: number }> {
   const url = `${base(env.ELI_BASE_URL, 'https://api.sejm.gov.pl/eli')}/acts/search?title=${encodeURIComponent(query)}&limit=10`;
-  const { json, latencyMs } = await jsonRequest(url, env);
+  const { json, latencyMs } = await jsonRequest(url, env, { destinationId: 'eli' });
   const items = (json as { items?: Record<string, unknown>[] }).items ?? [];
   const structured = items.map((item) => ({
     publisher: String(item['publisher'] ?? 'DU'),
@@ -494,7 +446,7 @@ export async function fetchBzp(env: Env, query: string): Promise<WatchContent & 
     PageSize: '50',
   });
   const url = `${base(env.BZP_BASE_URL, 'https://ezamowienia.gov.pl/mo-board/api/v1')}/notice?${params}`;
-  const { json, latencyMs } = await jsonRequest(url, env, { timeoutMs: 20_000 });
+  const { json, latencyMs } = await jsonRequest(url, env, { timeoutMs: 20_000, destinationId: 'bzp' });
   const notices = Array.isArray(json) ? (json as Record<string, unknown>[]) : [];
   const tokens = query.toLowerCase().split(/\s+/).filter((t) => t.length >= 3);
   const filtered = notices.filter((n) => {
@@ -521,7 +473,7 @@ export async function fetchBzp(env: Env, query: string): Promise<WatchContent & 
 
 export async function fetchGdelt(env: Env, query: string): Promise<WatchContent & { latencyMs: number }> {
   const url = `${base(env.GDELT_BASE_URL, 'https://api.gdeltproject.org/api/v2/doc')}/doc?query=${encodeURIComponent(query)}&mode=artlist&maxrecords=25&format=json&sort=datedesc`;
-  const { json, latencyMs } = await jsonRequest(url, env);
+  const { json, latencyMs } = await jsonRequest(url, env, { destinationId: 'gdelt' });
   const articles = (json as { articles?: Record<string, unknown>[] }).articles ?? [];
   const content = articles.map((a) => `${String(a['url'] ?? '')} | ${String(a['title'] ?? '')}`).join('\n');
   return { content, summary: { articles: articles.length, latest: articles.slice(0, 5).map((a) => String(a['title'] ?? '')) }, sourceId: 'gdelt', latencyMs };
@@ -530,7 +482,7 @@ export async function fetchGdelt(env: Env, query: string): Promise<WatchContent 
 export async function fetchNbp(env: Env, targetRef: string): Promise<WatchContent & { latencyMs: number }> {
   const code = targetRef.trim().toUpperCase();
   const url = `${base(env.NBP_BASE_URL, 'https://api.nbp.pl/api')}/exchangerates/tables/A?format=json`;
-  const { json, latencyMs } = await jsonRequest(url, env);
+  const { json, latencyMs } = await jsonRequest(url, env, { destinationId: 'nbp' });
   const table = Array.isArray(json) ? (json[0] as Record<string, unknown>) : null;
   if (!table) throw new ProviderError('bad_response', 'NBP table A response is empty');
   const rates = (table['rates'] as Record<string, unknown>[]) ?? [];
@@ -547,7 +499,7 @@ export async function fetchNbp(env: Env, targetRef: string): Promise<WatchConten
 
 export async function fetchHackerNews(env: Env, _query: string): Promise<WatchContent & { latencyMs: number }> {
   const url = `${base(env.HN_BASE_URL, 'https://hn.algolia.com/api/v1')}/search?tags=front_page&hitsPerPage=30`;
-  const { json, latencyMs } = await jsonRequest(url, env);
+  const { json, latencyMs } = await jsonRequest(url, env, { destinationId: 'hackernews' });
   const hits = (json as { hits?: Record<string, unknown>[] }).hits ?? [];
   const content = hits.map((h) => `${String(h['objectID'] ?? '')} | ${String(h['title'] ?? '')} | ${String(h['points'] ?? 0)}`).join('\n');
   return { content, summary: { stories: hits.length, top: hits.slice(0, 5).map((h) => String(h['title'] ?? '')) }, sourceId: 'hackernews', latencyMs };
@@ -778,9 +730,9 @@ export async function fetchSejm(env: Env, targetRef: string): Promise<WatchConte
 
   if (proceedingRaw !== undefined) {
     const proceeding = Number(proceedingRaw);
-    const proc = await jsonRequest(`${root}/term${term}/proceedings/${proceeding}`, env);
+    const proc = await jsonRequest(`${root}/term${term}/proceedings/${proceeding}`, env, { destinationId: 'sejm' });
     const p = proc.json as Record<string, unknown>;
-    const votingsRes = await jsonRequest(`${root}/term${term}/votings/${proceeding}`, env);
+    const votingsRes = await jsonRequest(`${root}/term${term}/votings/${proceeding}`, env, { destinationId: 'sejm' });
     const votings = (Array.isArray(votingsRes.json) ? votingsRes.json : []) as Record<string, unknown>[];
     const agendaText = extractHtml(String(p['agenda'] ?? '')).text;
     const lines = [
@@ -805,13 +757,13 @@ export async function fetchSejm(env: Env, targetRef: string): Promise<WatchConte
     };
   }
 
-  const indexRes = await jsonRequest(`${root}/term${term}/votings`, env);
+  const indexRes = await jsonRequest(`${root}/term${term}/votings`, env, { destinationId: 'sejm' });
   const days = (Array.isArray(indexRes.json) ? indexRes.json : []) as SejmVotingDay[];
   if (days.length === 0) {
     throw new ProviderError('not_found', `Sejm term ${term} has no votings (unknown or not-yet-started term)`);
   }
   const latestProceeding = Math.max(...days.map((d) => Number(d.proceeding) || 0));
-  const procRes = await jsonRequest(`${root}/term${term}/proceedings/${latestProceeding}`, env);
+  const procRes = await jsonRequest(`${root}/term${term}/proceedings/${latestProceeding}`, env, { destinationId: 'sejm' });
   const p = procRes.json as Record<string, unknown>;
   const agendaText = extractHtml(String(p['agenda'] ?? '')).text;
   const lines = [
@@ -857,7 +809,7 @@ export async function fetchDaneGovPl(env: Env, targetRef: string): Promise<Watch
 
   if (target.startsWith('dataset:')) {
     const id = target.slice('dataset:'.length);
-    const { json } = await jsonRequest(`${root}/1.4/datasets/${id}`, env);
+    const { json } = await jsonRequest(`${root}/1.4/datasets/${id}`, env, { destinationId: 'dane-gov-pl' });
     const item = ((json as Record<string, unknown>)['data'] ?? {}) as Record<string, unknown>;
     const attrs = (item['attributes'] ?? {}) as Record<string, unknown>;
     const rels = (item['relationships'] ?? {}) as Record<string, Record<string, unknown>>;
@@ -875,7 +827,7 @@ export async function fetchDaneGovPl(env: Env, targetRef: string): Promise<Watch
   }
 
   const params = new URLSearchParams({ q: target, per_page: '25', sort: '-modified' });
-  const { json } = await jsonRequest(`${root}/1.4/datasets?${params}`, env);
+  const { json } = await jsonRequest(`${root}/1.4/datasets?${params}`, env, { destinationId: 'dane-gov-pl' });
   const rootJson = json as Record<string, unknown>;
   const items = (Array.isArray(rootJson['data']) ? rootJson['data'] : []) as Record<string, unknown>[];
   const count = ((rootJson['meta'] ?? {}) as Record<string, unknown>)['count'];
@@ -920,10 +872,12 @@ export async function fetchGithub(env: Env, targetRef: string): Promise<WatchCon
     );
   }
   const root = base(env.GITHUB_BASE_URL, 'https://api.github.com');
+  // CF-8a: no Authorization here — the egress gateway injects the
+  // GitHub token itself, after validating the exact destination host
+  // (credential profile 'github_token' in src/egress.ts).
   const headers: Record<string, string> = {
     accept: 'application/vnd.github+json',
     'x-github-api-version': '2022-11-28',
-    ...(env.GITHUB_TOKEN ? { authorization: `Bearer ${env.GITHUB_TOKEN}` } : {}),
   };
   const started = Date.now();
   const lines: string[] = [`repo ${repoPart} | feeds=${feeds.join(',')}`];
@@ -938,7 +892,7 @@ export async function fetchGithub(env: Env, targetRef: string): Promise<WatchCon
 
   for (const feed of feeds) {
     if (feed === 'repo') {
-      const { json, headers: resHeaders } = await jsonRequest(`${root}/repos/${repoPart}`, env, { headers });
+      const { json, headers: resHeaders } = await jsonRequest(`${root}/repos/${repoPart}`, env, { headers, destinationId: 'github' });
       upstreamRemaining = resHeaders['x-ratelimit-remaining'] ?? upstreamRemaining;
       const r = json as Record<string, unknown>;
       const structured: Record<string, unknown> = {
@@ -952,7 +906,7 @@ export async function fetchGithub(env: Env, targetRef: string): Promise<WatchCon
       lines.push(`repo_meta | ${stringifySorted(structured)}`);
       summary['pushed_at'] = structured['pushed_at'];
     } else if (feed === 'releases') {
-      const { json, headers: resHeaders } = await jsonRequest(`${root}/repos/${repoPart}/releases?per_page=10`, env, { headers });
+      const { json, headers: resHeaders } = await jsonRequest(`${root}/repos/${repoPart}/releases?per_page=10`, env, { headers, destinationId: 'github' });
       upstreamRemaining = resHeaders['x-ratelimit-remaining'] ?? upstreamRemaining;
       const releases = (Array.isArray(json) ? json : []) as Record<string, unknown>[];
       summary['releases'] = releases.length;
@@ -963,7 +917,7 @@ export async function fetchGithub(env: Env, targetRef: string): Promise<WatchCon
         );
       }
     } else if (feed === 'commits') {
-      const { json, headers: resHeaders } = await jsonRequest(`${root}/repos/${repoPart}/commits?per_page=10`, env, { headers });
+      const { json, headers: resHeaders } = await jsonRequest(`${root}/repos/${repoPart}/commits?per_page=10`, env, { headers, destinationId: 'github' });
       upstreamRemaining = resHeaders['x-ratelimit-remaining'] ?? upstreamRemaining;
       const commits = (Array.isArray(json) ? json : []) as Record<string, unknown>[];
       summary['commits'] = commits.length;
@@ -980,7 +934,7 @@ export async function fetchGithub(env: Env, targetRef: string): Promise<WatchCon
       const { json, headers: resHeaders } = await jsonRequest(
         `${root}/repos/${repoPart}/issues?state=open&per_page=10&sort=updated&direction=desc`,
         env,
-        { headers },
+        { headers, destinationId: 'github' },
       );
       upstreamRemaining = resHeaders['x-ratelimit-remaining'] ?? upstreamRemaining;
       const all = (Array.isArray(json) ? json : []) as Record<string, unknown>[];
@@ -1098,7 +1052,7 @@ export async function fetchWikidata(env: Env, targetRef: string): Promise<WatchC
     format: 'json',
   });
   const url = `${base(env.WIKIDATA_BASE_URL, 'https://www.wikidata.org')}/w/api.php?${params}`;
-  const { json, latencyMs } = await jsonRequest(url, env, { headers: { 'user-agent': WIKIMEDIA_USER_AGENT } });
+  const { json, latencyMs } = await jsonRequest(url, env, { headers: { 'user-agent': WIKIMEDIA_USER_AGENT }, destinationId: 'wikidata' });
   const entities = (json as { entities?: Record<string, Record<string, unknown>> }).entities ?? {};
   const entity = entities[qid] ?? Object.values(entities)[0];
   if (!entity || 'missing' in entity) throw new ProviderError('not_found', `Wikidata entity ${qid} not found`);
@@ -1167,7 +1121,7 @@ export async function fetchWikipedia(env: Env, targetRef: string): Promise<Watch
     ...(contentMode ? { exintro: '1', explaintext: '1' } : {}),
   });
   const url = `${apiTemplate.replace('{lang}', lang)}?${params}`;
-  const { json, latencyMs } = await jsonRequest(url, env, { headers: { 'user-agent': WIKIMEDIA_USER_AGENT } });
+  const { json, latencyMs } = await jsonRequest(url, env, { headers: { 'user-agent': WIKIMEDIA_USER_AGENT }, destinationId: 'wikipedia' });
   const pages = ((json as { query?: { pages?: Record<string, unknown>[] } }).query?.pages ?? []) as Record<string, unknown>[];
   const page = pages[0];
   if (!page || 'missing' in page) throw new ProviderError('not_found', `Wikipedia article "${title}" (${lang}) not found`);
@@ -1250,6 +1204,7 @@ export async function fetchEurLex(env: Env, targetRef: string): Promise<WatchCon
   const { json, latencyMs } = await jsonRequest(url, env, {
     timeoutMs: eurlexTimeoutMs(env),
     headers: { accept: 'application/sparql-results+json' },
+    destinationId: 'eur-lex',
   });
   const root = json as { head?: { vars?: string[] }; results?: { bindings?: Record<string, { value?: string }>[] } };
   const bindings = root.results?.bindings;

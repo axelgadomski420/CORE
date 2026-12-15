@@ -28,6 +28,10 @@ export interface ApiKeyContext {
   organizationId: string;
   scopes: string[];
   keyName: string;
+  /** CF-8: the Brain application this key acts for (migration 0009).
+   * Null only for a key row written before the column existed and
+   * not yet lazily attached by src/brain.ts. */
+  applicationId: string | null;
 }
 
 export class HttpError extends Error {
@@ -56,6 +60,7 @@ interface KeyRow {
   rate_limit_per_minute: number;
   expires_at: string | null;
   revoked_at: string | null;
+  application_id?: string | null;
 }
 
 const buckets = new Map<string, { count: number; resetAt: number }>();
@@ -124,5 +129,5 @@ export async function requireApiKey(env: Env, req: Request, requiredScope: strin
     .prepare('UPDATE api_keys SET last_used_at = ?, use_count = use_count + 1 WHERE id = ?')
     .bind(new Date().toISOString(), row.id)
     .run();
-  return { keyId: row.id, organizationId: row.organization_id, scopes, keyName: row.name };
+  return { keyId: row.id, organizationId: row.organization_id, scopes, keyName: row.name, applicationId: row.application_id ?? null };
 }

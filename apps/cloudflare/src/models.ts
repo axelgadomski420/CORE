@@ -1,5 +1,13 @@
 import { appendAudit, newId, nowIso } from './db.js';
 import { sha256Hex } from './util.js';
+import {
+  buildModelTaskPayload,
+  callModel,
+  callWorkersAiBinding,
+  createModelPolicyDecision,
+  type ModelTaskPayload,
+} from './egress.js';
+import type { Env } from './providers.js';
 import { escalateTier, getContract, type PyramidTier } from './agents.js';
 import { checkModelAntiRepeat, recordModelFailure, type ModelErrorClass } from './learning.js';
 
@@ -51,11 +59,35 @@ export interface ModelResponse {
   usage: { inputTokens: number; outputTokens: number; neurons: number };
 }
 
+export interface ModelCallContext {
+  payload: ModelTaskPayload;
+  policyDecisionId: string;
+  organizationId: string;
+  missionId: string;
+  stepId: string;
+}
+
 export interface ModelAdapter {
   readonly provider: string;
   readonly configured: boolean;
   readonly unverifiedLive: boolean;
-  complete(request: ModelRequest): Promise<ModelResponse>;
+  /** CF-8a: adapters no longer fetch anything themselves — the real
+   * adapters delegate to the ONE egress gateway (src/egress.ts),
+   * which re-validates the policy decision and audits before
+   * connecting. The fake adapter is the deterministic test double
+   * for the platform binding itself and performs no network exit. */
+  complete(env: Env, call: ModelCallContext): Promise<ModelResponse>;
+}
+
+function egressCtx(call: ModelCallContext) {
+  return {
+    organizationId: call.organizationId,
+    actorType: 'workflow' as const,
+    actorId: call.missionId,
+    missionId: call.missionId,
+    stepId: call.stepId,
+    purpose: 'mission_model_step',
+  };
 }
 
 /** Neuron pricing (neurons per 1M tokens) — verified against the
@@ -96,14 +128,16 @@ export class WorkersAiAdapter implements ModelAdapter {
   get configured(): boolean {
     return Boolean(this.ai);
   }
-  async complete(request: ModelRequest): Promise<ModelResponse> {
+  async complete(env: Env, call: ModelCallContext): Promise<ModelResponse> {
     if (!this.ai) throw new Error('Workers AI binding (AI) is not bound in this environment');
-    const out = (await this.ai.run(this.modelId, {
-      messages: [{ role: 'user', content: request.prompt }],
-      max_tokens: request.maxOutputTokens ?? 512,
+    const out = (await callWorkersAiBinding(env, egressCtx(call), {
+      modelId: this.modelId,
+      payload: call.payload,
+      policyDecisionId: call.policyDecisionId,
     })) as { response?: unknown; usage?: { prompt_tokens?: number; completion_tokens?: number } };
+    const prompt = call.payload.userTask;
     const text = typeof out?.response === 'string' ? out.response : '';
-    const inputTokens = out?.usage?.prompt_tokens ?? estimateTokens(request.prompt);
+    const inputTokens = out?.usage?.prompt_tokens ?? estimateTokens(prompt);
     const outputTokens = out?.usage?.completion_tokens ?? estimateTokens(text);
     return { text, usage: { inputTokens, outputTokens, neurons: neuronsFor(this.modelId, inputTokens, outputTokens) } };
   }
@@ -132,17 +166,18 @@ export class FakeModelAdapter implements ModelAdapter {
   ) {
     this.provider = provider;
   }
-  async complete(request: ModelRequest): Promise<ModelResponse> {
-    if (request.prompt.includes('FAIL:provider')) {
+  async complete(_env: Env, call: ModelCallContext): Promise<ModelResponse> {
+    const prompt = call.payload.userTask;
+    if (prompt.includes('FAIL:provider')) {
       throw new Error('fake provider failure (test marker)');
     }
-    const hash = await sha256Hex(request.prompt);
-    const text = request.prompt.startsWith('VERIFY_CLAIM:')
-      ? request.prompt.includes('FORCE_FAIL')
+    const hash = await sha256Hex(prompt);
+    const text = prompt.startsWith('VERIFY_CLAIM:')
+      ? prompt.includes('FORCE_FAIL')
         ? 'VERDICT:FAIL'
         : 'VERDICT:PASS'
       : `fake:${this.modelId}:${hash.slice(0, 12)}`;
-    const inputTokens = estimateTokens(request.prompt);
+    const inputTokens = estimateTokens(prompt);
     const outputTokens = estimateTokens(text);
     return {
       text,
@@ -171,27 +206,25 @@ export class MetaMuseAdapter implements ModelAdapter {
   get configured(): boolean {
     return Boolean(this.apiKey) && !CONTRIBUTOR_BLOCKED.test(this.modelId);
   }
-  async complete(request: ModelRequest): Promise<ModelResponse> {
+  async complete(env: Env, call: ModelCallContext): Promise<ModelResponse> {
     if (CONTRIBUTOR_BLOCKED.test(this.modelId)) {
       throw new Error(`Contributor model '${this.modelId}' is blocked globally: it trains on content`);
     }
     if (!this.apiKey) throw new Error('Meta Model API key is not configured (owner decision 2026-12-14: key later)');
-    const res = await fetch('https://api.meta.ai/v1/chat/completions', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json', authorization: `Bearer ${this.apiKey}` },
-      body: JSON.stringify({
-        model: this.modelId,
-        messages: [{ role: 'user', content: request.prompt }],
-        max_tokens: request.maxOutputTokens ?? 512,
-      }),
+    // CF-8a: the HTTP exit belongs to the egress gateway — it injects
+    // the key after the exact-host check and audits before connecting.
+    const result = await callModel(env, egressCtx(call), {
+      providerId: 'meta-muse',
+      modelId: this.modelId,
+      payload: call.payload,
+      policyDecisionId: call.policyDecisionId,
     });
-    if (!res.ok) throw new Error(`Meta Model API HTTP ${res.status}`);
-    const json = (await res.json()) as {
+    const json = result.json as {
       choices?: { message?: { content?: string } }[];
       usage?: { prompt_tokens?: number; completion_tokens?: number };
     };
     const text = json.choices?.[0]?.message?.content ?? '';
-    const inputTokens = json.usage?.prompt_tokens ?? estimateTokens(request.prompt);
+    const inputTokens = json.usage?.prompt_tokens ?? estimateTokens(call.payload.userTask);
     const outputTokens = json.usage?.completion_tokens ?? estimateTokens(text);
     // Paid track: neurons do not apply; the USD budget gate is what
     // stops calls (budget 0 by owner decision). usage.neurons is 0.
@@ -398,6 +431,10 @@ export async function runModelStep(
     /** Verification call: the result must be checked by the NEXT
      * tier up (producer != verifier, design §4.7). */
     forVerification?: boolean;
+    /** CF-8: the task is linked to a person record (Brain
+     * person_links). External HTTP models are then refused outright
+     * — a profile never becomes prompt material (design §1.6/§2.5). */
+    personLinked?: boolean;
   },
 ): Promise<ModelStepResult> {
   const track = input.track ?? 'workers-ai';
@@ -481,6 +518,20 @@ export async function runModelStep(
     };
   }
 
+  // Gate 1b (CF-8) — person-linked tasks never call external HTTP
+  // models. The block is recorded like every other gate refusal.
+  if (input.personLinked && track === 'meta-muse') {
+    await ledger({ status: 'blocked_policy' });
+    return {
+      status: 'blocked',
+      provider: adapter.provider,
+      model: modelId,
+      tier,
+      error:
+        'blocked_person_context_external_model: this task is linked to a person record; external HTTP models never receive person-linked tasks (design §1.6)',
+    };
+  }
+
   // Gate 2 — Failure Memory anti-repeat for this (provider, model).
   const anti = await checkModelAntiRepeat(db, {
     organizationId: input.organizationId,
@@ -536,9 +587,48 @@ export async function runModelStep(
     sourceTier = reservation.sourceTier;
   }
 
-  // Gate 5 — the call.
+  // Gate 5 — the call. CF-8a: the prompt becomes a ModelTaskPayload
+  // (the only shape the egress gateway accepts — it has no field for
+  // a profile, facts, memory or secrets) and the policy verdict
+  // becomes a fresh, single-purpose decision the gateway
+  // re-validates before connecting.
+  let payload: ModelTaskPayload;
+  let policyDecisionId: string;
   try {
-    const response = await adapter.complete({ prompt: input.prompt });
+    payload = buildModelTaskPayload({
+      taskCode: input.agentId,
+      instructionTemplateId: 'pyramid-step-v1',
+      userTask: input.prompt,
+      sourceEvidence: [],
+      outputSchemaId: 'text-v1',
+      dataClass: input.dataClass === 'confidential' ? 'task_internal' : 'public',
+    });
+    policyDecisionId = await createModelPolicyDecision(db, {
+      organizationId: input.organizationId,
+      provider: adapter.provider,
+      model: modelId,
+      dataClass: input.dataClass,
+      decision: 'approved',
+      reason: verdict.reason,
+    });
+  } catch (e) {
+    await ledger({ status: 'blocked_policy' });
+    return {
+      status: 'blocked',
+      provider: adapter.provider,
+      model: modelId,
+      tier,
+      error: `blocked_policy: ${e instanceof Error ? e.message : String(e)}`,
+    };
+  }
+  try {
+    const response = await adapter.complete({ ...(env as ModelEnv), DB: db } as Env, {
+      payload,
+      policyDecisionId,
+      organizationId: input.organizationId,
+      missionId: input.missionId,
+      stepId: input.stepId,
+    });
     if (sourceTier) await settleNeurons(db, sourceTier, reserveCap, response.usage.neurons);
     await ledger({
       status: 'completed',

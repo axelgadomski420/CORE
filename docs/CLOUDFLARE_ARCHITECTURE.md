@@ -959,3 +959,185 @@ first real `AI` binding call, real neuron metering vs the pricing
 table, and the meta-muse track (key + budget are the owner's)
 remain open. Next step: push the whole pending snapshot (CF audit
 + CF-7) on the owner's approval, then the test deploy from §11.
+
+## 13. What CF-8 built (the Brain: egress fortress, Brain API, FORECAST, people, 2026-12-15)
+
+Design: `docs/CF8_BRAIN_DESIGN.md`; the owner's directive: the CF
+edition becomes the brain for all of the owner's applications over
+one API, safely — data is not forwarded anywhere, the brain learns
+from errors and about people, and (added by the owner during the
+build order) it predicts consequences and probabilities before
+acting. Built locally as one increment (8a+8b+8c), migrations
+0009–0011, APP_VERSION 0.8.0-cf8. Verification: **102/102 Miniflare
+tests** (85/85 regression CF-1..CF-7 + audit, 17 new CF-8),
+typecheck green, `wrangler deploy --dry-run` green. No push, no
+deploy.
+
+### 8a Egress Fortress (migration 0009)
+
+`src/egress.ts` is the ONLY module that calls the global `fetch()`.
+It exposes typed operations, never a general HTTP client:
+
+- `fetchSourceRead` — GET-only, body-less reads. Destinations come
+  from a registry in code: each provider destination pins the exact
+  host of its operator-configured base URL (Wikipedia's default
+  template is the one suffix rule, `*.wikipedia.org`); `web-page` /
+  `rss-feed` are the dynamic WATCH targets and pass the full SSRF
+  guard on every hop; `operator-base` is the legacy provider mode
+  (trusted first URL, guarded redirect hops — the CF audit area-5
+  behaviour, preserved). Caller headers are allowlisted (`Accept`,
+  `User-Agent`, `X-GitHub-Api-Version`); Authorization/cookies are
+  refused before the network. The GitHub token is injected by the
+  gateway itself, after the exact-host check (credential profile).
+- `callModel` / `callWorkersAiBinding` — model exits. The caller
+  names a provider + exact model from the egress registry (Meta
+  Model API host `api.meta.ai`; the three Workers AI model ids) and
+  must present a **fresh policy decision** (`model_policy_decisions`,
+  5-minute TTL, organization+provider+model bound) minted by the
+  CF-7 policy gate; the gateway re-validates it before connecting.
+  The only payload shape is `ModelTaskPayload`
+  (`buildModelTaskPayload`): a closed field set with NO field for a
+  person, profile, facts, preferences, interaction history,
+  organizational memory or secrets; unknown fields are refused, and
+  a deterministic identifier scan (e-mail, PESEL with checksum,
+  credential-shaped tokens) refuses task text carrying identifiers.
+- `deliverWebPush` — the endpoint is loaded from D1 by
+  subscription id + organization; a caller can never supply or
+  substitute an endpoint. `src/push.ts` keeps the RFC 8291/8292
+  crypto and payload policy and routes its single send through the
+  gateway; `sendWebPush` (subscription id + event type only) is the
+  typed operation on top.
+
+Every operation writes its hash-chained audit entry BEFORE
+connecting (fail closed: no audit, no connection) and settles an
+`egress_events` row with host, class, method, byte counts, status
+and latency — never a URL query, body, prompt, secret or full push
+endpoint. Denials write `egress.blocked` first, then throw. All
+WATCH providers, both model adapters and the push sender were
+refactored onto the gateway; CF-7's `runModelStep` now builds the
+payload and the policy decision inside its gate flow, and refuses
+person-linked tasks on the external HTTP track
+(`blocked_person_context_external_model`).
+
+Proof tests: a mission/provider read to an unregistered host is
+denied BEFORE connecting (blocked audit + egress event exist, the
+fixture upstream is untouched, the trail contains no query); a
+provider read through the gateway settles a completed egress event;
+the payload constructor refuses person-shaped fields and identifier
+text; the model gateway refuses a call with no/stale policy
+decision and completes+audit one with a fresh decision and a fake
+binding; a cross-organization push subscription id sends nothing.
+The static scan test walks every `src/*.ts` file and fails on any
+`fetch(`/WebSocket/EventSource/XHR/sendBeacon outside egress.ts,
+and on any runtime dependency in package.json (there are none —
+nothing can phone home).
+
+### 8b Brain Core (migration 0010)
+
+Tenant model per the design's recommendation: the ORGANIZATION is
+the data boundary; `brain_applications` are actors inside it and a
+key belongs to exactly one application (`api_keys.application_id`,
+migration 0009; pre-CF-8 keys attach lazily to a per-organization
+`legacy` application without gaining Brain scopes). A disabled
+application refuses its keys on every Brain route. There are no
+webhooks and no callbacks — applications poll.
+
+- `POST /v1/brain/tasks` (`brain:tasks:write`, Idempotency-Key per
+  key) creates a CF-2/CF-7 mission from a registered template and
+  returns the `radar-brain/1` envelope with provenance;
+  `GET /v1/brain/tasks[/:id]` (`brain:tasks:read`) returns status,
+  steps, findings and the verification status — a result without
+  verified findings is never labelled verified. Foreign tasks are
+  404. Per-application daily task limits are enforced before a
+  mission is created.
+- **FORECAST** (owner directive): before the executor starts, the
+  brain writes a forecast for the task — outcome probabilities
+  (success/partial/failure) from the organization's own settled
+  history for that task type (Laplace-smoothed; a declared prior
+  before any history), predicted consequences per outcome, and
+  risks drawn from Failure Memory. The forecast is FROZEN:
+  migration 0010 triggers abort any UPDATE of the prediction
+  columns, and its SHA-256 hash is audited. Until a task type has
+  10 settled forecasts, `calibration_status` is
+  `insufficient_data` and every forecast carries that label.
+- `POST /v1/brain/feedback` (`brain:feedback:write`, idempotent)
+  records the real outcome: it settles the frozen forecast with a
+  deterministic **Brier score**, records an experience, and on
+  failure a Failure Memory entry — it never changes a strategy,
+  policy or budget (the CF-7 learning gates still decide).
+  `person_updates` in feedback are validated against the people
+  rules before anything is recorded.
+  `GET /v1/brain/forecast/accuracy` reports settled counts and mean
+  Brier per task type with the same calibration honesty.
+- `GET|POST /v1/brain/memory` (`brain:memory:read/write`):
+  organizational memory with provenance. Only an explicit statement
+  activates a memory directly; everything else stays a `proposed`
+  record that does not influence decisions. Versioning supersedes
+  the current row (partial unique index on current rows).
+
+### 8c People & decisions (migration 0011)
+
+`persons`, `person_external_ids`, `person_aliases`, `person_facts`,
+`person_preferences`, `person_interactions` — all organization-
+scoped, every fact with provenance and a per-source confidence cap
+(correction 1.00, explicit statement 0.95, application event 0.80,
+import 0.70, mission outcome 0.65, feedback 0.60, inference 0.49);
+exceeding a cap is a 422, not a clamp. Inference is always a
+candidate with a review date and never supersedes; explicit
+statements and corrections supersede. Sensitive categories exist
+only from an explicit source, are hidden from applications without
+`people_sensitive_access`, and sensitive reads are audited.
+Corrections additionally require the application's
+`can_assert_user_corrections` capability. Export is generated in
+the response and accounted by record counts only. Deletion is a
+hard delete of the person and all child rows, scrubs Brain task
+person-links, and leaves only HMAC tombstones
+(`person_deletion_tombstones`, 365-day suppression) so a silent
+re-import of the same external reference is refused (409).
+`POST /v1/brain/decide` (`brain:decide:write`) serves only the
+registered decision types (`task_route`, `fact_precedence`,
+`memory_retrieval`, `notification_priority`) with deterministic
+rules, rationale codes, an abstain path and a stored trace — a
+decision executes nothing.
+
+### Deviations from the design (with reasons)
+
+1. **Static scan instead of a TypeScript-AST scan** (§1.8): the
+   repo's TypeScript 7 native package exposes no compiler API to
+   Node (`require('typescript')` returns a version stub), so the
+   test scans comment/string-stripped sources for every forbidden
+   call shape. Same failure mode (any direct network call outside
+   egress.ts fails the suite), weaker parser — named, not hidden.
+2. **Push split**: the typed `sendWebPush` operation lives in
+   `src/push.ts` (it needs the RFC crypto), while the network exit
+   (`deliverWebPush`) is in the gateway. No fetch exists outside
+   egress.ts either way.
+3. **Egress audit skip without D1**: hand-built unit-test envs
+   without a DB binding (the CF audit SSRF test) cannot record
+   egress; the gateway then skips the audit write instead of
+   crashing. Production always binds D1.
+4. **Active preferences only from explicit sources** (§2.3 allows
+   inferred preferences after repeated observations): a single API
+   call must not manufacture one, so non-explicit preference writes
+   are a 422; inferred preferences remain a learning-cycle product.
+5. **Brain memory table** carries a `proposed` status and a partial
+   unique index on current rows (the design sketch's plain UNIQUE
+   would have made versioning impossible).
+6. **Policy decisions are gateway re-validated** via the new
+   `model_policy_decisions` table rather than a stateless token —
+   a decision is organization/provider/model-bound and expires in
+   5 minutes.
+
+### Verdict
+
+**CF-8 GO (code)** — the egress fortress, Brain API, FORECAST,
+people and decisions are built and proven in Miniflare. Honest
+statuses unchanged: **Workers AI remains `unverified_live`** (the
+gateway path is exercised against a fake binding implementing the
+same interface; the first live call still waits for the owner's
+test deploy), the meta-muse track remains `unconfigured` (no key,
+paid budget 0 USD), and no Brain client application exists yet —
+the API is proven by tests, not by a consuming app. Next step:
+push (CF audit + CF-7 + CF-8) on the owner's approval, then the
+test deploy, then CF-9 (DREAMS + Mission Control) per the owner's
+queue.

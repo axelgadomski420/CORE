@@ -1,4 +1,4 @@
-# RADAR — Cloudflare edition (Stages CF-1 + CF-2 + CF-3 + CF-4 + CF-5 + CF-6 + CF-7).
+# RADAR — Cloudflare edition (Stages CF-1 + CF-2 + CF-3 + CF-4 + CF-5 + CF-6 + CF-7 + CF-8).
 # Local development/testing only until the owner creates a Cloudflare
 # account: database_id below is a placeholder; `wrangler deploy` requires
 # a real D1 database id from the owner's account (see
@@ -85,7 +85,7 @@ crons = ["*/15 * * * *"]
 # cannot reach private ranges from the edge anyway, and this flag exists
 # solely so Miniflare tests can use a local HTTP fixture server.
 ALLOW_PRIVATE_TARGETS = "false"
-APP_VERSION = "0.7.0-cf7"
+APP_VERSION = "0.8.0-cf8"
 # CF-6 daily Queues operation budget enforced in D1 (queue_budget_days).
 # Default in code: 9000 = the Free plan's 10,000 ops/day minus a 10%
 # margin for redeliveries and other account queue traffic.
@@ -133,6 +133,17 @@ WORKFLOW_STEPS_DAILY_LIMIT = "3000"
 #                                  Free plan's Workers AI allowance.
 # META_MUSE_BUDGET_USD = "0"
 # WORKERS_AI_NEURONS_DAILY_LIMIT = "10000"
+# CF-8 Brain — one optional operator secret:
+#   PEOPLE_HMAC_KEY      -> SECRET, never a var in this file:
+#                           `wrangler secret put PEOPLE_HMAC_KEY`
+#                           Keys the HMAC of person-deletion
+#                           tombstones (src/people.ts). Without it a
+#                           documented development fallback is used;
+#                           production must set it.
+# CF-8 adds no new bindings: the egress gateway (src/egress.ts) is
+# the only module that calls fetch, Brain data lives in the same D1
+# database (migrations 0009-0011), and there are no webhooks or
+# callbacks to configure — applications poll the Brain API.
 # CF-5 watch adapters — all optional operator vars:
 #   WIKIDATA_BASE_URL   -> default https://www.wikidata.org
 #   WIKIPEDIA_API_URL   -> URL template with {lang},
