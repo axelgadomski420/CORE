@@ -807,11 +807,45 @@ export async function callWorkersAiBinding(
  *    whisper-large-v3 / whisper-large-v3-turbo.
  *  - Mistral: POST {base}/v1/chat/completions, Bearer key
  *    (docs.mistral.ai).
- *  - Gemini: POST {base}/v1beta/models/{model}:generateContent,
- *    key in the `x-goog-api-key` header (ai.google.dev API
- *    reference) — the key is never placed in the URL.
+ *  - Gemini: OpenAI-compatible, POST
+ *    {base}/v1beta/openai/chat/completions with base
+ *    https://generativelanguage.googleapis.com, Bearer key from
+ *    Google AI Studio. EXCLUDED on 2026-12-15 (free tier may not
+ *    serve EEA end users and trains on submitted content), then
+ *    RE-ADMITTED the same day on the owner's explicit reversal
+ *    ("wepnij Googla w CORE") with those facts on the record: the
+ *    free-tier caveats stand in this comment and in the deploy
+ *    checklist; the key is the owner's to supply. Catalog rotated
+ *    since: gemini-2.5-flash is deprecated, the current free Flash
+ *    is gemini-3.8-flash with gemini-2.5-flash-lite still served
+ *    (aggregator checks 2026-10/11) — ids re-verified live at
+ *    deploy, like NVIDIA's.
+ *  - Google Cloud Speech (a SEPARATE contract from Gemini: Google
+ *    Cloud terms, customer content is not used for training, free
+ *    monthly quotas — TTS 4M Standard / 1M Neural2 characters, STT
+ *    60 minutes): STT POST {base}/v1/speech:recognize, TTS POST
+ *    {base}/v1/text:synthesize, API key in the `x-goog-api-key`
+ *    header. Both speak Polish (pl-PL) — this is CORE's Polish
+ *    server voice.
+ *  - OpenRouter: OpenAI-compatible, POST {base}/v1/chat/completions
+ *    with base https://openrouter.ai/api, Bearer key
+ *    (openrouter.ai/docs). OWNER RULE (2026-12-15): free endpoints
+ *    ONLY — the registry below carries only `:free` model ids and
+ *    callChatCompletion refuses any OpenRouter model id that does
+ *    not end in `:free`, so a paid model cannot be reached through
+ *    this gateway even by a future config change. The registered
+ *    model is Meta's Muse Ember free endpoint; the provider sits
+ *    LAST in the CORE chat chain (last resort).
+ *  - NVIDIA NIM: OpenAI-compatible, POST {base}/v1/chat/completions
+ *    with base https://integrate.api.nvidia.com, Bearer nvapi- key
+ *    (build.nvidia.com). Free Developer Program endpoints under
+ *    NVIDIA's API Trial Terms: internal testing and evaluation
+ *    ONLY, never production; NVIDIA may collect prompts to improve
+ *    its models; the free catalog rotates. Registered as a
+ *    development-phase provider (owner decision 2026-12-15), to be
+ *    disabled or re-licensed before any commercial launch.
  * Operator base-URL overrides (GROQ_BASE_URL / MISTRAL_BASE_URL /
- * GEMINI_BASE_URL) pin the destination exactly like the source
+ * OPENROUTER_BASE_URL / NVIDIA_BASE_URL) pin the destination exactly like the source
  * registry's operator bases: the gateway connects only to the
  * override's own origin.
  */
@@ -837,22 +871,40 @@ export interface ChatMessage {
   toolCalls?: ChatToolCall[];
   /** CF-12: a tool-result message answering one tool call. */
   toolCallId?: string;
-  /** CF-12: the tool's name on a tool-result message (Gemini's
-   * functionResponse shape requires it). */
+  /** CF-12: the tool's name on a tool-result message. */
   name?: string;
 }
 
 interface ChatDestination {
   providerId: string;
   baseUrl: string;
-  credential: 'GROQ_API_KEY' | 'MISTRAL_API_KEY' | 'GEMINI_API_KEY';
+  credential: 'GROQ_API_KEY' | 'MISTRAL_API_KEY' | 'GEMINI_API_KEY' | 'OPENROUTER_API_KEY' | 'NVIDIA_API_KEY';
   models: readonly string[];
-  shape: 'openai' | 'gemini';
 }
 
 export const GROQ_CHAT_MODELS: readonly string[] = ['llama-3.3-70b-versatile', 'llama-3.1-8b-instant'];
 export const MISTRAL_CHAT_MODELS: readonly string[] = ['mistral-small-latest', 'mistral-large-latest'];
-export const GEMINI_CHAT_MODELS: readonly string[] = ['gemini-2.5-flash'];
+/** Google Gemini via the OpenAI-compatibility endpoint (owner
+ * re-admitted Google on 2026-12-15 — see the registry note above
+ * for the free-tier caveats he accepted). Ids from the December
+ * 2026 free-tier listings: gemini-3.8-flash is the current free
+ * Flash; gemini-2.5-flash-lite remains served. */
+export const GEMINI_CHAT_MODELS: readonly string[] = ['gemini-3.8-flash', 'gemini-2.5-flash-lite'];
+/** Owner rule (2026-12-15): OpenRouter carries FREE endpoints
+ * only. Every id here MUST end in `:free` — enforced again in
+ * callChatCompletion. Muse Ember 1.1 free is Meta's endpoint for
+ * cheap agent work (listed on OpenRouter 2026-12-08). */
+export const OPENROUTER_CHAT_MODELS: readonly string[] = ['meta/muse-ember-1.1:free'];
+/** NVIDIA NIM hosted free endpoints (build.nvidia.com catalog,
+ * verified against the live catalog listing 2026-11-26): the free
+ * Developer Program key serves these at integrate.api.nvidia.com
+ * under NVIDIA's API Trial Terms — internal testing/evaluation
+ * ONLY, no production, prompts may be collected by NVIDIA. The
+ * provider therefore sits behind the same public-only policy as
+ * every chat provider and is a development-phase capacity boost,
+ * not a production channel. Catalog ids rotate; these were the
+ * verified free chat ids at registration time. */
+export const NVIDIA_CHAT_MODELS: readonly string[] = ['nvidia/nemotron-3-ultra-550b-a55b', 'meta/muse-glimmer-30b', 'nvidia/nemotron-3.5-lightning-30b-a3b'];
 export const GROQ_STT_MODELS: readonly string[] = ['whisper-large-v3-turbo', 'whisper-large-v3'];
 
 export function resolveChatDestination(env: Env, providerId: string): ChatDestination | null {
@@ -863,7 +915,6 @@ export function resolveChatDestination(env: Env, providerId: string): ChatDestin
         baseUrl: base(env.GROQ_BASE_URL, 'https://api.groq.com'),
         credential: 'GROQ_API_KEY',
         models: GROQ_CHAT_MODELS,
-        shape: 'openai',
       };
     case 'mistral':
       return {
@@ -871,7 +922,6 @@ export function resolveChatDestination(env: Env, providerId: string): ChatDestin
         baseUrl: base(env.MISTRAL_BASE_URL, 'https://api.mistral.ai'),
         credential: 'MISTRAL_API_KEY',
         models: MISTRAL_CHAT_MODELS,
-        shape: 'openai',
       };
     case 'gemini':
       return {
@@ -879,7 +929,20 @@ export function resolveChatDestination(env: Env, providerId: string): ChatDestin
         baseUrl: base(env.GEMINI_BASE_URL, 'https://generativelanguage.googleapis.com'),
         credential: 'GEMINI_API_KEY',
         models: GEMINI_CHAT_MODELS,
-        shape: 'gemini',
+      };
+    case 'openrouter':
+      return {
+        providerId,
+        baseUrl: base(env.OPENROUTER_BASE_URL, 'https://openrouter.ai/api'),
+        credential: 'OPENROUTER_API_KEY',
+        models: OPENROUTER_CHAT_MODELS,
+      };
+    case 'nvidia':
+      return {
+        providerId,
+        baseUrl: base(env.NVIDIA_BASE_URL, 'https://integrate.api.nvidia.com'),
+        credential: 'NVIDIA_API_KEY',
+        models: NVIDIA_CHAT_MODELS,
       };
     default:
       return null;
@@ -913,7 +976,7 @@ export interface ChatCompletionResult {
 export async function callChatCompletion(
   env: Env,
   ctx: EgressContext,
-  request: { providerId: string; modelId: string; messages: ChatMessage[]; policyDecisionId?: string; maxOutputTokens?: number; tools?: ChatToolDef[] },
+  request: { providerId: string; modelId: string; messages: ChatMessage[]; policyDecisionId?: string; maxOutputTokens?: number; tools?: ChatToolDef[]; credentialName?: string },
 ): Promise<ChatCompletionResult> {
   const beginBase: BeginEgressInput = {
     egressClass: 'model_call',
@@ -940,6 +1003,14 @@ export async function callChatCompletion(
   if (!destination.models.includes(request.modelId)) {
     return fail('egress_destination_denied', `Model '${request.modelId}' is not registered for chat provider '${request.providerId}'`, null, false);
   }
+  // Owner rule (2026-12-15), enforced independently of the
+  // registry: OpenRouter is free-endpoints-only. A model id that
+  // does not end in `:free` is refused before any policy or
+  // connection work, so no configuration can turn this gateway
+  // into a paid OpenRouter channel.
+  if (request.providerId === 'openrouter' && !request.modelId.endsWith(':free')) {
+    return fail('egress_destination_denied', `OpenRouter model '${request.modelId}' is not a free endpoint (':free'); paid OpenRouter models are refused by owner rule`, null, false);
+  }
   if (!Array.isArray(request.messages) || request.messages.length === 0 || request.messages.some((m) => typeof m?.content !== 'string' || m.content.length > 20_000)) {
     return fail('egress_payload_denied', 'chat messages must be a non-empty list of texts of at most 20000 characters', null, false);
   }
@@ -957,62 +1028,41 @@ export async function callChatCompletion(
   if (!(await validatePolicyDecision(env, ctx, request.providerId, request.modelId, request.policyDecisionId))) {
     return fail('egress_policy_denied', 'No fresh approved policy decision for this chat provider, model and organization — the CF-7 policy gate must decide first', null, true);
   }
-  const apiKey = env[destination.credential];
+  // Multi-account rotation (owner has two Mistral accounts): the
+  // caller may name the provider's SECOND secret (`<CREDENTIAL>_2`)
+  // — and nothing else. The gateway still injects the value itself;
+  // callers pass secret NAMES only, exactly like integrations.
+  const credentialName = request.credentialName ?? destination.credential;
+  if (credentialName !== destination.credential && credentialName !== `${destination.credential}_2`) {
+    return fail('egress_destination_denied', `Credential '${credentialName}' is not a registered secret name for chat provider '${request.providerId}'`, null, false);
+  }
+  const apiKey = (env as unknown as Record<string, string | undefined>)[credentialName];
   if (!apiKey) {
-    return fail('unconfigured', `${request.providerId} API key is not configured (${destination.credential} secret missing); nothing was called`, null, true);
+    return fail('unconfigured', `${request.providerId} API key is not configured (${credentialName} secret missing); nothing was called`, null, true);
   }
   const maxTokens = request.maxOutputTokens ?? 512;
   let url: string;
   let body: string;
   const headers: Record<string, string> = { 'content-type': 'application/json' };
   const tools = request.tools && request.tools.length > 0 ? request.tools : undefined;
-  if (destination.shape === 'openai') {
-    url = request.providerId === 'groq' ? `${destination.baseUrl}/openai/v1/chat/completions` : `${destination.baseUrl}/v1/chat/completions`;
-    body = JSON.stringify({
-      model: request.modelId,
-      messages: request.messages.map((m) => {
-        if (m.role === 'tool') return { role: 'tool', tool_call_id: m.toolCallId ?? '', content: m.content };
-        if (m.role === 'assistant' && m.toolCalls && m.toolCalls.length > 0) {
-          return {
-            role: 'assistant',
-            content: m.content || null,
-            tool_calls: m.toolCalls.map((c) => ({ id: c.id, type: 'function', function: { name: c.name, arguments: c.arguments } })),
-          };
-        }
-        return { role: m.role, content: m.content };
-      }),
-      max_tokens: maxTokens,
-      ...(tools ? { tools: tools.map((t) => ({ type: 'function', function: { name: t.name, description: t.description, parameters: t.parameters } })) } : {}),
-    });
-    headers['authorization'] = `Bearer ${apiKey}`;
-  } else {
-    url = `${destination.baseUrl}/v1beta/models/${encodeURIComponent(request.modelId)}:generateContent`;
-    const system = request.messages.find((m) => m.role === 'system');
-    body = JSON.stringify({
-      ...(system ? { system_instruction: { parts: [{ text: system.content }] } } : {}),
-      contents: request.messages
-        .filter((m) => m.role !== 'system')
-        .map((m) => {
-          if (m.role === 'tool') {
-            return { role: 'user', parts: [{ functionResponse: { name: m.name ?? 'tool', response: { result: m.content } } }] };
-          }
-          if (m.role === 'assistant' && m.toolCalls && m.toolCalls.length > 0) {
-            return {
-              role: 'model',
-              parts: m.toolCalls.map((c) => {
-                let args: unknown = {};
-                try { args = JSON.parse(c.arguments) as unknown; } catch { args = {}; }
-                return { functionCall: { name: c.name, args } };
-              }),
-            };
-          }
-          return { role: m.role === 'assistant' ? 'model' : 'user', parts: [{ text: m.content }] };
-        }),
-      generationConfig: { maxOutputTokens: maxTokens },
-      ...(tools ? { tools: [{ functionDeclarations: tools.map((t) => ({ name: t.name, description: t.description, parameters: t.parameters })) }] } : {}),
-    });
-    headers['x-goog-api-key'] = apiKey;
-  }
+  url = request.providerId === 'groq' ? `${destination.baseUrl}/openai/v1/chat/completions` : request.providerId === 'gemini' ? `${destination.baseUrl}/v1beta/openai/chat/completions` : `${destination.baseUrl}/v1/chat/completions`;
+  body = JSON.stringify({
+    model: request.modelId,
+    messages: request.messages.map((m) => {
+      if (m.role === 'tool') return { role: 'tool', tool_call_id: m.toolCallId ?? '', content: m.content };
+      if (m.role === 'assistant' && m.toolCalls && m.toolCalls.length > 0) {
+        return {
+          role: 'assistant',
+          content: m.content || null,
+          tool_calls: m.toolCalls.map((c) => ({ id: c.id, type: 'function', function: { name: c.name, arguments: c.arguments } })),
+        };
+      }
+      return { role: m.role, content: m.content };
+    }),
+    max_tokens: maxTokens,
+    ...(tools ? { tools: tools.map((t) => ({ type: 'function', function: { name: t.name, description: t.description, parameters: t.parameters } })) } : {}),
+  });
+  headers['authorization'] = `Bearer ${apiKey}`;
   beginBase.requestBytes = new TextEncoder().encode(body).byteLength;
   const handle = await beginEgress(env, ctx, beginBase);
   const started = Date.now();
@@ -1037,39 +1087,26 @@ export async function callChatCompletion(
     }
     let json: {
       choices?: { message?: { content?: string; tool_calls?: { id?: string; function?: { name?: string; arguments?: string } }[] } }[];
-      candidates?: { content?: { parts?: { text?: string; functionCall?: { name?: string; args?: unknown } }[] } }[];
       usage?: { prompt_tokens?: number; completion_tokens?: number };
-      usageMetadata?: { promptTokenCount?: number; candidatesTokenCount?: number };
     };
     try {
       json = JSON.parse(text) as typeof json;
     } catch {
       throw new ChatProviderError('bad_json', `${request.providerId} response is not JSON`, res.status, true);
     }
-    const outText =
-      destination.shape === 'openai'
-        ? (json.choices?.[0]?.message?.content ?? '')
-        : (json.candidates?.[0]?.content?.parts ?? []).map((p) => p.text ?? '').join('');
+    const outText = json.choices?.[0]?.message?.content ?? '';
     // CF-12: normalize the providers' tool-call shapes into one.
     const toolCalls: ChatToolCall[] = [];
-    if (destination.shape === 'openai') {
-      for (const [i, call] of (json.choices?.[0]?.message?.tool_calls ?? []).entries()) {
-        if (call.function?.name) {
-          toolCalls.push({ id: call.id ?? `call_${i}`, name: call.function.name, arguments: call.function.arguments ?? '{}' });
-        }
-      }
-    } else {
-      for (const [i, part] of (json.candidates?.[0]?.content?.parts ?? []).entries()) {
-        if (part.functionCall?.name) {
-          toolCalls.push({ id: `call_${i}`, name: part.functionCall.name, arguments: JSON.stringify(part.functionCall.args ?? {}) });
-        }
+    for (const [i, call] of (json.choices?.[0]?.message?.tool_calls ?? []).entries()) {
+      if (call.function?.name) {
+        toolCalls.push({ id: call.id ?? `call_${i}`, name: call.function.name, arguments: call.function.arguments ?? '{}' });
       }
     }
     return {
       text: outText,
       usage: {
-        inputTokens: json.usage?.prompt_tokens ?? json.usageMetadata?.promptTokenCount ?? 0,
-        outputTokens: json.usage?.completion_tokens ?? json.usageMetadata?.candidatesTokenCount ?? 0,
+        inputTokens: json.usage?.prompt_tokens ?? 0,
+        outputTokens: json.usage?.completion_tokens ?? 0,
       },
       httpStatus: res.status,
       ...(toolCalls.length > 0 ? { toolCalls } : {}),
@@ -1155,6 +1192,377 @@ export async function transcribeAudio(
     if (e instanceof ChatProviderError) throw e;
     await settleEgress(env, handle, 'failed', { errorCode: 'network_error', latencyMs: Date.now() - started });
     throw new ChatProviderError('network_error', `groq STT request failed: ${e instanceof Error ? e.message : String(e)}`, null, true);
+  }
+}
+
+// ------------------------------------------------------------ NVIDIA speech (owner increment 2026-12-15)
+/**
+ * NVIDIA hosted speech (build.nvidia.com / NVCF), verified against
+ * NVIDIA's public Speech NIM documentation and the models' API
+ * pages on 2026-12-15:
+ *  - ASR: Parakeet TDT 0.6b (25 European locales) — POST
+ *    https://{function-id}.invocation.api.nvcf.nvidia.com/v1/audio/transcriptions,
+ *    multipart form (`file`, `language`), Bearer nvapi key.
+ *  - TTS: Magpie TTS Multilingual — POST
+ *    https://{function-id}.invocation.api.nvcf.nvidia.com/v1/audio/synthesize,
+ *    multipart form (`text`, `language`, optional `voice`), returns
+ *    a complete WAV file; documented cap 2,000 characters of text.
+ * Function ids are code constants (they rotate on NVIDIA's side;
+ * the operator overrides NVIDIA_STT_FUNCTION_ID /
+ * NVIDIA_TTS_FUNCTION_ID or the *_BASE_URL pair repoint without a
+ * code change). The same NVIDIA_API_KEY as the chat provider is
+ * used — and the same TRIAL TERMS apply: testing/evaluation only,
+ * never production (see NVIDIA_CHAT_MODELS).
+ */
+export const NVIDIA_STT_MODEL = 'parakeet-tdt-0.6b';
+export const NVIDIA_TTS_MODEL = 'magpie-tts-multilingual';
+export const NVIDIA_STT_FUNCTION_ID = '2b940e91-a70e-4483-a958-d50408b96589';
+export const NVIDIA_TTS_FUNCTION_ID = '877104f7-e885-42b9-8de8-f6e4c6303969';
+/** Default per-request cap (Magpie). Chatterbox TTS Multilingual —
+ * the NVIDIA-hosted model that DOES speak Polish (pl-PL) — caps at
+ * 500; the operator selects that function via
+ * NVIDIA_TTS_FUNCTION_ID and lowers the cap via NVIDIA_TTS_MAX_CHARS.
+ * Chatterbox's hosted access is documented as gRPC-only, so its
+ * HTTP invocation URL is unverified until the deploy live check. */
+export const NVIDIA_TTS_MAX_CHARS = 2_000;
+const MAX_SPEECH_RESPONSE_BYTES = 10_000_000;
+
+function nvidiaSpeechBase(env: Env, kind: 'stt' | 'tts'): string {
+  const override = kind === 'stt' ? env.NVIDIA_STT_BASE_URL : env.NVIDIA_TTS_BASE_URL;
+  if (override) return base(override, '');
+  const fnId = kind === 'stt' ? (env.NVIDIA_STT_FUNCTION_ID ?? NVIDIA_STT_FUNCTION_ID) : (env.NVIDIA_TTS_FUNCTION_ID ?? NVIDIA_TTS_FUNCTION_ID);
+  return `https://${fnId}.invocation.api.nvcf.nvidia.com`;
+}
+
+async function readBinaryCapped(res: Response, maxBytes: number): Promise<{ data: Uint8Array; bytes: number }> {
+  if (!res.body) return { data: new Uint8Array(0), bytes: 0 };
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    if (value) {
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => undefined);
+        throw new ProviderError('response_too_large', `Response exceeded ${maxBytes} bytes`);
+      }
+      chunks.push(value);
+    }
+  }
+  const data = new Uint8Array(total);
+  let at = 0;
+  for (const c of chunks) {
+    data.set(c, at);
+    at += c.byteLength;
+  }
+  return { data, bytes: total };
+}
+
+export async function transcribeAudioNvidia(
+  env: Env,
+  ctx: EgressContext,
+  request: { audio: Uint8Array; filename: string; contentType: string; language?: string },
+): Promise<{ text: string }> {
+  const beginBase: BeginEgressInput = {
+    egressClass: 'model_call',
+    destinationId: 'nvidia-stt',
+    destinationHost: 'unknown',
+    method: 'POST',
+    requestBytes: request.audio.byteLength,
+  };
+  const fail = async (code: string, message: string): Promise<never> => {
+    try {
+      await blockEgress(env, ctx, beginBase, code, message);
+    } catch (e) {
+      if (e instanceof ProviderError) throw new ChatProviderError(e.code, e.message, null, true);
+      throw e;
+    }
+    throw new ChatProviderError(code, message, null, true);
+  };
+  const destinationBase = nvidiaSpeechBase(env, 'stt');
+  beginBase.destinationHost = hostOf(destinationBase);
+  if (request.audio.byteLength === 0 || request.audio.byteLength > 25_000_000) {
+    return fail('egress_payload_denied', 'audio must be between 1 byte and 25 MB');
+  }
+  const apiKey = env.NVIDIA_API_KEY;
+  if (!apiKey) {
+    return fail('unconfigured', 'NVIDIA API key is not configured (NVIDIA_API_KEY secret missing); NVIDIA speech-to-text is unavailable');
+  }
+  const form = new FormData();
+  form.append('file', new Blob([request.audio.slice().buffer as ArrayBuffer], { type: request.contentType }), request.filename);
+  form.append('language', request.language ?? 'pl-PL');
+  const handle = await beginEgress(env, ctx, beginBase);
+  const started = Date.now();
+  try {
+    const res = await fetch(`${destinationBase}/v1/audio/transcriptions`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${apiKey}` },
+      body: form,
+      redirect: 'manual',
+      signal: AbortSignal.timeout(30_000),
+    });
+    const { text, bytes } = await readBodyCapped(res, MAX_MODEL_BYTES);
+    await settleEgress(env, handle, res.ok ? 'completed' : 'failed', {
+      httpStatus: res.status,
+      responseBytes: bytes,
+      errorCode: res.ok ? null : 'http_error',
+      latencyMs: Date.now() - started,
+    });
+    if (!res.ok) throw new ChatProviderError('http_error', `nvidia STT returned HTTP ${res.status}`, res.status, res.status === 429 || res.status >= 500);
+    const json = JSON.parse(text) as { text?: string };
+    return { text: json.text ?? '' };
+  } catch (e) {
+    if (e instanceof ChatProviderError) throw e;
+    await settleEgress(env, handle, 'failed', { errorCode: 'network_error', latencyMs: Date.now() - started });
+    throw new ChatProviderError('network_error', `nvidia STT request failed: ${e instanceof Error ? e.message : String(e)}`, null, true);
+  }
+}
+
+export async function synthesizeSpeechNvidia(
+  env: Env,
+  ctx: EgressContext,
+  request: { text: string; language?: string; voice?: string },
+): Promise<{ audio: Uint8Array; contentType: string }> {
+  const beginBase: BeginEgressInput = {
+    egressClass: 'model_call',
+    destinationId: 'nvidia-tts',
+    destinationHost: 'unknown',
+    method: 'POST',
+    requestBytes: request.text.length,
+  };
+  const fail = async (code: string, message: string): Promise<never> => {
+    try {
+      await blockEgress(env, ctx, beginBase, code, message);
+    } catch (e) {
+      if (e instanceof ProviderError) throw new ChatProviderError(e.code, e.message, null, true);
+      throw e;
+    }
+    throw new ChatProviderError(code, message, null, true);
+  };
+  const destinationBase = nvidiaSpeechBase(env, 'tts');
+  beginBase.destinationHost = hostOf(destinationBase);
+  const ttsCap = (() => {
+    const parsed = Number(env.NVIDIA_TTS_MAX_CHARS);
+    return Number.isFinite(parsed) && parsed >= 50 && parsed <= NVIDIA_TTS_MAX_CHARS ? Math.floor(parsed) : NVIDIA_TTS_MAX_CHARS;
+  })();
+  if (request.text.trim().length === 0 || request.text.length > ttsCap) {
+    return fail('egress_payload_denied', `text must be 1..${ttsCap} characters (the selected TTS function's per-request cap)`);
+  }
+  const apiKey = env.NVIDIA_API_KEY;
+  if (!apiKey) {
+    return fail('unconfigured', 'NVIDIA API key is not configured (NVIDIA_API_KEY secret missing); server-side text-to-speech is unavailable');
+  }
+  const form = new FormData();
+  form.append('text', request.text);
+  form.append('language', request.language ?? env.NVIDIA_TTS_LANGUAGE ?? 'pl-PL');
+  const voice = request.voice ?? env.NVIDIA_TTS_VOICE;
+  if (voice) form.append('voice', voice);
+  const handle = await beginEgress(env, ctx, beginBase);
+  const started = Date.now();
+  try {
+    const res = await fetch(`${destinationBase}/v1/audio/synthesize`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${apiKey}` },
+      body: form,
+      redirect: 'manual',
+      signal: AbortSignal.timeout(30_000),
+    });
+    const { data, bytes } = await readBinaryCapped(res, MAX_SPEECH_RESPONSE_BYTES);
+    await settleEgress(env, handle, res.ok ? 'completed' : 'failed', {
+      httpStatus: res.status,
+      responseBytes: bytes,
+      errorCode: res.ok ? null : 'http_error',
+      latencyMs: Date.now() - started,
+    });
+    if (!res.ok) throw new ChatProviderError('http_error', `nvidia TTS returned HTTP ${res.status}`, res.status, res.status === 429 || res.status >= 500);
+    return { audio: data, contentType: res.headers.get('content-type') ?? 'audio/wav' };
+  } catch (e) {
+    if (e instanceof ChatProviderError) throw e;
+    await settleEgress(env, handle, 'failed', { errorCode: 'network_error', latencyMs: Date.now() - started });
+    throw new ChatProviderError('network_error', `nvidia TTS request failed: ${e instanceof Error ? e.message : String(e)}`, null, true);
+  }
+}
+
+// ------------------------------------------------------------ Google Cloud speech (owner increment 2026-12-15)
+/**
+ * Google Cloud Speech-to-Text / Text-to-Speech — the Polish
+ * server voice. Separate contract from Gemini (Google Cloud
+ * terms: customer content is not used to train models; free
+ * monthly quotas — STT 60 minutes, TTS 4M Standard / 1M Neural2
+ * characters). REST shapes from Google's public API references:
+ *  - STT: POST {base}/v1/speech:recognize, JSON
+ *    {config:{encoding, languageCode}, audio:{content: base64}},
+ *    synchronous recognition (inline audio, ~1 minute / 10 MB).
+ *  - TTS: POST {base}/v1/text:synthesize, JSON
+ *    {input:{text}, voice:{languageCode, name?},
+ *    audioConfig:{audioEncoding:'MP3'}} → {audioContent: base64};
+ *    the documented per-request cap is 5,000 BYTES of text.
+ * The API key travels in the `x-goog-api-key` header — never in
+ * the URL. pl-PL is a first-class language of both APIs.
+ */
+export const GOOGLE_STT_MODEL = 'google-cloud-speech-recognize';
+export const GOOGLE_TTS_MODEL = 'google-cloud-tts';
+const GOOGLE_STT_MAX_BYTES = 10_000_000;
+const GOOGLE_TTS_MAX_TEXT_BYTES = 4_500;
+
+function bytesToBase64(bytes: Uint8Array): string {
+  let binary = '';
+  const CHUNK = 0x8000;
+  for (let i = 0; i < bytes.length; i += CHUNK) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + CHUNK));
+  }
+  return btoa(binary);
+}
+
+function base64ToBytes(text: string): Uint8Array {
+  const binary = atob(text);
+  const out = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) out[i] = binary.charCodeAt(i);
+  return out;
+}
+
+function googleSttEncoding(contentType: string): string {
+  if (contentType.includes('ogg')) return 'OGG_OPUS';
+  if (contentType.includes('wav')) return 'LINEAR16';
+  if (contentType.includes('flac')) return 'FLAC';
+  if (contentType.includes('mp3') || contentType.includes('mpeg')) return 'MP3';
+  return 'WEBM_OPUS';
+}
+
+export async function transcribeAudioGoogle(
+  env: Env,
+  ctx: EgressContext,
+  request: { audio: Uint8Array; filename: string; contentType: string; language?: string },
+): Promise<{ text: string }> {
+  const destinationBase = base(env.GOOGLE_STT_BASE_URL, 'https://speech.googleapis.com');
+  const beginBase: BeginEgressInput = {
+    egressClass: 'model_call',
+    destinationId: 'google-stt',
+    destinationHost: hostOf(destinationBase),
+    method: 'POST',
+    requestBytes: request.audio.byteLength,
+  };
+  const fail = async (code: string, message: string): Promise<never> => {
+    try {
+      await blockEgress(env, ctx, beginBase, code, message);
+    } catch (e) {
+      if (e instanceof ProviderError) throw new ChatProviderError(e.code, e.message, null, true);
+      throw e;
+    }
+    throw new ChatProviderError(code, message, null, true);
+  };
+  if (request.audio.byteLength === 0 || request.audio.byteLength > GOOGLE_STT_MAX_BYTES) {
+    return fail('egress_payload_denied', 'audio must be between 1 byte and 10 MB for synchronous Google recognition');
+  }
+  const apiKey = env.GOOGLE_CLOUD_API_KEY;
+  if (!apiKey) {
+    return fail('unconfigured', 'Google Cloud API key is not configured (GOOGLE_CLOUD_API_KEY secret missing); Google speech-to-text is unavailable');
+  }
+  const body = JSON.stringify({
+    config: {
+      encoding: googleSttEncoding(request.contentType),
+      languageCode: request.language ?? 'pl-PL',
+      enableAutomaticPunctuation: true,
+    },
+    audio: { content: bytesToBase64(request.audio) },
+  });
+  beginBase.requestBytes = body.length;
+  const handle = await beginEgress(env, ctx, beginBase);
+  const started = Date.now();
+  try {
+    const res = await fetch(`${destinationBase}/v1/speech:recognize`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-goog-api-key': apiKey },
+      body,
+      redirect: 'manual',
+      signal: AbortSignal.timeout(30_000),
+    });
+    const { text, bytes } = await readBodyCapped(res, MAX_MODEL_BYTES);
+    await settleEgress(env, handle, res.ok ? 'completed' : 'failed', {
+      httpStatus: res.status,
+      responseBytes: bytes,
+      errorCode: res.ok ? null : 'http_error',
+      latencyMs: Date.now() - started,
+    });
+    if (!res.ok) throw new ChatProviderError('http_error', `google STT returned HTTP ${res.status}`, res.status, res.status === 429 || res.status >= 500);
+    const json = JSON.parse(text) as { results?: { alternatives?: { transcript?: string }[] }[] };
+    const transcript = (json.results ?? [])
+      .map((r) => r.alternatives?.[0]?.transcript ?? '')
+      .filter((t) => t.length > 0)
+      .join(' ');
+    return { text: transcript };
+  } catch (e) {
+    if (e instanceof ChatProviderError) throw e;
+    await settleEgress(env, handle, 'failed', { errorCode: 'network_error', latencyMs: Date.now() - started });
+    throw new ChatProviderError('network_error', `google STT request failed: ${e instanceof Error ? e.message : String(e)}`, null, true);
+  }
+}
+
+export async function synthesizeSpeechGoogle(
+  env: Env,
+  ctx: EgressContext,
+  request: { text: string; language?: string; voice?: string },
+): Promise<{ audio: Uint8Array; contentType: string }> {
+  const destinationBase = base(env.GOOGLE_TTS_BASE_URL, 'https://texttospeech.googleapis.com');
+  const beginBase: BeginEgressInput = {
+    egressClass: 'model_call',
+    destinationId: 'google-tts',
+    destinationHost: hostOf(destinationBase),
+    method: 'POST',
+    requestBytes: request.text.length,
+  };
+  const fail = async (code: string, message: string): Promise<never> => {
+    try {
+      await blockEgress(env, ctx, beginBase, code, message);
+    } catch (e) {
+      if (e instanceof ProviderError) throw new ChatProviderError(e.code, e.message, null, true);
+      throw e;
+    }
+    throw new ChatProviderError(code, message, null, true);
+  };
+  if (request.text.trim().length === 0 || new TextEncoder().encode(request.text).byteLength > GOOGLE_TTS_MAX_TEXT_BYTES) {
+    return fail('egress_payload_denied', `text must be 1..${GOOGLE_TTS_MAX_TEXT_BYTES} UTF-8 bytes (Google's documented per-request cap is 5,000 bytes)`);
+  }
+  const apiKey = env.GOOGLE_CLOUD_API_KEY;
+  if (!apiKey) {
+    return fail('unconfigured', 'Google Cloud API key is not configured (GOOGLE_CLOUD_API_KEY secret missing); Google text-to-speech is unavailable');
+  }
+  const voiceName = request.voice ?? env.GOOGLE_TTS_VOICE;
+  const body = JSON.stringify({
+    input: { text: request.text },
+    voice: {
+      languageCode: request.language ?? env.GOOGLE_TTS_LANGUAGE ?? 'pl-PL',
+      ...(voiceName ? { name: voiceName } : {}),
+    },
+    audioConfig: { audioEncoding: 'MP3' },
+  });
+  const handle = await beginEgress(env, ctx, beginBase);
+  const started = Date.now();
+  try {
+    const res = await fetch(`${destinationBase}/v1/text:synthesize`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-goog-api-key': apiKey },
+      body,
+      redirect: 'manual',
+      signal: AbortSignal.timeout(30_000),
+    });
+    const { text, bytes } = await readBodyCapped(res, MAX_SPEECH_RESPONSE_BYTES);
+    await settleEgress(env, handle, res.ok ? 'completed' : 'failed', {
+      httpStatus: res.status,
+      responseBytes: bytes,
+      errorCode: res.ok ? null : 'http_error',
+      latencyMs: Date.now() - started,
+    });
+    if (!res.ok) throw new ChatProviderError('http_error', `google TTS returned HTTP ${res.status}`, res.status, res.status === 429 || res.status >= 500);
+    const json = JSON.parse(text) as { audioContent?: string };
+    if (!json.audioContent) throw new ChatProviderError('provider_error', 'google TTS returned no audioContent', res.status, true);
+    return { audio: base64ToBytes(json.audioContent), contentType: 'audio/mpeg' };
+  } catch (e) {
+    if (e instanceof ChatProviderError) throw e;
+    await settleEgress(env, handle, 'failed', { errorCode: 'network_error', latencyMs: Date.now() - started });
+    throw new ChatProviderError('network_error', `google TTS request failed: ${e instanceof Error ? e.message : String(e)}`, null, true);
   }
 }
 

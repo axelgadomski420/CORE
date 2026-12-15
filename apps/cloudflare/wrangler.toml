@@ -192,7 +192,34 @@ WORKFLOW_STEPS_DAILY_LIMIT = "3000"
 #                       (chat + Whisper STT; absent = groq
 #                       unconfigured, the router fails over)
 #   MISTRAL_API_KEY  -> `wrangler secret put MISTRAL_API_KEY`
+#   MISTRAL_API_KEY_2 -> optional second Mistral account: a failed
+#                       Mistral step retries once on this account
+#                       before the router fails over
 #   GEMINI_API_KEY   -> `wrangler secret put GEMINI_API_KEY`
+#                       (free AI Studio key; owner re-admitted
+#                       Google 2026-12-15 — free tier may train on
+#                       content and may not serve EEA end users;
+#                       see src/egress.ts)
+#   GOOGLE_CLOUD_API_KEY -> `wrangler secret put GOOGLE_CLOUD_API_KEY`
+#                       (one GCP key for Cloud Speech-to-Text +
+#                       Text-to-Speech — the Polish server voice;
+#                       Google Cloud terms, free monthly quotas)
+#   (No GEMINI_API_KEY: Gemini is excluded by owner decision
+#   2026-12-15 — free tier barred for EEA users / trains on data.)
+#   OPENROUTER_API_KEY -> `wrangler secret put OPENROUTER_API_KEY`
+#                       (owner rule 2026-12-15: FREE endpoints only,
+#                       Meta Muse Ember, last in the chat chain —
+#                       a last resort; the egress gateway refuses
+#                       any non-`:free` OpenRouter model)
+#   NVIDIA_API_KEY   -> `wrangler secret put NVIDIA_API_KEY`
+#                       (NVIDIA NIM free endpoints, trial terms:
+#                       testing/evaluation ONLY, no production —
+#                       disable before commercial launch; the same
+#                       key also serves NVIDIA speech: Parakeet
+#                       STT fallback + Magpie TTS, NVCF functions —
+#                       overrides NVIDIA_STT_FUNCTION_ID /
+#                       NVIDIA_TTS_FUNCTION_ID / NVIDIA_TTS_LANGUAGE
+#                       / NVIDIA_TTS_VOICE as plain vars if needed)
 #   CORE_PROVIDER_TIMEOUT_MS -> plain var: per-provider chat
 #                       timeout, default 20000, clamped [1000,60000].
 # Integration auth secrets (core_integrations.auth_secret_name

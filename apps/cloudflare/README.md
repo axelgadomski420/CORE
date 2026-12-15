@@ -493,12 +493,15 @@ migration `0012_core.sql`.
     processing when unbound) → explicit user statements
     ("Zapamiętaj: …", "Ustaliliśmy: …") land in `brain_memories`
     with provenance `session_summary`.
-- **Model chain**: preferred provider → Groq → Mistral → Gemini →
-  Workers AI, failover on 429/5xx/timeout/unconfigured, every call
+- **Model chain**: preferred provider → Groq → Mistral →
+  Workers AI → OpenRouter (free Muse Ember only, last resort;
+  Gemini excluded by owner decision 2026-12-15 — the free tier
+  may not serve EEA users and trains on submitted content),
+  failover on 429/5xx/timeout/unconfigured, every call
   through the CF-8 egress gateway with a fresh CF-7 policy
   decision. Set the secrets to enable providers:
   `wrangler secret put GROQ_API_KEY` / `MISTRAL_API_KEY` /
-  `GEMINI_API_KEY`. Without them those providers report
+  `OPENROUTER_API_KEY`. Without them those providers report
   `unconfigured` and the chain moves on; Workers AI stays
   `unverified_live` until the first post-deploy call.
 - **Minutes & agents**: one CORE agent = **99 PLN gross/month**

@@ -1032,8 +1032,8 @@ async function handleFetch(req: Request, env: Env, ctx?: ExecutionContext): Prom
         session_engine: coreEngine(),
         providers: chatProviderStatus(env),
         voice: {
-          stt: env.GROQ_API_KEY ? { provider: 'groq', model: 'whisper-large-v3-turbo', status: 'unverified_live' } : { status: 'unconfigured', note: 'GROQ_API_KEY missing — the PWA uses browser Web Speech recognition (pl-PL)' },
-          tts: voiceProvider.synthesizeStatus(),
+          stt: voiceProvider.transcribeStatus(env),
+          tts: voiceProvider.synthesizeStatus(env),
         },
         balance: await getCoreBalance(db, key.organizationId),
         write_governor: await getWriteBudget(env.DB, env).catch(() => null),
@@ -1412,6 +1412,36 @@ async function handleFetch(req: Request, env: Env, ctx?: ExecutionContext): Prom
         return json({ status: 'unconfigured', error: result.error, fallback: 'browser_web_speech' }, 503);
       }
       return json({ status: 'ok', text: result.text, provider: result.provider, model: result.model });
+    }
+    if (path === '/v1/core/voice/synthesize' && method === 'POST') {
+      const { key } = await requireBrain(env, req, 'core:write');
+      const body = (await req.json().catch(() => ({}))) as Record<string, unknown>;
+      const text = typeof body['text'] === 'string' ? body['text'] : '';
+      if (!text.trim()) {
+        throw new HttpError(400, 'invalid_text', 'a non-empty text is required');
+      }
+      const result = await voiceProvider.synthesize(
+        env,
+        { organizationId: key.organizationId, actorId: key.keyId },
+        {
+          text,
+          ...(typeof body['language'] === 'string' ? { language: String(body['language']) } : {}),
+          ...(typeof body['voice'] === 'string' ? { voice: String(body['voice']) } : {}),
+        },
+      );
+      if (result.status === 'unconfigured') {
+        return json({ status: 'unconfigured', error: result.error, fallback: 'browser_web_speech' }, 503);
+      }
+      if (result.status === 'failed' || !result.audio) {
+        return json({ status: 'failed', error: result.error ?? 'synthesis failed', provider: result.provider, model: result.model }, 502);
+      }
+      return new Response(result.audio.slice().buffer as ArrayBuffer, {
+        headers: {
+          'content-type': result.contentType ?? 'audio/wav',
+          'x-voice-provider': result.provider ?? 'nvidia',
+          'x-voice-model': result.model ?? 'magpie-tts-multilingual',
+        },
+      });
     }
 
     // ---------------------------------------------------------- CF-9 telephony status (honest)

@@ -59,11 +59,13 @@ import {
   createModelPolicyDecision,
   deliverWebPush,
   fetchSourceRead,
+  OPENROUTER_CHAT_MODELS,
+  NVIDIA_CHAT_MODELS,
 } from '../src/egress.js';
 import { buildZadarmaQuery, md5Hex, zadarmaSignature } from '../src/zadarma.js';
 import { executeNumberOrder, requestNumberOrder, scanNumberRenewals } from '../src/numbers.js';
 import { setZadarmaCredentials, clearZadarmaCredentials, resolveZadarmaCredentials, zadarmaCredentialStatus } from '../src/vault.js';
-import { buildCoreSystemPrompt } from '../src/core-models.js';
+import { buildCoreSystemPrompt, CHAT_CHAIN, CHAT_MODELS } from '../src/core-models.js';
 import { dispatchMorningBriefs, expireDreamItems, processDreamChunk, runDreamsNight } from '../src/dreams.js';
 import { endCoreSession, extractSessionFacts, validateAgainstSchema, type CoreEventMessage } from '../src/core.js';
 import { getWriteBudget, recordWrites, wrapD1Database, GovernorDeferredError } from '../src/governor.js';
@@ -136,6 +138,24 @@ let githubLastAuthorization: string | undefined;
 let groqChatCount = 0;
 let groqLastAuthorization: string | undefined;
 let mistralChatCount = 0;
+const mistralAuths: string[] = [];
+let openrouterChatCount = 0;
+let openrouterLastAuthorization: string | undefined;
+let nvidiaChatCount = 0;
+let nvidiaLastAuthorization: string | undefined;
+let nvidiaSttCount = 0;
+let nvidiaSttLastAuthorization: string | undefined;
+let nvidiaTtsCount = 0;
+let nvidiaTtsLastAuthorization: string | undefined;
+let nvidiaTtsLastBody = '';
+let geminiChatCount = 0;
+let geminiLastAuthorization: string | undefined;
+let googleSttCount = 0;
+let googleSttLastKey: string | string[] | undefined;
+let googleSttLastBody = '';
+let googleTtsCount = 0;
+let googleTtsLastKey: string | string[] | undefined;
+let googleTtsLastBody = '';
 // CF-15 fixture state: the Zadarma API stand-in. It VERIFIES the
 // documented signature (Authorization: key:base64(hex(hmac-sha1)))
 // with node:crypto before answering, so a broken signer in
@@ -397,7 +417,7 @@ beforeAll(async () => {
         res.writeHead(pushStatusByPath.get(req.url ?? '') ?? pushResponseStatus);
         res.end();
       });
-    } else if (req.url?.startsWith('/groq/') || req.url?.startsWith('/mistral/') || req.url?.startsWith('/hooks/') || req.url?.startsWith('/zadarma/')) {
+    } else if (req.url?.startsWith('/groq/') || req.url?.startsWith('/mistral/') || req.url?.startsWith('/openrouter/') || req.url?.startsWith('/nvidia/') || req.url?.startsWith('/nvcf-stt/') || req.url?.startsWith('/nvcf-tts/') || req.url?.startsWith('/googleai/') || req.url?.startsWith('/google-stt/') || req.url?.startsWith('/google-tts/') || req.url?.startsWith('/hooks/') || req.url?.startsWith('/zadarma/')) {
       // CF-11 fixture: Groq/Mistral chat completions, Groq Whisper
       // transcriptions and generic integration hooks. These routes
       // need the request body, so they collect it first.
@@ -465,12 +485,125 @@ beforeAll(async () => {
             res.end(JSON.stringify({ choices: [{ message: { role: 'assistant', content: 'groq-fixture-reply' } }], usage: { prompt_tokens: 11, completion_tokens: 7 } }));
           }
         } else if (req.url === '/groq/openai/v1/audio/transcriptions') {
+          if (bodyText.includes('FORCE_GROQ_STT_500')) {
+            res.writeHead(500, { 'content-type': 'application/json' });
+            res.end(JSON.stringify({ error: { message: 'Fixture STT failure' } }));
+          } else {
+            res.writeHead(200, { 'content-type': 'application/json' });
+            res.end(JSON.stringify({ text: 'fixture transcription text' }));
+          }
+        } else if (req.url === '/nvcf-stt/v1/audio/transcriptions') {
+          // NVIDIA Parakeet NVCF fixture (multipart: file + language).
+          nvidiaSttCount++;
+          nvidiaSttLastAuthorization = req.headers.authorization;
           res.writeHead(200, { 'content-type': 'application/json' });
-          res.end(JSON.stringify({ text: 'fixture transcription text' }));
+          res.end(JSON.stringify({ text: 'nvidia-fixture-transcript' }));
+        } else if (req.url === '/nvcf-tts/v1/audio/synthesize') {
+          // NVIDIA Magpie NVCF fixture: answers a small WAV file.
+          nvidiaTtsCount++;
+          nvidiaTtsLastAuthorization = req.headers.authorization;
+          nvidiaTtsLastBody = bodyText;
+          if (bodyText.includes('FORCE_NVIDIA_TTS_429')) {
+            res.writeHead(429, { 'content-type': 'application/json' });
+            res.end(JSON.stringify({ error: { message: 'Rate limit reached (fixture)' } }));
+          } else {
+            res.writeHead(200, { 'content-type': 'audio/wav' });
+            res.end(Buffer.from('RIFF$\x00\x00\x00WAVEfmt nvidia-fixture-audio', 'latin1'));
+          }
+        } else if (req.url === '/googleai/v1beta/openai/chat/completions') {
+          // Google Gemini fixture (OpenAI-compatibility endpoint).
+          geminiChatCount++;
+          geminiLastAuthorization = req.headers.authorization;
+          if (bodyText.includes('FORCE_GEMINI_429')) {
+            res.writeHead(429, { 'content-type': 'application/json' });
+            res.end(JSON.stringify({ error: { message: 'Quota exceeded (fixture)', code: 429 } }));
+          } else {
+            res.writeHead(200, { 'content-type': 'application/json' });
+            res.end(JSON.stringify({ choices: [{ message: { role: 'assistant', content: 'gemini-fixture-reply' } }], usage: { prompt_tokens: 13, completion_tokens: 8 } }));
+          }
+        } else if (req.url === '/google-stt/v1/speech:recognize') {
+          // Google Cloud STT fixture: JSON in, transcript out. The
+          // failure marker rides inside the base64 audio content.
+          googleSttCount++;
+          googleSttLastKey = req.headers['x-goog-api-key'];
+          googleSttLastBody = bodyText;
+          let audioText = '';
+          try {
+            audioText = Buffer.from((JSON.parse(bodyText) as { audio: { content: string } }).audio.content, 'base64').toString('latin1');
+          } catch { /* marker absent */ }
+          if (audioText.includes('FORCE_GOOGLE_STT_500')) {
+            res.writeHead(500, { 'content-type': 'application/json' });
+            res.end(JSON.stringify({ error: { message: 'Fixture Google STT failure', code: 500 } }));
+          } else {
+            res.writeHead(200, { 'content-type': 'application/json' });
+            res.end(JSON.stringify({ results: [{ alternatives: [{ transcript: 'google-fixture-transcript', confidence: 0.97 }] }] }));
+          }
+        } else if (req.url === '/google-tts/v1/text:synthesize') {
+          // Google Cloud TTS fixture: base64 MP3 out.
+          googleTtsCount++;
+          googleTtsLastKey = req.headers['x-goog-api-key'];
+          googleTtsLastBody = bodyText;
+          if (bodyText.includes('FORCE_GOOGLE_TTS_500')) {
+            res.writeHead(500, { 'content-type': 'application/json' });
+            res.end(JSON.stringify({ error: { message: 'Fixture Google TTS failure', code: 500 } }));
+          } else {
+            res.writeHead(200, { 'content-type': 'application/json' });
+            res.end(JSON.stringify({ audioContent: Buffer.from('fake-mp3-google-bytes', 'latin1').toString('base64') }));
+          }
         } else if (req.url === '/mistral/v1/chat/completions') {
           mistralChatCount++;
-          res.writeHead(200, { 'content-type': 'application/json' });
-          res.end(JSON.stringify({ choices: [{ message: { role: 'assistant', content: 'mistral-fixture-reply' } }], usage: { prompt_tokens: 9, completion_tokens: 6 } }));
+          mistralAuths.push(req.headers.authorization ?? '');
+          if (bodyText.includes('FORCE_MISTRAL_429') || (bodyText.includes('FORCE_MISTRAL_KEY1_429') && req.headers.authorization === 'Bearer test-mistral-key')) {
+            res.writeHead(429, { 'content-type': 'application/json' });
+            res.end(JSON.stringify({ error: { message: 'Rate limit reached (fixture)', type: 'rate_limit_exceeded' } }));
+          } else {
+            res.writeHead(200, { 'content-type': 'application/json' });
+            res.end(JSON.stringify({ choices: [{ message: { role: 'assistant', content: 'mistral-fixture-reply' } }], usage: { prompt_tokens: 9, completion_tokens: 6 } }));
+          }
+        } else if (req.url === '/nvidia/v1/chat/completions') {
+          // NVIDIA NIM fixture: answers only the registered free
+          // catalog models; FORCE_NVIDIA_429 simulates the trial
+          // rate limit so the failover past NVIDIA is provable.
+          nvidiaChatCount++;
+          nvidiaLastAuthorization = req.headers.authorization;
+          if (bodyText.includes('FORCE_NVIDIA_429')) {
+            res.writeHead(429, { 'content-type': 'application/json' });
+            res.end(JSON.stringify({ error: { message: 'Rate limit reached (fixture)', type: 'rate_limit_exceeded' } }));
+          } else {
+            let model: string | undefined;
+            try {
+              model = (JSON.parse(bodyText) as { model?: string }).model;
+            } catch {
+              /* not JSON */
+            }
+            if (model === 'nvidia/nemotron-3-ultra-550b-a55b' || model === 'meta/muse-glimmer-30b' || model === 'nvidia/nemotron-3.5-lightning-30b-a3b') {
+              res.writeHead(200, { 'content-type': 'application/json' });
+              res.end(JSON.stringify({ choices: [{ message: { role: 'assistant', content: 'nvidia-fixture-reply' } }], usage: { prompt_tokens: 10, completion_tokens: 6 } }));
+            } else {
+              res.writeHead(404, { 'content-type': 'application/json' });
+              res.end(JSON.stringify({ error: { message: 'Function not found for account (fixture)' } }));
+            }
+          }
+        } else if (req.url === '/openrouter/v1/chat/completions') {
+          // OpenRouter fixture (owner rule: free endpoints only) —
+          // answers only the registered free Muse Ember model;
+          // any other model id gets a 404, like the real service
+          // answers an unknown model.
+          openrouterChatCount++;
+          openrouterLastAuthorization = req.headers.authorization;
+          let model: string | undefined;
+          try {
+            model = (JSON.parse(bodyText) as { model?: string }).model;
+          } catch {
+            /* not JSON */
+          }
+          if (model === 'meta/muse-ember-1.1:free') {
+            res.writeHead(200, { 'content-type': 'application/json' });
+            res.end(JSON.stringify({ choices: [{ message: { role: 'assistant', content: 'openrouter-fixture-reply' } }], usage: { prompt_tokens: 8, completion_tokens: 5 } }));
+          } else {
+            res.writeHead(404, { 'content-type': 'application/json' });
+            res.end(JSON.stringify({ error: { message: 'No endpoints found for this model (fixture)' } }));
+          }
         } else if (req.url?.startsWith('/zadarma/')) {
           // CF-15 fixture: the Zadarma API. Signature is verified
           // exactly as documented (params sorted by key,
@@ -836,7 +969,19 @@ beforeAll(async () => {
             GROQ_API_KEY: { type: 'text', value: 'test-groq-key' },
             GROQ_BASE_URL: { type: 'text', value: `${fixtureBase}/groq` },
             MISTRAL_API_KEY: { type: 'text', value: 'test-mistral-key' },
+            MISTRAL_API_KEY_2: { type: 'text', value: 'test-mistral-key-2' },
             MISTRAL_BASE_URL: { type: 'text', value: `${fixtureBase}/mistral` },
+            OPENROUTER_API_KEY: { type: 'text', value: 'test-openrouter-key' },
+            OPENROUTER_BASE_URL: { type: 'text', value: `${fixtureBase}/openrouter` },
+            NVIDIA_API_KEY: { type: 'text', value: 'test-nvidia-key' },
+            NVIDIA_BASE_URL: { type: 'text', value: `${fixtureBase}/nvidia` },
+            NVIDIA_STT_BASE_URL: { type: 'text', value: `${fixtureBase}/nvcf-stt` },
+            NVIDIA_TTS_BASE_URL: { type: 'text', value: `${fixtureBase}/nvcf-tts` },
+            GEMINI_API_KEY: { type: 'text', value: 'test-gemini-key' },
+            GEMINI_BASE_URL: { type: 'text', value: `${fixtureBase}/googleai` },
+            GOOGLE_CLOUD_API_KEY: { type: 'text', value: 'test-google-cloud-key' },
+            GOOGLE_STT_BASE_URL: { type: 'text', value: `${fixtureBase}/google-stt` },
+            GOOGLE_TTS_BASE_URL: { type: 'text', value: `${fixtureBase}/google-tts` },
             // CF-12: a resolvable secret NAME for the CRM preset test
             // (the registry stores names only; the value lives here).
             CRM_API_TOKEN: { type: 'text', value: 'test-crm-token' },
@@ -3231,7 +3376,7 @@ describe('CF audit (whole edition)', () => {
       const freshDb = await fresh.getD1Database('DB');
       const migrationsDir = join(appDir, 'migrations');
       const files = readdirSync(migrationsDir).filter((f) => f.endsWith('.sql')).sort();
-      expect(files.length).toBe(16); // CF-15 added 0015, CF-16 added 0016_admin.sql
+      expect(files.length).toBe(19); // CF-15 added 0015, CF-16 added 0016_admin.sql, CF-10 added 0017-0019
       for (const file of files) {
         for (const statement of splitSqlStatements(readFileSync(join(migrationsDir, file), 'utf8'))) {
           await freshDb.prepare(statement).run();
@@ -4524,16 +4669,22 @@ describe('CORE CF-11 (talking assistant in the CF edition)', () => {
     expect(balance2.body['monthly_price_pln_gross']).toBe(198);
   });
 
-  it('status names the providers honestly (groq/mistral ready via fixture, gemini unconfigured)', async () => {
+  it('status names the providers honestly, Gemini included (owner re-admitted Google 2026-12-15)', async () => {
     const status = await api('/v1/core/status', KEY_CORE_A);
     expect(status.status).toBe(200);
     expect(status.body['product']).toBe('CORE');
     expect(status.body['session_engine']).toBe('durable_object');
     const providers = status.body['providers'] as { provider: string; status: string }[];
-    expect(providers.find((p) => p.provider === 'gemini')?.status).toBe('unconfigured');
+    expect(providers.map((p) => p.provider)).toEqual(['groq', 'mistral', 'gemini', 'workers-ai', 'nvidia', 'openrouter']);
+    expect(providers.find((p) => p.provider === 'gemini')?.status).toBe('unverified_live');
     expect(providers.find((p) => p.provider === 'workers-ai')?.status).toBe('unconfigured');
-    const voice = status.body['voice'] as { tts: { status: string } };
-    expect(voice.tts.status).toBe('unconfigured');
+    const voice = status.body['voice'] as { stt: { status: string; provider?: string }; tts: { status: string; provider?: string } };
+    // Google Cloud speech is wired (owner increment 2026-12-15):
+    // Cloud TTS is the primary server voice (real Polish), Groq
+    // stays the primary STT with Google behind it.
+    expect(voice.tts.status).toBe('unverified_live');
+    expect(voice.tts.provider).toBe('google');
+    expect(voice.stt.provider).toBe('groq');
   });
 
   it('runs a session turn through the DO: Groq answers, the gateway injected the key, provider is named', async () => {
@@ -4583,6 +4734,100 @@ describe('CORE CF-11 (talking assistant in the CF edition)', () => {
     const attempts = turn.body['attempts'] as { provider: string; status: string; http_status?: number }[];
     expect(attempts[0]).toMatchObject({ provider: 'groq', status: 'failed', http_status: 429 });
     expect(attempts[1]).toMatchObject({ provider: 'mistral', status: 'ok' });
+  });
+
+  it('rotates to the second Mistral account when the first is rate-limited (owner runs two accounts)', async () => {
+    const mistralBefore = mistralChatCount;
+    const authsBefore = mistralAuths.length;
+    const turn = await api(`/v1/core/sessions/${sessionA}/turns`, KEY_CORE_A, {
+      method: 'POST',
+      body: JSON.stringify({ text: 'FORCE_GROQ_429 FORCE_MISTRAL_KEY1_429 — drugie konto Mistral ma odpowiedzieć.' }),
+    });
+    expect(turn.status).toBe(200);
+    expect(turn.body['provider']).toBe('mistral');
+    expect(turn.body['reply']).toBe('mistral-fixture-reply');
+    // Two Mistral calls: account 1 refused (429), account 2 served.
+    expect(mistralChatCount).toBe(mistralBefore + 2);
+    expect(mistralAuths.slice(authsBefore)).toEqual(['Bearer test-mistral-key', 'Bearer test-mistral-key-2']);
+    // The router records ONE mistral attempt (the step succeeded);
+    // both underlying calls are in the gateway audit.
+    const attempts = turn.body['attempts'] as { provider: string; status: string }[];
+    expect(attempts.map((a) => a.provider)).toEqual(['groq', 'mistral']);
+  });
+
+  it('gemini serves the turn when Groq and Mistral are rate-limited (Google re-admitted by the owner)', async () => {
+    const geminiBefore = geminiChatCount;
+    const turn = await api(`/v1/core/sessions/${sessionA}/turns`, KEY_CORE_A, {
+      method: 'POST',
+      body: JSON.stringify({ text: 'FORCE_GROQ_429 FORCE_MISTRAL_429 — przejmij, Gemini.' }),
+    });
+    expect(turn.status).toBe(200);
+    expect(turn.body['provider']).toBe('gemini');
+    expect(turn.body['model']).toBe('gemini-3.8-flash');
+    expect(turn.body['reply']).toBe('gemini-fixture-reply');
+    expect(geminiChatCount).toBe(geminiBefore + 1);
+    expect(geminiLastAuthorization).toBe('Bearer test-gemini-key');
+    const attempts = turn.body['attempts'] as { provider: string; status: string }[];
+    expect(attempts.map((a) => a.provider)).toEqual(['groq', 'mistral', 'gemini']);
+  });
+
+  it('openrouter registry is free-only and sits last in the chat chain (owner rule 2026-12-15)', () => {
+    expect(CHAT_CHAIN).toEqual(['groq', 'mistral', 'gemini', 'workers-ai', 'nvidia', 'openrouter']);
+    expect(CHAT_CHAIN[CHAT_CHAIN.length - 1]).toBe('openrouter');
+    expect(CHAT_MODELS.openrouter).toBe('meta/muse-ember-1.1:free');
+    expect(OPENROUTER_CHAT_MODELS.length).toBeGreaterThan(0);
+    for (const m of OPENROUTER_CHAT_MODELS) {
+      expect(m.endsWith(':free')).toBe(true);
+    }
+    // NVIDIA: the registered free catalog models, Nemotron first.
+    expect(CHAT_MODELS.nvidia).toBe('nvidia/nemotron-3-ultra-550b-a55b');
+    expect(NVIDIA_CHAT_MODELS).toContain('nvidia/nemotron-3-ultra-550b-a55b');
+    expect(NVIDIA_CHAT_MODELS).toContain('meta/muse-glimmer-30b');
+  });
+
+  it('nvidia free endpoint serves the turn when Groq and Mistral are rate-limited and Workers AI is unconfigured', async () => {
+    const nvBefore = nvidiaChatCount;
+    const orBefore = openrouterChatCount;
+    const turn = await api(`/v1/core/sessions/${sessionA}/turns`, KEY_CORE_A, {
+      method: 'POST',
+      body: JSON.stringify({ text: 'FORCE_GROQ_429 FORCE_MISTRAL_429 FORCE_GEMINI_429 — przejmij, NVIDIA.' }),
+    });
+    expect(turn.status).toBe(200);
+    expect(turn.body['status']).toBe('completed');
+    expect(turn.body['provider']).toBe('nvidia');
+    expect(turn.body['model']).toBe('nvidia/nemotron-3-ultra-550b-a55b');
+    expect(turn.body['reply']).toBe('nvidia-fixture-reply');
+    expect(nvidiaChatCount).toBe(nvBefore + 1);
+    expect(nvidiaLastAuthorization).toBe('Bearer test-nvidia-key');
+    // OpenRouter (the last resort) was NOT touched.
+    expect(openrouterChatCount).toBe(orBefore);
+    const attempts = turn.body['attempts'] as { provider: string; status: string; http_status?: number }[];
+    expect(attempts[0]).toMatchObject({ provider: 'groq', status: 'failed', http_status: 429 });
+    expect(attempts[1]).toMatchObject({ provider: 'mistral', status: 'failed', http_status: 429 });
+    expect(attempts[attempts.length - 1]).toMatchObject({ provider: 'nvidia', status: 'ok' });
+  });
+
+  it('last resort: Groq 429 + Mistral 429 + NVIDIA 429 with Workers AI unconfigured — the free Muse Ember endpoint serves the turn', async () => {
+    const orBefore = openrouterChatCount;
+    const turn = await api(`/v1/core/sessions/${sessionA}/turns`, KEY_CORE_A, {
+      method: 'POST',
+      body: JSON.stringify({ text: 'FORCE_GROQ_429 FORCE_MISTRAL_429 FORCE_GEMINI_429 FORCE_NVIDIA_429 — ostatnia deska ratunku.' }),
+    });
+    expect(turn.status).toBe(200);
+    expect(turn.body['status']).toBe('completed');
+    expect(turn.body['provider']).toBe('openrouter');
+    expect(turn.body['model']).toBe('meta/muse-ember-1.1:free');
+    expect(turn.body['reply']).toBe('openrouter-fixture-reply');
+    expect(openrouterChatCount).toBe(orBefore + 1);
+    expect(openrouterLastAuthorization).toBe('Bearer test-openrouter-key');
+    const attempts = turn.body['attempts'] as { provider: string; status: string; http_status?: number }[];
+    expect(attempts[0]).toMatchObject({ provider: 'groq', status: 'failed', http_status: 429 });
+    expect(attempts[1]).toMatchObject({ provider: 'mistral', status: 'failed', http_status: 429 });
+    expect(attempts[attempts.length - 1]).toMatchObject({ provider: 'openrouter', status: 'ok' });
+    // The status surface names OpenRouter last, with the free model.
+    const status = await api('/v1/core/status', KEY_CORE_A);
+    const providers = status.body['providers'] as { provider: string; model: string }[];
+    expect(providers[providers.length - 1]).toMatchObject({ provider: 'openrouter', model: 'meta/muse-ember-1.1:free' });
   });
 
   it('barge-in discards the in-flight generation: the slow answer never enters the history', async () => {
@@ -4866,6 +5111,117 @@ describe('CORE CF-11 (talking assistant in the CF edition)', () => {
     expect(body['text']).toBe('fixture transcription text');
     expect(body['provider']).toBe('groq');
     expect(body['model']).toBe('whisper-large-v3-turbo');
+  });
+
+  it('STT falls back to NVIDIA Parakeet when Groq and Google both fail (fixture)', async () => {
+    const worker = await mf.getWorker();
+    const boundary = '----core-test-boundary';
+    const multipart = [
+      `--${boundary}`,
+      'Content-Disposition: form-data; name="file"; filename="note.webm"',
+      'Content-Type: audio/webm',
+      '',
+      'FORCE_GROQ_STT_500 FORCE_GOOGLE_STT_500 fake-audio-bytes',
+      `--${boundary}--`,
+      '',
+    ].join('\r\n');
+    const sttBefore = nvidiaSttCount;
+    const res = await worker.fetch('http://radar.local/v1/core/voice/transcribe', {
+      method: 'POST',
+      headers: { authorization: `Bearer ${KEY_CORE_A}`, 'content-type': `multipart/form-data; boundary=${boundary}` },
+      body: multipart,
+    });
+    const body = (await res.json()) as Record<string, unknown>;
+    expect(res.status).toBe(200);
+    expect(body['text']).toBe('nvidia-fixture-transcript');
+    expect(body['provider']).toBe('nvidia');
+    expect(body['model']).toBe('parakeet-tdt-0.6b');
+    expect(nvidiaSttCount).toBe(sttBefore + 1);
+    expect(nvidiaSttLastAuthorization).toBe('Bearer test-nvidia-key');
+  });
+
+  it('STT falls back to Google Cloud Speech when Groq fails: key in the x-goog-api-key header, pl-PL requested', async () => {
+    const worker = await mf.getWorker();
+    const boundary = '----core-test-boundary';
+    const multipart = [
+      `--${boundary}`,
+      'Content-Disposition: form-data; name="file"; filename="note.webm"',
+      'Content-Type: audio/webm',
+      '',
+      'FORCE_GROQ_STT_500 fake-audio-bytes',
+      `--${boundary}`,
+      'Content-Disposition: form-data; name="language"',
+      '',
+      'pl-PL',
+      `--${boundary}--`,
+      '',
+    ].join('\r\n');
+    const sttBefore = googleSttCount;
+    const res = await worker.fetch('http://radar.local/v1/core/voice/transcribe', {
+      method: 'POST',
+      headers: { authorization: `Bearer ${KEY_CORE_A}`, 'content-type': `multipart/form-data; boundary=${boundary}` },
+      body: multipart,
+    });
+    const body = (await res.json()) as Record<string, unknown>;
+    expect(res.status).toBe(200);
+    expect(body['text']).toBe('google-fixture-transcript');
+    expect(body['provider']).toBe('google');
+    expect(googleSttCount).toBe(sttBefore + 1);
+    expect(googleSttLastKey).toBe('test-google-cloud-key');
+    expect(googleSttLastBody).toContain('"languageCode":"pl-PL"');
+    expect(googleSttLastBody).toContain('"encoding":"WEBM_OPUS"');
+  });
+
+  it('synthesizes Polish speech through Google Cloud TTS first: MP3 bytes out, pl-PL voice requested', async () => {
+    const worker = await mf.getWorker();
+    const ttsBefore = googleTtsCount;
+    const res = await worker.fetch('http://radar.local/v1/core/voice/synthesize', {
+      method: 'POST',
+      headers: { authorization: `Bearer ${KEY_CORE_A}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ text: 'Cześć, tu CORE. Mówię po polsku.' }),
+    });
+    expect(res.status).toBe(200);
+    expect(res.headers.get('content-type')).toContain('audio/mpeg');
+    expect(res.headers.get('x-voice-provider')).toBe('google');
+    const bytes = new Uint8Array(await res.arrayBuffer());
+    expect(new TextDecoder('latin1').decode(bytes)).toBe('fake-mp3-google-bytes');
+    expect(googleTtsCount).toBe(ttsBefore + 1);
+    expect(googleTtsLastKey).toBe('test-google-cloud-key');
+    expect(googleTtsLastBody).toContain('"languageCode":"pl-PL"');
+    expect(googleTtsLastBody).toContain('Mówię po polsku');
+  });
+
+  it('synthesizes speech through NVIDIA Magpie when Google TTS fails (fixture WAV)', async () => {
+    const worker = await mf.getWorker();
+    const ttsBefore = nvidiaTtsCount;
+    const res = await worker.fetch('http://radar.local/v1/core/voice/synthesize', {
+      method: 'POST',
+      headers: { authorization: `Bearer ${KEY_CORE_A}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ text: 'FORCE_GOOGLE_TTS_500 Dzień dobry, tu CORE.' }),
+    });
+    expect(res.status).toBe(200);
+    expect(res.headers.get('content-type')).toContain('audio/wav');
+    expect(res.headers.get('x-voice-provider')).toBe('nvidia');
+    expect(res.headers.get('x-voice-model')).toBe('magpie-tts-multilingual');
+    const bytes = new Uint8Array(await res.arrayBuffer());
+    expect(new TextDecoder('latin1').decode(bytes.slice(0, 4))).toBe('RIFF');
+    expect(nvidiaTtsCount).toBe(ttsBefore + 1);
+    expect(nvidiaTtsLastAuthorization).toBe('Bearer test-nvidia-key');
+    expect(nvidiaTtsLastBody).toContain('pl-PL');
+    expect(nvidiaTtsLastBody).toContain('Dzień dobry, tu CORE.');
+  });
+
+  it('synthesis above the Google 5,000-byte request cap is refused before any provider call', async () => {
+    const googleBefore = googleTtsCount;
+    const nvidiaBefore = nvidiaTtsCount;
+    const res = await api('/v1/core/voice/synthesize', KEY_CORE_A, {
+      method: 'POST',
+      body: JSON.stringify({ text: 'a'.repeat(5001) }),
+    });
+    expect(res.status).toBe(502);
+    expect(res.body['status']).toBe('failed');
+    expect(googleTtsCount).toBe(googleBefore);
+    expect(nvidiaTtsCount).toBe(nvidiaBefore);
   });
 
   it('isolates organizations on every CORE surface', async () => {
@@ -5698,7 +6054,7 @@ describe('CF-13 LUMEN (visual identity layer)', () => {
     const icon = await (await worker.fetch('http://radar.local/icon.svg')).text();
     expect(icon).toContain('polyline');
     const sw = await (await worker.fetch('http://radar.local/sw.js')).text();
-    expect(sw).toContain('core-shell-v4-admin'); // CF-16 bumped the shell cache for the admin view
+    expect(sw).toContain('core-shell-v5-speech'); // NVIDIA speech increment bumped the shell cache for the speech build
   }, 60_000);
 
   it('buildSignalShape: seeded Mission Control data draws a real deterministic line; no data stays flat', async () => {

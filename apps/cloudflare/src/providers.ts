@@ -145,14 +145,54 @@ export interface Env {
    * to the next one; no key is ever a committed var. */
   GROQ_API_KEY?: string;
   MISTRAL_API_KEY?: string;
+  /** Second Mistral account key (owner runs two accounts): the
+   * router retries a failed Mistral step once on this account
+   * before failing over — see HttpChatAdapter in core-models.ts. */
+  MISTRAL_API_KEY_2?: string;
+  /** OpenRouter (owner decision 2026-12-15): FREE endpoints only,
+   * Meta Muse Ember, LAST in the chat chain — a last resort when
+   * every other provider failed or is unconfigured. */
+  OPENROUTER_API_KEY?: string;
+  /** NVIDIA NIM free endpoints (owner decision 2026-12-15).
+   * TRIAL TERMS: NVIDIA's free hosted endpoints are licensed for
+   * internal testing and evaluation only, never production, and
+   * NVIDIA may collect prompts to improve its models — this
+   * provider is for the development/evaluation phase and must be
+   * disabled (or replaced by an AI Enterprise licence) before
+   * CORE serves end users commercially. */
+  NVIDIA_API_KEY?: string;
+  /** NVIDIA speech overrides (owner increment 2026-12-15): NVCF
+   * function ids rotate on NVIDIA's side; the base URLs repoint
+   * the speech destinations wholesale (also how tests reach the
+   * fixture). TTS language/voice default to pl-PL / model default. */
+  NVIDIA_STT_FUNCTION_ID?: string;
+  NVIDIA_TTS_FUNCTION_ID?: string;
+  NVIDIA_STT_BASE_URL?: string;
+  NVIDIA_TTS_BASE_URL?: string;
+  NVIDIA_TTS_LANGUAGE?: string;
+  NVIDIA_TTS_VOICE?: string;
+  /** Per-request character cap of the selected TTS function
+   * (Magpie 2000; Chatterbox — the Polish-speaking model — 500). */
+  NVIDIA_TTS_MAX_CHARS?: string;
+  /** Google (owner re-admitted it on 2026-12-15): GEMINI_API_KEY
+   * is the free AI Studio key for the chat provider;
+   * GOOGLE_CLOUD_API_KEY serves Cloud Speech-to-Text and
+   * Text-to-Speech (Polish pl-PL) — one GCP key, both APIs. */
   GEMINI_API_KEY?: string;
+  GEMINI_BASE_URL?: string;
+  GOOGLE_CLOUD_API_KEY?: string;
+  GOOGLE_STT_BASE_URL?: string;
+  GOOGLE_TTS_BASE_URL?: string;
+  GOOGLE_TTS_VOICE?: string;
+  GOOGLE_TTS_LANGUAGE?: string;
   /** CF-11 operator base-URL overrides for the chat destinations
    * (same convention as the watch providers): they pin the egress
    * destination to the override's own origin. Used by tests to point
    * Groq/Mistral at a local fixture server. */
   GROQ_BASE_URL?: string;
   MISTRAL_BASE_URL?: string;
-  GEMINI_BASE_URL?: string;
+  OPENROUTER_BASE_URL?: string;
+  NVIDIA_BASE_URL?: string;
   /** CF-11 per-provider chat timeout in ms, clamped [1000, 60000],
    * default 20000. */
   CORE_PROVIDER_TIMEOUT_MS?: string;

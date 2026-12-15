@@ -51,8 +51,14 @@ document.addEventListener('visibilitychange', function () {
 });
 
 // ------------------------------------------------------------ voice out / barge-in
-function speak(text) {
-  if ($('modeSel').value !== 'voice') return;
+// Server TTS first (NVIDIA Magpie via /v1/core/voice/synthesize):
+// when the server voice answers, its WAV is what plays; any
+// refusal or failure falls back to the browser's pl-PL synthesis,
+// which stays labelled as browser voice. stopPlayback cuts BOTH
+// (barge-in must silence the server audio too).
+var serverAudio = null;
+var serverAudioUrl = null;
+function speakBrowser(text) {
   if (!('speechSynthesis' in window)) {
     $('voiceNote').textContent = 'Ta przeglądarka nie ma syntezy mowy — odpowiedzi tylko tekstowo.';
     return;
@@ -63,7 +69,29 @@ function speak(text) {
     window.speechSynthesis.speak(u);
   } catch (e) { /* browser voice unavailable */ }
 }
+function speak(text) {
+  if ($('modeSel').value !== 'voice') return;
+  var headers = { 'content-type': 'application/json' };
+  if (key()) headers['authorization'] = 'Bearer ' + key();
+  fetch('/v1/core/voice/synthesize', { method: 'POST', headers: headers, body: JSON.stringify({ text: text }) })
+    .then(function (res) {
+      if (!res.ok) throw new Error('server tts ' + res.status);
+      return res.blob();
+    })
+    .then(function (blob) {
+      stopServerAudio();
+      serverAudioUrl = URL.createObjectURL(blob);
+      serverAudio = new Audio(serverAudioUrl);
+      serverAudio.play().catch(function () { speakBrowser(text); });
+    })
+    .catch(function () { speakBrowser(text); });
+}
+function stopServerAudio() {
+  if (serverAudio) { try { serverAudio.pause(); } catch (e) {} serverAudio = null; }
+  if (serverAudioUrl) { try { URL.revokeObjectURL(serverAudioUrl); } catch (e) {} serverAudioUrl = null; }
+}
 function stopPlayback() {
+  stopServerAudio();
   if (window.speechSynthesis) window.speechSynthesis.cancel();
   if (state.recognition) { try { state.recognition.stop(); } catch (e) {} state.recognition = null; }
 }

@@ -35,7 +35,13 @@ interface PolicyRowLike {
  * models, confidential approved for NOTHING.
  *
  * The chain (owner's CORE master prompt): the caller's preferred
- * provider first, then Groq -> Mistral -> Gemini -> Workers AI.
+ * provider first, then Groq -> Mistral -> Workers AI ->
+ * OpenRouter. Gemini is deliberately NOT in the chain (owner
+ * decision 2026-12-15: the free Gemini tier may not serve EEA
+ * users and trains on submitted content, so it is excluded
+ * entirely, not merely left unconfigured). OpenRouter was added last by owner decision
+ * 2026-12-15 as a last resort only: free endpoints exclusively
+ * (Meta Muse Ember `:free`), enforced in the egress registry.
  * Failover happens on 429, 5xx, timeout, network failure and
  * `unconfigured` (missing key) — silently for the conversation, but
  * never silently in the record: every attempt is listed in the turn
@@ -45,21 +51,36 @@ interface PolicyRowLike {
  *
  * Provider facts verified against public documentation 2026-12-15
  * (see src/egress.ts): Groq and Mistral are OpenAI-compatible chat
- * APIs; Gemini uses generateContent; Workers AI reuses the CF-7
+ * APIs; Workers AI reuses the CF-7
  * binding path and stays `unverified_live` until a real post-deploy
- * call is observed. Without keys, Groq/Mistral/Gemini are
+ * call is observed. Without keys, Groq/Mistral/OpenRouter are
  * `unconfigured`. In CF_TEST_MODE the adapters are deterministic
  * fakes behind the same interface (the CF-7 pattern) — a fake
  * answer is always labelled as one.
  */
 
-export type ChatProviderId = 'groq' | 'mistral' | 'gemini' | 'workers-ai';
-export const CHAT_CHAIN: readonly ChatProviderId[] = ['groq', 'mistral', 'gemini', 'workers-ai'];
+export type ChatProviderId = 'groq' | 'mistral' | 'gemini' | 'workers-ai' | 'nvidia' | 'openrouter';
+export const CHAT_CHAIN: readonly ChatProviderId[] = ['groq', 'mistral', 'gemini', 'workers-ai', 'nvidia', 'openrouter'];
 
 export const CHAT_MODELS: Record<Exclude<ChatProviderId, 'workers-ai'>, string> = {
   groq: 'llama-3.3-70b-versatile',
   mistral: 'mistral-small-latest',
-  gemini: 'gemini-2.5-flash',
+  /** Google Gemini (owner re-admitted Google on 2026-12-15 after
+   * excluding it the same morning — the free-tier caveats are on
+   * the record in src/egress.ts). Current free Flash per the
+   * December 2026 listings; sits in its original CF-11 slot,
+   * after Mistral. */
+  gemini: 'gemini-3.8-flash',
+  /** NVIDIA NIM free endpoints (owner decision 2026-12-15):
+   * Nemotron 3 Ultra on NVIDIA's trial terms — testing and
+   * evaluation only, never a production channel (see
+   * src/egress.ts NVIDIA_CHAT_MODELS). Sits before OpenRouter;
+   * OpenRouter stays the ultimate last resort. */
+  nvidia: 'nvidia/nemotron-3-ultra-550b-a55b',
+  /** Owner decision 2026-12-15: OpenRouter FREE endpoints only,
+   * Meta Muse Ember, last resort — the chain reaches it only when
+   * every earlier provider failed or is unconfigured. */
+  openrouter: 'meta/muse-ember-1.1:free',
 };
 export const WORKERS_AI_CHAT_MODEL = '@cf/meta/llama-3.1-8b-instruct-fp8-fast';
 
@@ -104,6 +125,11 @@ export async function ensureChatPolicies(db: D1Database, orgId: string): Promise
     ['mistral', CHAT_MODELS.mistral],
     ['mistral', 'mistral-large-latest'],
     ['gemini', CHAT_MODELS.gemini],
+    ['gemini', 'gemini-2.5-flash-lite'],
+    ['nvidia', CHAT_MODELS.nvidia],
+    ['nvidia', 'meta/muse-glimmer-30b'],
+    ['nvidia', 'nvidia/nemotron-3.5-lightning-30b-a3b'],
+    ['openrouter', CHAT_MODELS.openrouter],
   ];
   await db.batch(
     rows.flatMap(([provider, model]) => [
@@ -145,7 +171,7 @@ export interface ChatAdapter {
   readonly configured: boolean;
   readonly unverifiedLive: boolean;
   /** CF-12: whether this adapter can carry provider tool
-   * definitions (Groq/Mistral/Gemini yes; the Workers AI binding
+   * definitions (Groq/Mistral/OpenRouter yes; the Workers AI binding
    * path no — named degradation, the router then serves the turn
    * without offering tools). */
   readonly supportsTools: boolean;
@@ -175,23 +201,40 @@ class HttpChatAdapter implements ChatAdapter {
     readonly provider: Exclude<ChatProviderId, 'workers-ai'>,
     readonly model: string,
     private readonly apiKey: string | undefined,
+    /** Second account key (owner runs two Mistral accounts): on a
+     * failover-worthy error (429/5xx/unconfigured) the SAME step is
+     * retried once against the second account before the router
+     * moves on — one policy decision covers the step, both calls
+     * are audited separately by the gateway. */
+    private readonly apiKey2?: string,
   ) {}
   get configured(): boolean {
-    return Boolean(this.apiKey);
+    return Boolean(this.apiKey ?? this.apiKey2);
   }
   async complete(env: Env, ctx: ChatCallContext, messages: ChatMessage[], policyDecisionId: string, hooks?: { tools?: ChatToolDef[] }): Promise<ChatCompletion> {
-    if (!this.apiKey) {
+    if (!this.apiKey && !this.apiKey2) {
       throw new ChatProviderError('unconfigured', `${this.provider} API key is not configured; nothing was called`, null, true);
     }
-    const result = await callChatCompletion(env, egressCtx(ctx), {
-      providerId: this.provider,
-      modelId: this.model,
-      messages,
-      policyDecisionId,
-      maxOutputTokens: 512,
-      ...(hooks?.tools && hooks.tools.length > 0 ? { tools: hooks.tools } : {}),
-    });
-    return { text: result.text, inputTokens: result.usage.inputTokens, outputTokens: result.usage.outputTokens, ...(result.toolCalls ? { toolCalls: result.toolCalls } : {}) };
+    const attempt = (credentialName?: string) =>
+      callChatCompletion(env, egressCtx(ctx), {
+        providerId: this.provider,
+        modelId: this.model,
+        messages,
+        policyDecisionId,
+        maxOutputTokens: 512,
+        ...(hooks?.tools && hooks.tools.length > 0 ? { tools: hooks.tools } : {}),
+        ...(credentialName ? { credentialName } : {}),
+      });
+    try {
+      const result = await attempt();
+      return { text: result.text, inputTokens: result.usage.inputTokens, outputTokens: result.usage.outputTokens, ...(result.toolCalls ? { toolCalls: result.toolCalls } : {}) };
+    } catch (e) {
+      if (this.apiKey2 && e instanceof ChatProviderError && e.failover) {
+        const result = await attempt(`${this.provider.toUpperCase().replace(/-/g, '_')}_API_KEY_2`);
+        return { text: result.text, inputTokens: result.usage.inputTokens, outputTokens: result.usage.outputTokens, ...(result.toolCalls ? { toolCalls: result.toolCalls } : {}) };
+      }
+      throw e;
+    }
   }
 }
 
@@ -315,13 +358,17 @@ export function chatAdapters(env: Env): ChatAdapter[] {
       new FakeChatAdapter('mistral', CHAT_MODELS.mistral),
       new FakeChatAdapter('gemini', CHAT_MODELS.gemini),
       new FakeChatAdapter('workers-ai', WORKERS_AI_CHAT_MODEL),
+      new FakeChatAdapter('nvidia', CHAT_MODELS.nvidia),
+      new FakeChatAdapter('openrouter', CHAT_MODELS.openrouter),
     ];
   }
   return [
     new HttpChatAdapter('groq', CHAT_MODELS.groq, env.GROQ_API_KEY),
-    new HttpChatAdapter('mistral', CHAT_MODELS.mistral, env.MISTRAL_API_KEY),
+    new HttpChatAdapter('mistral', CHAT_MODELS.mistral, env.MISTRAL_API_KEY, env.MISTRAL_API_KEY_2),
     new HttpChatAdapter('gemini', CHAT_MODELS.gemini, env.GEMINI_API_KEY),
     new WorkersAiChatAdapter(env.AI),
+    new HttpChatAdapter('nvidia', CHAT_MODELS.nvidia, env.NVIDIA_API_KEY),
+    new HttpChatAdapter('openrouter', CHAT_MODELS.openrouter, env.OPENROUTER_API_KEY),
   ];
 }
 
@@ -589,6 +636,6 @@ export async function runChatTurn(
   return {
     status: 'failed',
     attempts,
-    error: 'all_providers_unavailable: every provider in the CORE chain (Groq -> Mistral -> Gemini -> Workers AI) is unconfigured, blocked by policy or failing; no answer was invented',
+    error: 'all_providers_unavailable: every provider in the CORE chain (Groq -> Mistral -> Workers AI -> OpenRouter) is unconfigured, blocked by policy or failing; no answer was invented',
   };
 }

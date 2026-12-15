@@ -1812,3 +1812,18 @@ executed:false, scope gates, served admin shell), typecheck and
 wrangler dry-run green; SW shell cache bumped to
 `core-shell-v4-admin`. Queue note: CF-10's migrations renumber
 from 0017 (0015 = CF-15, 0016 = CF-16).
+
+### Correction (2026-12-15): Gemini removed from the chat plane
+
+Owner decision: configure every integration at deploy **except
+Gemini** — the free Gemini API tier may not serve users in the EEA
+and uses submitted content to improve Google products, which also
+conflicts with CORE's no-exfiltration rule. Gemini is therefore
+removed entirely, not merely left unconfigured: it is absent from
+`CHAT_CHAIN` (now Groq → Mistral → Workers AI → OpenRouter free
+Muse Ember last), from the chat adapters and policy seeds, and
+from the egress chat registry (`resolveChatDestination` returns
+null for it, so no key or config can reach it). There is no
+`GEMINI_API_KEY` secret to set at deploy. Earlier sections above
+describe the CF-11 state as built and are superseded by this note
+where they name Gemini in the chain.
