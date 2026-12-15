@@ -1,0 +1,210 @@
+<!DOCTYPE html>
+<html lang="pl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0b0e13">
+<title>CORE</title>
+<link rel="manifest" href="/manifest.json">
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<header>
+  <img class="logo" src="/icon.svg" alt="">
+  <h1>CORE</h1>
+  <span class="pill" id="providerPill"><span class="dot" id="providerDot"></span>model: —</span>
+  <span class="pill" id="minutesPill">minuty: —</span>
+  <span class="pill" id="approvalPill" hidden>potwierdzenia: <span class="badge" id="approvalCount">0</span></span>
+</header>
+<nav>
+  <button data-view="chat" class="on">Rozmowa</button>
+  <button data-view="mission">Mission Control</button>
+  <button data-view="approvals">Potwierdzenia</button>
+  <button data-view="counter">Licznik</button>
+  <button data-view="integrations">Integracje</button>
+  <button data-view="memory">Pamięć i logi</button>
+  <button data-view="dreams">Sny i brief</button>
+  <button data-view="settings">Ustawienia</button>
+</nav>
+<main>
+  <!-- ============================================ Centrum Komend i Głosu -->
+  <section class="view on" id="view-chat">
+    <div class="card">
+      <div class="row">
+        <button class="act" id="btnSession">Nowa sesja</button>
+        <label class="inline">Tryb
+          <select id="modeSel"><option value="text">tekst</option><option value="voice">głos</option></select>
+        </label>
+        <label class="inline">Typ rozmowy (pula minut)
+          <select id="callTypeSel"><option value="">auto (z kanału)</option><option value="landline">stacjonarna</option><option value="mobile">komórkowa</option></select>
+        </label>
+        <label class="inline">Aplikacja (app_key)
+          <select id="appKeySel"><option value="*">* (wszystkie)</option></select>
+        </label>
+        <label class="inline">Rozmówca (subject_key)
+          <select id="subjectSel"><option value="">— wszyscy —</option></select>
+        </label>
+        <button class="ghost" id="btnEnd" disabled>Zakończ sesję</button>
+        <span class="meta" id="sessionInfo">brak aktywnej sesji</span>
+      </div>
+      <div class="row" style="margin-top:8px">
+        <label class="inline"><input type="checkbox" id="wakeLockChk"> Utrzymuj ekran aktywny podczas sesji głosowej (Wake Lock)</label>
+        <span class="meta" id="wakeNote"></span>
+      </div>
+      <div class="sig-wrap">
+        <canvas id="sigChat" class="sig" role="img" aria-label="Żywa linia sygnału mózgu CORE — kształt rysowany z prawdziwych danych Mission Control"></canvas>
+        <div class="sig-state" id="sigChatState">linia sygnału: oczekiwanie na dane Mission Control…</div>
+      </div>
+    </div>
+    <div class="card">
+      <div id="msgs"></div>
+      <div id="filler"></div>
+      <div class="row" style="margin-top:10px">
+        <input id="chatInput" class="grow" type="text" placeholder="Napisz polecenie do CORE… (Enter = wyślij)" autocomplete="off">
+        <button class="act" id="btnSend">Wyślij</button>
+        <button class="ghost" id="btnMic" title="Mów (rozpoznawanie mowy przeglądarki, pl-PL)">🎙 Mów</button>
+        <button class="danger" id="btnBarge" disabled>⏹ Przerwij</button>
+      </div>
+      <div class="meta" id="voiceNote">Głos: rozpoznawanie i synteza przeglądarki (pl-PL). Przycisk „Przerwij" natychmiast ucina odtwarzanie i wysyła barge_in do sesji.</div>
+    </div>
+    <div class="card">
+      <h2>Połączenia telefoniczne</h2>
+      <div id="telephonyBox" class="meta">—</div>
+    </div>
+  </section>
+
+  <!-- ============================================ Mission Control -->
+  <section class="view" id="view-mission">
+    <div class="card">
+      <div class="row"><b>Mission Control</b><button class="ghost" id="btnMissionRefresh">Odśwież</button><span class="meta" id="missionMeta"></span></div>
+      <p class="meta">Widok tylko do odczytu na prawdziwych danych tej aplikacji. Pusta sekcja mówi wprost „brak danych" — panel niczego nie wykonuje.</p>
+      <div class="sig-wrap">
+        <canvas id="sigMission" class="sig" role="img" aria-label="Żywa linia sygnału mózgu CORE — kształt rysowany z prawdziwych danych Mission Control"></canvas>
+        <div class="sig-state" id="sigMissionState">linia sygnału: oczekiwanie na dane Mission Control…</div>
+      </div>
+    </div>
+    <div class="grid" id="missionGrid"></div>
+  </section>
+
+  <!-- ============================================ Potwierdzenia -->
+  <section class="view" id="view-approvals">
+    <div class="card">
+      <div class="row"><b>Akcje wymagające potwierdzenia</b><button class="ghost" id="btnApprRefresh">Odśwież</button></div>
+      <p class="meta">Zatwierdzenie wywołania integracji wykonuje je dopiero po Twojej decyzji; kroki misji przechodzą bramkę GUARDIAN (CF-7). Odrzucenie niczego nie wykonuje.</p>
+      <div id="apprList" class="meta">—</div>
+      <div class="seal" id="apprSeal" hidden></div>
+    </div>
+  </section>
+
+  <!-- ============================================ Licznik -->
+  <section class="view" id="view-counter">
+    <div class="card">
+      <div class="meta">Minuty stacjonarne (pula agentów + pakiet)</div>
+      <div class="big" id="landLeft">—</div>
+      <div class="bar"><div id="landBar" style="width:0%"></div></div>
+      <div class="meta" id="landDetail"></div>
+    </div>
+    <div class="card">
+      <div class="meta">Minuty komórkowe (pula agentów + pakiet)</div>
+      <div class="big" id="mobLeft">—</div>
+      <div class="bar"><div id="mobBar" style="width:0%"></div></div>
+      <div class="meta" id="mobDetail"></div>
+    </div>
+    <div class="card">
+      <div class="row">
+        <div>Aktywni agenci: <b id="agentsCount">—</b> · koszt: <b id="agentsCost">—</b> zł brutto/mies.</div>
+        <button class="act" id="btnBuy">Dokup agenta (+99 zł brutto, +60 stacj. +60 kom.)</button>
+      </div>
+      <div class="meta" id="buyNote">Płatność: payment_unconfigured — aktywacja manualna, bez udawania płatności.</div>
+      <div id="agentsList"></div>
+    </div>
+    <div class="card">
+      <div class="row">
+        <div><b>Pakiet dodatkowy</b>: maks. 300 minut za 49 zł brutto — 200 komórkowych + 100 domowych/stacjonarnych. Zużywany po pulach agentów.</div>
+        <button class="act" id="btnBuyPack">Dokup pakiet (+49 zł brutto)</button>
+      </div>
+      <div class="meta" id="packNote">Płatność: payment_unconfigured — aktywacja manualna, bez udawania płatności.</div>
+      <div id="packsList"></div>
+    </div>
+  </section>
+
+  <!-- ============================================ Integracje -->
+  <section class="view" id="view-integrations">
+    <div class="card">
+      <div class="row"><b>Presety integracji (gotowe szablony)</b><button class="ghost" id="btnPresetRefresh">Odśwież</button></div>
+      <p class="meta">Preset aktywowany bez wymaganych danych ma status <b>unconfigured</b> — istnieje i jest widoczny, ale nie da się go wywołać, dopóki nie uzupełnisz endpointu i nazwy sekretu.</p>
+      <div id="presetList" class="meta">—</div>
+    </div>
+    <div class="card">
+      <div class="row"><b>Podpięte aplikacje i integracje</b><button class="ghost" id="btnIntRefresh">Odśwież</button></div>
+      <div id="appsList" class="meta">—</div>
+      <div id="intList" class="meta" style="margin-top:8px">—</div>
+    </div>
+    <div class="card">
+      <b>Dodaj integrację / webhook</b>
+      <label>Nazwa narzędzia (tool_name)</label><input id="fTool" class="grow" placeholder="np. crm_create_lead">
+      <label>Klucz aplikacji (app_key)</label><input id="fAppKey" class="grow" value="*" placeholder="* albo identyfikator aplikacji">
+      <label>Endpoint URL (https)</label><input id="fUrl" class="grow" placeholder="https://twoja-aplikacja.example/api/leads">
+      <label>Metoda HTTP</label><select id="fMethod"><option>POST</option><option>GET</option><option>PUT</option><option>PATCH</option><option>DELETE</option></select>
+      <label>Fraza wypełniająca (filler_phrase — wtrącenie podczas czekania na odpowiedź)</label><input id="fFiller" class="grow" placeholder="Momencik, już sprawdzam…">
+      <label>Nazwa sekretu Workera z tokenem (opcjonalnie, sama NAZWA — wartości nie przechowujemy)</label><input id="fSecret" class="grow" placeholder="np. CRM_API_TOKEN">
+      <label>JSON Schema parametrów</label><textarea id="fSchema">{"type":"object","properties":{}}</textarea>
+      <label class="inline"><input type="checkbox" id="fAsync"> Wykonuj asynchronicznie przez kolejkę (async_queue_after)</label>
+      <label class="inline"><input type="checkbox" id="fApproval"> Wymaga potwierdzenia przed wykonaniem (pending_approvals)</label>
+      <div class="row" style="margin-top:10px"><button class="act" id="btnIntAdd">Zapisz integrację</button><span class="meta" id="intMsg"></span></div>
+    </div>
+  </section>
+
+  <!-- ============================================ Pamięć i logi -->
+  <section class="view" id="view-memory">
+    <div class="card">
+      <div class="row"><b>Pamięć mózgu (brain_memories)</b><button class="ghost" id="btnMemRefresh">Odśwież</button></div>
+      <div id="memList" class="meta">—</div>
+    </div>
+    <div class="card">
+      <div class="row"><b>Podsumowania sesji (core_memory)</b><button class="ghost" id="btnSumRefresh">Odśwież</button></div>
+      <div id="sumList" class="meta">—</div>
+    </div>
+    <div class="card">
+      <div class="row"><b>Logi wywołań integracji (tool_calls)</b><button class="ghost" id="btnLogRefresh">Odśwież</button></div>
+      <div id="logList" class="meta">—</div>
+    </div>
+  </section>
+
+  <!-- ============================================ Sny i brief -->
+  <section class="view" id="view-dreams">
+    <div class="card">
+      <div class="row"><b>Poranny brief</b><button class="ghost" id="btnBriefRefresh">Odśwież</button></div>
+      <div id="briefBox" class="meta">—</div>
+    </div>
+    <div class="card">
+      <div class="row"><b>Propozycje nocnego cyklu DREAMS</b><button class="ghost" id="btnDreamRefresh">Odśwież</button></div>
+      <p class="meta">DREAMS niczego nie wdraża samodzielnie: akceptacja jest decyzją odnotowaną w audycie, a wykonanie idzie ścieżką właściwego modułu.</p>
+      <div id="dreamList" class="meta">—</div>
+      <div class="seal" id="dreamSeal" hidden></div>
+    </div>
+    <div class="card">
+      <div class="row"><b>Przebiegi nocne</b></div>
+      <div id="runList" class="meta">—</div>
+    </div>
+  </section>
+
+  <!-- ============================================ Ustawienia -->
+  <section class="view" id="view-settings">
+    <div class="card">
+      <label>Klucz API (rdr_…) — trzymany tylko w tej przeglądarce (localStorage)</label>
+      <input id="apiKey" class="grow" type="password" placeholder="rdr_xxxxxxxx.…">
+      <div class="row" style="margin-top:10px"><button class="act" id="btnSaveKey">Zapisz klucz</button><span class="meta" id="keyMsg"></span></div>
+      <p class="meta">Klucz potrzebuje zakresów: core:read/core:write (rozmowa, integracje, potwierdzenia), brain:memory:read/write (pamięć, decyzje DREAMS) oraz missions:approve (zatwierdzanie kroków misji przez kolejkę potwierdzeń). Serwerowy głos (Whisper) działa tylko przy skonfigurowanym kluczu Groq po stronie Workera; inaczej CORE używa głosu przeglądarki. Przy zablokowanym ekranie mobilna przeglądarka może zatrzymać strumień audio karty — kokpit jest panelem sterującym i podglądowym, a połączenia 24/7 opieraj na mostku SIP.</p>
+    </div>
+    <div class="card">
+      <b>Wyświetlanie — LUMEN</b>
+      <label class="inline"><input type="checkbox" id="hcChk"> Wysoki kontrast: pogrubione linie i kontury zamiast poświaty</label>
+      <p class="meta">Żywa linia sygnału w Centrum Komend i Mission Control jest rysowana z prawdziwych danych Mission Control (aktywność piramidy, findings, trafność FORECAST) — bez danych pozostaje płaska i przygaszona. Pulsowanie linii i przejścia widoków respektują systemowe ustawienie „ogranicz ruch" (prefers-reduced-motion): wtedy linia jest statyczna, a widoki zmieniają się bez animacji.</p>
+    </div>
+  </section>
+</main>
+<script src="/app.js" defer></script>
+</body>
+</html>

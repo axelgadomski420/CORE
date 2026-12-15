@@ -3,6 +3,8 @@ import { appendAudit, newId, nowIso } from './db.js';
 import { callIntegration } from './egress.js';
 import { ProviderError, type Env } from './providers.js';
 import { buildCoreSystemPrompt, runChatTurn, type ChatTurnResult } from './core-models.js';
+import type { ChatToolCall, ChatToolDef } from './egress.js';
+import { applyFieldMapping, parseIcsEvents } from './presets.js';
 import type { BrainApplicationRow } from './people.js';
 
 /**
@@ -10,16 +12,28 @@ import type { BrainApplicationRow } from './people.js';
  * application): agents & minutes, conversation sessions, the
  * integration registry and its executor, and session summaries.
  *
- * Minutes (owner's CORE master prompt §3): one CORE agent costs
- * 99 PLN gross/month and carries a 300-minute package; every
- * additional agent adds another 99 PLN and another 300 minutes.
- * The balance is DERIVED (active agents x 300 - ledger charges),
- * checked BEFORE a session and BEFORE every turn, and charged AFTER
- * a session ends with the real duration rounded up to whole
- * minutes. Exhaustion is a hard 402 with the buy-more offer in the
- * body. The payment itself does not exist here: purchases are
- * recorded with payment_status 'payment_unconfigured' and a manual
- * activation label — nothing pretends a Stripe charge happened.
+ * Minutes (owner's FINAL model, 2026-12-15, superseding the
+ * master prompt's 300-minute pool and the intermediate 30+30 /
+ * 600-min / 750-min versions): one CORE agent costs 99 PLN
+ * gross/month and carries TWO pools — 60 LANDLINE minutes + 60
+ * MOBILE minutes; every additional agent adds another 99 PLN and
+ * another 60+60. The ADD-ON pack costs 49 PLN gross and carries
+ * at most 300 minutes in two sub-pools — 200 MOBILE + 100
+ * LANDLINE — consumed only AFTER the agent pools of the same call
+ * type. Every session is classified by call type ('landline' |
+ * 'mobile': declared at session start; the default is the
+ * channel — voice sessions default to 'mobile', text sessions to
+ * 'landline'). The balance is DERIVED (agent packages + pack
+ * purchases - ledger charges, per pool and call type), checked
+ * BEFORE a session and BEFORE every turn FOR THAT CALL TYPE —
+ * exhausting the landline pool never blocks a mobile session —
+ * and charged AFTER a session ends with the real duration rounded
+ * up to whole minutes, allocated agent-pool-first, then pack.
+ * Exhaustion of a call type is a hard 402 with the buy-more offers
+ * in the body. The payment itself does not exist here: purchases
+ * are recorded with payment_status 'payment_unconfigured' and a
+ * manual activation label — nothing pretends a Stripe charge
+ * happened.
  *
  * Sessions: the live state lives in CoreBrainDO (src/do/
  * CoreBrainDO.ts); the functions in this module are the shared
@@ -39,17 +53,44 @@ import type { BrainApplicationRow } from './people.js';
  */
 
 export const CORE_AGENT_PRICE_PLN_GROSS = 99;
-export const CORE_AGENT_MINUTES_PACKAGE = 300;
+/** Per-agent pools (owner's final model): 60 landline + 60 mobile. */
+export const CORE_AGENT_LANDLINE_MINUTES = 60;
+export const CORE_AGENT_MOBILE_MINUTES = 60;
+/** Legacy single number (landline + mobile) kept for DTO compat. */
+export const CORE_AGENT_MINUTES_PACKAGE = CORE_AGENT_LANDLINE_MINUTES + CORE_AGENT_MOBILE_MINUTES;
+/** Add-on pack (owner's final correction): at most 300 minutes
+ * total for 49 PLN gross = 200 mobile + 100 landline, two
+ * sub-pools with their own limits, consumed after agent pools. */
+export const CORE_PACK_PRICE_PLN_GROSS = 49;
+export const CORE_PACK_MOBILE_MINUTES = 200;
+export const CORE_PACK_LANDLINE_MINUTES = 100;
+export const CORE_PACK_TOTAL_MINUTES = CORE_PACK_MOBILE_MINUTES + CORE_PACK_LANDLINE_MINUTES;
 export const CORE_CONTRACT = 'core/1';
 
+export type CoreCallType = 'landline' | 'mobile';
+export const CORE_CALL_TYPES: readonly CoreCallType[] = ['landline', 'mobile'];
+
+/** Session classification (documented rule): an explicit call_type
+ * declared at session start wins (the telephony bridge declares
+ * the number type); otherwise the channel decides — a voice
+ * session defaults to 'mobile', a text session to 'landline'. */
+export function resolveCallType(mode: 'voice' | 'text', declared?: unknown): CoreCallType {
+  if (declared === 'landline' || declared === 'mobile') return declared;
+  return mode === 'voice' ? 'mobile' : 'landline';
+}
+
 export interface CoreEventMessage {
-  kind: 'session_summary' | 'integration_call';
+  kind: 'session_summary' | 'integration_call' | 'dream_chunk';
   organization_id: string | null;
   session_id?: string;
   tool_call_id?: string;
+  /** CF-9: one DREAMS consolidation chunk (one organization, one
+   * section) — see src/dreams.ts. */
+  run_id?: string;
+  section?: string;
 }
 
-// ------------------------------------------------------------ balance & agents
+// ------------------------------------------------------------ balance, agents & packs
 export interface CoreAgentRow {
   id: string;
   organization_id: string;
@@ -57,37 +98,118 @@ export interface CoreAgentRow {
   status: string;
   price_pln_gross: number;
   minutes_package: number;
+  landline_minutes_package: number;
+  mobile_minutes_package: number;
   payment_status: string;
   activation: string;
   created_at: string;
   updated_at: string;
 }
 
+export interface CoreMinutePackRow {
+  id: string;
+  organization_id: string;
+  mobile_minutes: number;
+  landline_minutes: number;
+  price_pln_gross: number;
+  payment_status: string;
+  activation: string;
+  status: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface CorePoolBalance {
+  call_type: CoreCallType;
+  agent_limit: number;
+  pack_limit: number;
+  limit_total: number;
+  agent_used: number;
+  pack_used: number;
+  used_total: number;
+  remaining: number;
+}
+
 export interface CoreBalance {
   agents_active: number;
   monthly_price_pln_gross: number;
+  packs_active: number;
+  pools: { landline: CorePoolBalance; mobile: CorePoolBalance };
+  /** Legacy combined view (both call types, both pool kinds). */
   minutes_limit_total: number;
   minutes_used_total: number;
   minutes_remaining: number;
+  pack_offer: {
+    price_pln_gross: number;
+    mobile_minutes: number;
+    landline_minutes: number;
+    total_minutes: number;
+    payment_status: 'payment_unconfigured';
+    note: string;
+  };
 }
 
 export async function getCoreBalance(db: D1Database, organizationId: string): Promise<CoreBalance> {
   const agents = await db
-    .prepare("SELECT COUNT(*) AS n, COALESCE(SUM(minutes_package), 0) AS minutes FROM core_agents WHERE organization_id = ? AND status = 'active'")
+    .prepare(
+      `SELECT COUNT(*) AS n,
+              COALESCE(SUM(landline_minutes_package), 0) AS landline,
+              COALESCE(SUM(mobile_minutes_package), 0) AS mobile
+         FROM core_agents WHERE organization_id = ? AND status = 'active'`,
+    )
     .bind(organizationId)
-    .first<{ n: number; minutes: number }>();
-  const used = await db
-    .prepare("SELECT COALESCE(SUM(minutes), 0) AS minutes FROM core_minutes_ledger WHERE organization_id = ? AND kind = 'session_charge'")
+    .first<{ n: number; landline: number; mobile: number }>();
+  const packs = await db
+    .prepare(
+      `SELECT COUNT(*) AS n,
+              COALESCE(SUM(landline_minutes), 0) AS landline,
+              COALESCE(SUM(mobile_minutes), 0) AS mobile
+         FROM core_minute_packs WHERE organization_id = ? AND status = 'active'`,
+    )
     .bind(organizationId)
-    .first<{ minutes: number }>();
-  const limit = agents?.minutes ?? 0;
-  const usedMinutes = used?.minutes ?? 0;
+    .first<{ n: number; landline: number; mobile: number }>();
+  const { results: usedRows } = await db
+    .prepare(
+      `SELECT pool, call_type, COALESCE(SUM(minutes), 0) AS minutes
+         FROM core_minutes_ledger WHERE organization_id = ? AND kind = 'session_charge'
+        GROUP BY pool, call_type`,
+    )
+    .bind(organizationId)
+    .all<{ pool: string; call_type: string; minutes: number }>();
+  const used = (pool: 'agent' | 'pack', callType: CoreCallType): number =>
+    usedRows.find((r) => r.pool === pool && r.call_type === callType)?.minutes ?? 0;
+  const pool = (callType: CoreCallType, agentLimit: number, packLimit: number): CorePoolBalance => {
+    const agentUsed = used('agent', callType);
+    const packUsed = used('pack', callType);
+    return {
+      call_type: callType,
+      agent_limit: agentLimit,
+      pack_limit: packLimit,
+      limit_total: agentLimit + packLimit,
+      agent_used: agentUsed,
+      pack_used: packUsed,
+      used_total: agentUsed + packUsed,
+      remaining: Math.max(0, agentLimit + packLimit - agentUsed - packUsed),
+    };
+  };
+  const landline = pool('landline', agents?.landline ?? 0, packs?.landline ?? 0);
+  const mobile = pool('mobile', agents?.mobile ?? 0, packs?.mobile ?? 0);
   return {
     agents_active: agents?.n ?? 0,
     monthly_price_pln_gross: (agents?.n ?? 0) * CORE_AGENT_PRICE_PLN_GROSS,
-    minutes_limit_total: limit,
-    minutes_used_total: usedMinutes,
-    minutes_remaining: Math.max(0, limit - usedMinutes),
+    packs_active: packs?.n ?? 0,
+    pools: { landline, mobile },
+    minutes_limit_total: landline.limit_total + mobile.limit_total,
+    minutes_used_total: landline.used_total + mobile.used_total,
+    minutes_remaining: landline.remaining + mobile.remaining,
+    pack_offer: {
+      price_pln_gross: CORE_PACK_PRICE_PLN_GROSS,
+      mobile_minutes: CORE_PACK_MOBILE_MINUTES,
+      landline_minutes: CORE_PACK_LANDLINE_MINUTES,
+      total_minutes: CORE_PACK_TOTAL_MINUTES,
+      payment_status: 'payment_unconfigured',
+      note: `Pakiet dodatkowy: maks. ${CORE_PACK_TOTAL_MINUTES} minut za ${CORE_PACK_PRICE_PLN_GROSS} zł brutto (${CORE_PACK_MOBILE_MINUTES} komórkowych + ${CORE_PACK_LANDLINE_MINUTES} stacjonarnych), zużywany po pulach agentów.`,
+    },
   };
 }
 
@@ -98,15 +220,31 @@ export function agentDto(a: CoreAgentRow): Record<string, unknown> {
     status: a.status,
     price_pln_gross: a.price_pln_gross,
     minutes_package: a.minutes_package,
+    landline_minutes_package: a.landline_minutes_package,
+    mobile_minutes_package: a.mobile_minutes_package,
     payment_status: a.payment_status,
     activation: a.activation,
     created_at: a.created_at,
   };
 }
 
-/** Buy one more CORE agent: +99 PLN gross/month, +300 minutes.
- * The charge itself is payment_unconfigured — the agent is
- * activated manually and the record says so. */
+export function packDto(p: CoreMinutePackRow): Record<string, unknown> {
+  return {
+    id: p.id,
+    mobile_minutes: p.mobile_minutes,
+    landline_minutes: p.landline_minutes,
+    total_minutes: p.mobile_minutes + p.landline_minutes,
+    price_pln_gross: p.price_pln_gross,
+    payment_status: p.payment_status,
+    activation: p.activation,
+    status: p.status,
+    created_at: p.created_at,
+  };
+}
+
+/** Buy one more CORE agent: +99 PLN gross/month, +60 landline and
+ * +60 mobile minutes. The charge itself is payment_unconfigured —
+ * the agent is activated manually and the record says so. */
 export async function buyCoreAgent(
   env: Env,
   key: ApiKeyContext,
@@ -117,10 +255,10 @@ export async function buyCoreAgent(
   const now = nowIso();
   await db
     .prepare(
-      `INSERT INTO core_agents (id, organization_id, label, status, price_pln_gross, minutes_package, payment_status, activation, created_at, updated_at)
-       VALUES (?, ?, ?, 'active', ?, ?, 'payment_unconfigured', 'manual', ?, ?)`,
+      `INSERT INTO core_agents (id, organization_id, label, status, price_pln_gross, minutes_package, landline_minutes_package, mobile_minutes_package, payment_status, activation, created_at, updated_at)
+       VALUES (?, ?, ?, 'active', ?, ?, ?, ?, 'payment_unconfigured', 'manual', ?, ?)`,
     )
-    .bind(id, key.organizationId, input.label?.slice(0, 120) ?? '', CORE_AGENT_PRICE_PLN_GROSS, CORE_AGENT_MINUTES_PACKAGE, now, now)
+    .bind(id, key.organizationId, input.label?.slice(0, 120) ?? '', CORE_AGENT_PRICE_PLN_GROSS, CORE_AGENT_MINUTES_PACKAGE, CORE_AGENT_LANDLINE_MINUTES, CORE_AGENT_MOBILE_MINUTES, now, now)
     .run();
   await appendAudit(db, {
     organizationId: key.organizationId,
@@ -128,19 +266,67 @@ export async function buyCoreAgent(
     action: 'core.agent_purchased',
     entityType: 'core_agent',
     entityId: id,
-    metadata: { price_pln_gross: CORE_AGENT_PRICE_PLN_GROSS, minutes_package: CORE_AGENT_MINUTES_PACKAGE, payment_status: 'payment_unconfigured', activation: 'manual' },
+    metadata: {
+      price_pln_gross: CORE_AGENT_PRICE_PLN_GROSS,
+      landline_minutes_package: CORE_AGENT_LANDLINE_MINUTES,
+      mobile_minutes_package: CORE_AGENT_MOBILE_MINUTES,
+      payment_status: 'payment_unconfigured',
+      activation: 'manual',
+    },
   });
   const agent = await db.prepare('SELECT * FROM core_agents WHERE id = ?').bind(id).first<CoreAgentRow>();
   return { agent: agent!, balance: await getCoreBalance(db, key.organizationId) };
 }
 
-export async function requireMinutes(db: D1Database, organizationId: string): Promise<CoreBalance> {
+/** Buy the add-on minute pack: 49 PLN gross for at most 300
+ * minutes (200 mobile + 100 landline sub-pools), consumed after
+ * the agent pools. Same honesty as agents: payment_unconfigured,
+ * manual activation, the record says so. */
+export async function buyMinutePack(
+  env: Env,
+  key: ApiKeyContext,
+): Promise<{ pack: CoreMinutePackRow; balance: CoreBalance }> {
+  const db = env.DB;
+  const id = newId();
+  const now = nowIso();
+  await db
+    .prepare(
+      `INSERT INTO core_minute_packs (id, organization_id, mobile_minutes, landline_minutes, price_pln_gross, payment_status, activation, status, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, 'payment_unconfigured', 'manual', 'active', ?, ?)`,
+    )
+    .bind(id, key.organizationId, CORE_PACK_MOBILE_MINUTES, CORE_PACK_LANDLINE_MINUTES, CORE_PACK_PRICE_PLN_GROSS, now, now)
+    .run();
+  await appendAudit(db, {
+    organizationId: key.organizationId,
+    actorType: 'api_key',
+    action: 'core.minute_pack_purchased',
+    entityType: 'core_minute_pack',
+    entityId: id,
+    metadata: {
+      price_pln_gross: CORE_PACK_PRICE_PLN_GROSS,
+      mobile_minutes: CORE_PACK_MOBILE_MINUTES,
+      landline_minutes: CORE_PACK_LANDLINE_MINUTES,
+      payment_status: 'payment_unconfigured',
+      activation: 'manual',
+    },
+  });
+  const pack = await db.prepare('SELECT * FROM core_minute_packs WHERE id = ?').bind(id).first<CoreMinutePackRow>();
+  return { pack: pack!, balance: await getCoreBalance(db, key.organizationId) };
+}
+
+/** The per-call-type gate: a session/turn of `callType` needs a
+ * positive remaining balance IN THAT TYPE's pools (agent first,
+ * then pack). Exhaustion is a hard 402 naming the pool and both
+ * buy-more offers. */
+export async function requireMinutes(db: D1Database, organizationId: string, callType: CoreCallType = 'landline'): Promise<CoreBalance> {
   const balance = await getCoreBalance(db, organizationId);
-  if (balance.minutes_remaining <= 0) {
+  const poolBalance = balance.pools[callType];
+  if (poolBalance.remaining <= 0) {
+    const label = callType === 'mobile' ? 'komórkowych' : 'stacjonarnych';
     throw new HttpError(
       402,
       'minutes_exhausted',
-      `CORE minutes exhausted for this account (${balance.minutes_used_total}/${balance.minutes_limit_total} used). Buy another CORE agent (+${CORE_AGENT_PRICE_PLN_GROSS} PLN gross/month, +${CORE_AGENT_MINUTES_PACKAGE} minutes) via POST /v1/core/agents — payment is payment_unconfigured, activation is manual.`,
+      `CORE ${callType} minutes exhausted for this account (${poolBalance.used_total}/${poolBalance.limit_total} used in the ${callType} pools). Buy another CORE agent (+${CORE_AGENT_PRICE_PLN_GROSS} PLN gross/month, +${CORE_AGENT_LANDLINE_MINUTES} landline +${CORE_AGENT_MOBILE_MINUTES} mobile minutes) via POST /v1/core/agents, or the add-on pack (+${CORE_PACK_PRICE_PLN_GROSS} PLN gross, +${CORE_PACK_MOBILE_MINUTES} mobile +${CORE_PACK_LANDLINE_MINUTES} landline minutes) via POST /v1/core/minute-packs — payment is payment_unconfigured, activation is manual. (Minuty ${label} wyczerpane.)`,
     );
   }
   return balance;
@@ -153,6 +339,8 @@ export interface CoreSessionRow {
   application_id: string;
   api_key_id: string;
   mode: string;
+  /** CF-12: which minute pools this session draws from. */
+  call_type: CoreCallType;
   status: string;
   generation: number;
   barge_generation: number;
@@ -180,16 +368,17 @@ export interface CoreTurnRow {
 
 export async function createCoreSession(
   db: D1Database,
-  input: { organizationId: string; applicationId: string; apiKeyId: string; mode: 'voice' | 'text'; id?: string },
+  input: { organizationId: string; applicationId: string; apiKeyId: string; mode: 'voice' | 'text'; callType?: CoreCallType; id?: string },
 ): Promise<CoreSessionRow> {
   const id = input.id ?? newId();
   const now = nowIso();
+  const callType = input.callType ?? resolveCallType(input.mode);
   await db
     .prepare(
-      `INSERT INTO core_sessions (id, organization_id, application_id, api_key_id, mode, status, started_at, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, 'open', ?, ?, ?)`,
+      `INSERT INTO core_sessions (id, organization_id, application_id, api_key_id, mode, call_type, status, started_at, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, 'open', ?, ?, ?)`,
     )
-    .bind(id, input.organizationId, input.applicationId, input.apiKeyId, input.mode, now, now, now)
+    .bind(id, input.organizationId, input.applicationId, input.apiKeyId, input.mode, callType, now, now, now)
     .run();
   const row = await db.prepare('SELECT * FROM core_sessions WHERE id = ?').bind(id).first<CoreSessionRow>();
   return row!;
@@ -251,6 +440,7 @@ export function sessionDto(s: CoreSessionRow, turns?: CoreTurnRow[]): Record<str
   return {
     id: s.id,
     mode: s.mode,
+    call_type: s.call_type ?? 'landline',
     status: s.status,
     generation: s.generation,
     started_at: s.started_at,
@@ -287,6 +477,14 @@ export interface CoreIntegrationRow {
   auth_secret_name: string | null;
   filler_phrase: string | null;
   async_queue_after: number;
+  /** CF-9 / CORE PWA master prompt: calls to this integration park
+   * in pending_approvals until a human resolves them. */
+  requires_approval: number;
+  /** CF-12: the preset this integration was activated from
+   * (null for hand-registered integrations) and its config
+   * (ICS format marker / CRM field mapping). */
+  preset_key: string | null;
+  config_json: string;
   timeout_ms: number;
   status: string;
   created_at: string;
@@ -307,6 +505,9 @@ export function integrationDto(r: CoreIntegrationRow): Record<string, unknown> {
     auth_secret_name: r.auth_secret_name,
     filler_phrase: r.filler_phrase,
     async_queue_after: r.async_queue_after === 1,
+    requires_approval: r.requires_approval === 1,
+    preset_key: r.preset_key ?? null,
+    config: (() => { try { return JSON.parse(r.config_json ?? '{}') as Record<string, unknown>; } catch { return {}; } })(),
     timeout_ms: r.timeout_ms,
     status: r.status,
     created_at: r.created_at,
@@ -363,8 +564,8 @@ export async function createIntegration(
     await db
       .prepare(
         `INSERT INTO core_integrations (id, organization_id, application_id, app_key, tool_name, description, parameters_json,
-           endpoint_url, method, auth_secret_name, filler_phrase, async_queue_after, timeout_ms, status, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?)`,
+           endpoint_url, method, auth_secret_name, filler_phrase, async_queue_after, requires_approval, timeout_ms, status, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?)`,
       )
       .bind(
         id,
@@ -379,6 +580,7 @@ export async function createIntegration(
         authSecretName,
         typeof body['filler_phrase'] === 'string' ? body['filler_phrase'].slice(0, 200) : null,
         body['async_queue_after'] === true ? 1 : 0,
+        body['requires_approval'] === true ? 1 : 0,
         timeoutMs,
         now,
         now,
@@ -561,6 +763,13 @@ export async function executeToolCallNow(
     await settleToolCall(db, call.id, { status: 'blocked', errorCode: 'schema_validation_failed' });
     throw new HttpError(400, 'invalid_tool_params', `parameters failed schema validation: ${schemaErrors.join('; ')}`);
   }
+  // CF-12 preset wire behaviour, driven by the preset's config
+  // (data, not code paths per preset): the CRM preset renames the
+  // parameter keys per config.mapping before the call (the stored
+  // row keeps the original parameters); the calendar preset parses
+  // the fetched ICS feed into structured events after the call.
+  const integrationConfig = (() => { try { return JSON.parse(integration.config_json ?? '{}') as Record<string, unknown>; } catch { return {}; } })();
+  const wireParams = integration.preset_key === 'crm_generic' ? applyFieldMapping(params, integrationConfig['mapping']) : params;
   await db.prepare("UPDATE core_tool_calls SET status = 'running', updated_at = ? WHERE id = ?").bind(nowIso(), call.id).run();
   try {
     const result = await callIntegration(
@@ -573,12 +782,17 @@ export async function executeToolCallNow(
         ...(call.session_id ? { stepId: call.session_id } : {}),
         purpose: 'core_integration_call',
       },
-      { integrationId: integration.id, organizationId: input.organizationId, params },
+      { integrationId: integration.id, organizationId: input.organizationId, params: wireParams },
     );
+    let responseExcerpt = result.text.slice(0, 2000);
+    if (integration.preset_key === 'calendar_ics' && result.httpStatus >= 200 && result.httpStatus < 300) {
+      const events = parseIcsEvents(result.text);
+      responseExcerpt = JSON.stringify({ format: 'ics', events }).slice(0, 2000);
+    }
     await settleToolCall(db, call.id, {
       status: result.httpStatus >= 200 && result.httpStatus < 300 ? 'completed' : 'failed',
       httpStatus: result.httpStatus,
-      responseExcerpt: result.text.slice(0, 2000),
+      responseExcerpt,
       errorCode: result.httpStatus >= 200 && result.httpStatus < 300 ? null : 'http_error',
       latencyMs: result.latencyMs,
     });
@@ -614,8 +828,19 @@ export async function invokeIntegration(
     params: Record<string, unknown>;
     sessionId?: string | null;
   },
-): Promise<{ toolCall: CoreToolCallRow; mode: 'sync' | 'queued'; fillerPhrase: string | null }> {
+): Promise<{ toolCall: CoreToolCallRow; mode: 'sync' | 'queued' | 'approval'; fillerPhrase: string | null }> {
   const db = env.DB;
+  // CF-12: an 'unconfigured' integration (a preset activated
+  // without its required data) can never be invoked — it exists to
+  // be completed, not to be called. ('disabled' rows were already
+  // unreachable through findIntegrationForApp; the gateway refuses
+  // them too.)
+  if (input.integration.status === 'unconfigured') {
+    throw new HttpError(409, 'integration_unconfigured', `Integration '${input.integration.tool_name}' is unconfigured (a preset activated without its required data) — complete its configuration before calling it`);
+  }
+  if (input.integration.status !== 'active') {
+    throw new HttpError(409, 'integration_disabled', `Integration '${input.integration.tool_name}' is disabled`);
+  }
   // Validate BEFORE creating anything executable: a schema failure
   // is a 400 and no row ever reaches the executor or the queue.
   const schemaErrors = validateAgainstSchema(JSON.parse(input.integration.parameters_json) as unknown, input.params);
@@ -625,13 +850,55 @@ export async function invokeIntegration(
   const id = newId();
   const now = nowIso();
   const queued = input.integration.async_queue_after === 1;
+  // CF-9 confirmation gate: an integration registered with
+  // requires_approval parks the call in 'awaiting_approval' and a
+  // pending_approvals row is created — NOTHING is executed (and
+  // nothing is queued) until a human resolves it through
+  // src/approvals.ts. The row insert lives here (not in
+  // approvals.ts) to keep the module graph acyclic: approvals.ts
+  // imports the executor from this module.
+  const gated = input.integration.requires_approval === 1;
   await db
     .prepare(
       `INSERT INTO core_tool_calls (id, organization_id, application_id, integration_id, session_id, tool_name, params_json, status, created_at, updated_at)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     )
-    .bind(id, input.organizationId, input.applicationId, input.integration.id, input.sessionId ?? null, input.integration.tool_name, JSON.stringify(input.params), queued ? 'queued' : 'pending', now, now)
+    .bind(id, input.organizationId, input.applicationId, input.integration.id, input.sessionId ?? null, input.integration.tool_name, JSON.stringify(input.params), gated ? 'awaiting_approval' : queued ? 'queued' : 'pending', now, now)
     .run();
+  if (gated) {
+    await db
+      .prepare(
+        `INSERT INTO pending_approvals (id, organization_id, kind, title, detail_json, integration_id, tool_call_id, status, created_at, updated_at)
+         VALUES (?, ?, 'integration_call', ?, ?, ?, ?, 'pending', ?, ?)`,
+      )
+      .bind(
+        newId(),
+        input.organizationId,
+        `Wywołanie integracji ${input.integration.tool_name} wymaga potwierdzenia`,
+        JSON.stringify({
+          tool_name: input.integration.tool_name,
+          endpoint_host: (() => { try { return new URL(input.integration.endpoint_url).host; } catch { return 'unknown'; } })(),
+          method: input.integration.method,
+          params: input.params,
+          session_id: input.sessionId ?? null,
+        }),
+        input.integration.id,
+        id,
+        now,
+        now,
+      )
+      .run();
+    await appendAudit(db, {
+      organizationId: input.organizationId,
+      actorType: 'api_key',
+      action: 'core.approval_requested',
+      entityType: 'core_tool_call',
+      entityId: id,
+      metadata: { tool_name: input.integration.tool_name, integration_id: input.integration.id },
+    }).catch(() => undefined);
+    const row = await db.prepare('SELECT * FROM core_tool_calls WHERE id = ?').bind(id).first<CoreToolCallRow>();
+    return { toolCall: row!, mode: 'approval', fillerPhrase: input.integration.filler_phrase };
+  }
   if (queued) {
     await emitCoreEvent(env, {
       kind: 'integration_call',
@@ -648,6 +915,120 @@ export async function invokeIntegration(
     actorId: input.actorId,
   });
   return { toolCall: settled, mode: 'sync', fillerPhrase: input.integration.filler_phrase };
+}
+
+// ------------------------------------------------------------ CF-12: model-driven function calling
+/** The internal, read-only tool every organization gets: the
+ * account's own CORE status (agents, pools, packs). It reads D1
+ * only — no egress, no side effects — which is what "safe
+ * internal tools" means here. */
+export const CORE_INTERNAL_TOOL_STATUS = 'core_account_status';
+
+/** The tool definitions offered to the model in a turn: the
+ * organization's ACTIVE integrations visible to this application
+ * (its own + '*'), plus the internal status tool. Unconfigured or
+ * disabled integrations are never offered — the model cannot ask
+ * for what cannot run. */
+export async function buildCoreTools(db: D1Database, organizationId: string, applicationId: string): Promise<ChatToolDef[]> {
+  const { results } = await db
+    .prepare("SELECT * FROM core_integrations WHERE organization_id = ? AND status = 'active' ORDER BY tool_name ASC")
+    .bind(organizationId)
+    .all<CoreIntegrationRow>();
+  const tools: ChatToolDef[] = [];
+  const seen = new Set<string>();
+  for (const row of results) {
+    const visible = row.application_id === applicationId || row.app_key === '*' || row.application_id === null;
+    if (!visible || seen.has(row.tool_name)) continue;
+    seen.add(row.tool_name);
+    tools.push({
+      name: row.tool_name,
+      description: row.description || `Integration ${row.tool_name}`,
+      parameters: JSON.parse(row.parameters_json) as Record<string, unknown>,
+    });
+  }
+  tools.push({
+    name: CORE_INTERNAL_TOOL_STATUS,
+    description: 'Read-only: the CORE account status for this organization (active agents, minute pools per call type, add-on packs). No parameters.',
+    parameters: { type: 'object', properties: {}, additionalProperties: false },
+  });
+  return tools;
+}
+
+/** Execute ONE model-requested tool call. This is the gated path
+ * the router's loop calls: schema validation happens inside
+ * invokeIntegration BEFORE any row or network call exists (bad
+ * parameters come back as model-facing content with status
+ * 'invalid_params' — the endpoint is never contacted), the
+ * requires_approval gate parks the call in pending_approvals
+ * (status 'awaiting_approval', nothing executed), and execution
+ * itself is the existing egress executor. Every outcome is also
+ * audit-appended by the underlying paths. */
+export async function executeCoreToolCall(
+  env: Env,
+  input: {
+    organizationId: string;
+    applicationId: string;
+    actorId: string;
+    sessionId: string;
+    call: ChatToolCall;
+  },
+): Promise<{ content: string; status: string; fillerPhrase: string | null }> {
+  const db = env.DB;
+  let args: Record<string, unknown> = {};
+  try {
+    const parsed = JSON.parse(input.call.arguments) as unknown;
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) args = parsed as Record<string, unknown>;
+  } catch {
+    return { content: `Tool '${input.call.name}': the model produced arguments that are not valid JSON; the tool was not executed.`, status: 'invalid_params', fillerPhrase: null };
+  }
+  if (input.call.name === CORE_INTERNAL_TOOL_STATUS) {
+    const balance = await getCoreBalance(db, input.organizationId);
+    return { content: JSON.stringify({ tool: CORE_INTERNAL_TOOL_STATUS, balance }), status: 'completed', fillerPhrase: null };
+  }
+  const integration = await findIntegrationForApp(db, input.organizationId, input.applicationId, input.call.name);
+  if (!integration) {
+    return { content: `Tool '${input.call.name}' is not registered for this application in this organization; it was not executed.`, status: 'not_registered', fillerPhrase: null };
+  }
+  try {
+    const invoked = await invokeIntegration(env, {
+      organizationId: input.organizationId,
+      applicationId: input.applicationId,
+      actorId: input.actorId,
+      integration,
+      params: args,
+      sessionId: input.sessionId,
+    });
+    if (invoked.mode === 'approval') {
+      return {
+        content: `Tool '${integration.tool_name}' requires human approval: the call is parked in pending_approvals (id ${invoked.toolCall.id}) and has NOT been executed. Tell the user it waits for their confirmation.`,
+        status: 'awaiting_approval',
+        fillerPhrase: invoked.fillerPhrase,
+      };
+    }
+    if (invoked.mode === 'queued') {
+      return {
+        content: `Tool '${integration.tool_name}' was queued for asynchronous execution (tool call ${invoked.toolCall.id}); its result is not available yet.`,
+        status: 'queued',
+        fillerPhrase: invoked.fillerPhrase,
+      };
+    }
+    const excerpt = (invoked.toolCall.response_excerpt ?? '').slice(0, 1500);
+    return {
+      content: `Tool '${integration.tool_name}' finished with status ${invoked.toolCall.status}${invoked.toolCall.http_status ? ` (HTTP ${invoked.toolCall.http_status})` : ''}. Result: ${excerpt}`,
+      status: invoked.toolCall.status,
+      fillerPhrase: invoked.fillerPhrase,
+    };
+  } catch (e) {
+    if (e instanceof HttpError && e.code === 'invalid_tool_params') {
+      // Schema validation failed BEFORE any call: the endpoint was
+      // never contacted (the fixture-counter tests prove this).
+      return { content: `Tool '${integration.tool_name}': ${e.message} The tool was not executed.`, status: 'invalid_params', fillerPhrase: null };
+    }
+    if (e instanceof HttpError) {
+      return { content: `Tool '${integration.tool_name}' could not be executed (${e.code}): ${e.message}`, status: e.code, fillerPhrase: null };
+    }
+    throw e;
+  }
 }
 
 // ------------------------------------------------------------ events (queue + outbox fallback)
@@ -757,13 +1138,43 @@ export async function endCoreSession(
     .bind('ended', endedAt, chargedMinutes, endedAt, session.id)
     .run();
   if (chargedMinutes > 0) {
-    await db
-      .prepare(
-        `INSERT OR IGNORE INTO core_minutes_ledger (id, organization_id, session_id, kind, minutes, detail_json, created_at)
-         VALUES (?, ?, ?, 'session_charge', ?, ?, ?)`,
-      )
-      .bind(newId(), session.organization_id, session.id, chargedMinutes, JSON.stringify({ started_at: session.started_at, ended_at: endedAt }), endedAt)
-      .run();
+    // CF-12 allocation: the charge draws from the session's call
+    // type, AGENT pool first, then the PACK sub-pool of the same
+    // type; any remainder is an overage (the session ran past the
+    // balance it started with — recorded, and the derived balance
+    // clamps at zero exactly as the single-pool model did). One
+    // ledger row per pool; the (session_id, pool) unique index
+    // keeps a double end idempotent.
+    const callType: CoreCallType = session.call_type === 'mobile' ? 'mobile' : 'landline';
+    const before = await getCoreBalance(db, session.organization_id);
+    const poolBefore = before.pools[callType];
+    const agentPart = Math.min(chargedMinutes, Math.max(0, poolBefore.agent_limit - poolBefore.agent_used));
+    const packPart = Math.min(chargedMinutes - agentPart, Math.max(0, poolBefore.pack_limit - poolBefore.pack_used));
+    const overage = chargedMinutes - agentPart - packPart;
+    const detail = JSON.stringify({
+      started_at: session.started_at,
+      ended_at: endedAt,
+      call_type: callType,
+      allocation: { agent: agentPart, pack: packPart, overage },
+    });
+    if (agentPart > 0) {
+      await db
+        .prepare(
+          `INSERT OR IGNORE INTO core_minutes_ledger (id, organization_id, session_id, kind, pool, call_type, minutes, detail_json, created_at)
+           VALUES (?, ?, ?, 'session_charge', 'agent', ?, ?, ?, ?)`,
+        )
+        .bind(newId(), session.organization_id, session.id, callType, agentPart, detail, endedAt)
+        .run();
+    }
+    if (packPart > 0) {
+      await db
+        .prepare(
+          `INSERT OR IGNORE INTO core_minutes_ledger (id, organization_id, session_id, kind, pool, call_type, minutes, detail_json, created_at)
+           VALUES (?, ?, ?, 'session_charge', 'pack', ?, ?, ?, ?)`,
+        )
+        .bind(newId(), session.organization_id, session.id, callType, packPart, detail, endedAt)
+        .run();
+    }
   }
   const emitted = await emitCoreEvent(env, { kind: 'session_summary', organization_id: session.organization_id, session_id: session.id });
   let summaryMode: 'queue' | 'inline_fallback';
@@ -819,7 +1230,7 @@ export async function runCoreTurnD1(
   const db = env.DB;
   const session = input.session;
   if (session.status !== 'open') throw new HttpError(409, 'session_ended', 'This CORE session has ended; start a new one');
-  const balance = await requireMinutes(db, session.organization_id);
+  const balance = await requireMinutes(db, session.organization_id, session.call_type === 'mobile' ? 'mobile' : 'landline');
   const generation = session.generation + 1;
   await db
     .prepare('UPDATE core_sessions SET generation = ?, updated_at = ? WHERE id = ?')
@@ -862,17 +1273,46 @@ export async function runCoreTurnD1(
       content: t.role === 'tool' ? t.content : t.content,
     })),
   ];
+  // CF-12: offer the organization's tools to the model (unless the
+  // caller already drove an explicit tool call this turn — the
+  // CF-11 path — in which case the turn stays explicit).
+  const tools = input.toolCall ? [] : await buildCoreTools(db, session.organization_id, input.app.id);
   const result = await runChatTurn(env, {
     organizationId: session.organization_id,
     sessionId: session.id,
     generation,
     messages,
     ...(input.preferredProvider ? { preferredProvider: input.preferredProvider } : {}),
+    ...(tools.length > 0
+      ? {
+          tools,
+          executeTool: (call: ChatToolCall) =>
+            executeCoreToolCall(env, {
+              organizationId: session.organization_id,
+              applicationId: input.app.id,
+              actorId: input.key.keyId,
+              sessionId: session.id,
+              call,
+            }),
+        }
+      : {}),
     isCancelled: async () => {
       const row = await db.prepare('SELECT barge_generation FROM core_sessions WHERE id = ?').bind(session.id).first<{ barge_generation: number }>();
       return (row?.barge_generation ?? -1) >= generation;
     },
   });
+  // Persist the model-driven tool turns (the explicit CF-11 tool
+  // turn above already persisted its own).
+  for (const toolTurn of result.toolTurns ?? []) {
+    await appendCoreTurn(db, {
+      sessionId: session.id,
+      organizationId: session.organization_id,
+      generation,
+      role: 'tool',
+      content: `[integration ${toolTurn.name}] ${toolTurn.content.slice(0, 1000)}`,
+      fillerPhrase,
+    });
+  }
   if (result.status === 'completed' && result.text !== undefined) {
     await appendCoreTurn(db, {
       sessionId: session.id,

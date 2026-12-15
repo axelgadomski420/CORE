@@ -1,17 +1,23 @@
 import { DurableObject } from 'cloudflare:workers';
 import { appendAudit, nowIso } from '../db.js';
+import { wrapEnvDb } from '../governor.js';
 import type { Env } from '../providers.js';
 import {
   appendCoreTurn,
+  buildCoreTools,
   createCoreSession,
   endCoreSession,
+  executeCoreToolCall,
   findIntegrationForApp,
   getCoreBalance,
   invokeIntegration,
   loadCoreSession,
   requireMinutes,
+  resolveCallType,
   toolCallDto,
+  type CoreCallType,
 } from '../core.js';
+import type { ChatToolCall } from '../egress.js';
 import { buildCoreSystemPrompt, runChatTurn } from '../core-models.js';
 
 /**
@@ -50,6 +56,8 @@ interface SessionMeta {
   application_id: string;
   api_key_id: string;
   mode: 'voice' | 'text';
+  /** CF-12: the minute pools this session draws from. */
+  call_type: CoreCallType;
   generation: number;
   barge_generation: number;
 }
@@ -60,7 +68,10 @@ function json(body: unknown, status = 200): Response {
 
 export class CoreBrainDO extends DurableObject<Env> {
   constructor(ctx: DurableObjectState, env: Env) {
-    super(ctx, env);
+    // CF-12: the session object's D1 writes pass through the
+    // global write governor like every other entry point (the
+    // wrapped env is what super() stores as this.env).
+    super(ctx, wrapEnvDb(env));
     ctx.blockConcurrencyWhile(async () => {
       this.ctx.storage.sql.exec(
         `CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -127,12 +138,14 @@ export class CoreBrainDO extends DurableObject<Env> {
     }
     // Minutes are checked BEFORE the session exists (owner's rule:
     // no balance, no conversation — a hard 402, not a session that
-    // dies on its first turn). The Worker addresses this object by
-    // the session id it generated, so the D1 row carries that id.
-    await requireMinutes(this.env.DB, organizationId);
+    // dies on its first turn), per call type since CF-12. The
+    // Worker addresses this object by the session id it generated,
+    // so the D1 row carries that id.
+    const callType = resolveCallType(mode, body['call_type']);
+    await requireMinutes(this.env.DB, organizationId, callType);
     const requestedId = typeof body['session_id'] === 'string' && /^[0-9a-f-]{36}$/.test(body['session_id']) ? body['session_id'] : undefined;
-    const session = await createCoreSession(this.env.DB, { organizationId, applicationId, apiKeyId, mode, ...(requestedId ? { id: requestedId } : {}) });
-    this.setMeta({ session_id: session.id, organization_id: organizationId, application_id: applicationId, api_key_id: apiKeyId, mode, generation: 0, barge_generation: -1 });
+    const session = await createCoreSession(this.env.DB, { organizationId, applicationId, apiKeyId, mode, callType, ...(requestedId ? { id: requestedId } : {}) });
+    this.setMeta({ session_id: session.id, organization_id: organizationId, application_id: applicationId, api_key_id: apiKeyId, mode, call_type: callType, generation: 0, barge_generation: -1 });
     await appendAudit(this.env.DB, {
       organizationId,
       actorType: 'api_key',
@@ -162,8 +175,10 @@ export class CoreBrainDO extends DurableObject<Env> {
     if (session.status !== 'open') {
       return json({ error: { code: 'session_ended', message: 'This CORE session has ended; start a new one' } }, 409);
     }
-    // Minutes BEFORE the turn (owner's hard rule).
-    const balanceBefore = await requireMinutes(db, meta.organization_id);
+    // Minutes BEFORE the turn (owner's hard rule), in the
+    // session's call type pools (CF-12).
+    const callType: CoreCallType = meta.call_type ?? resolveCallType(meta.mode);
+    const balanceBefore = await requireMinutes(db, meta.organization_id, callType);
     const generation = meta.generation + 1;
     meta.generation = generation;
     this.setMeta(meta);
@@ -212,14 +227,44 @@ export class CoreBrainDO extends DurableObject<Env> {
       { role: 'system' as const, content: buildCoreSystemPrompt(meta.mode) },
       ...history.map((t) => ({ role: t.role === 'assistant' ? ('assistant' as const) : ('user' as const), content: t.content })),
     ];
+    // CF-12: model-driven function calling — the organization's
+    // tools are offered unless this turn already ran an explicit
+    // tool call (the CF-11 path). Tool results persist into both
+    // histories (DO log + D1 mirror) as tool turns.
+    const tools = toolCall ? [] : await buildCoreTools(db, meta.organization_id, meta.application_id);
     const result = await runChatTurn(this.env, {
       organizationId: meta.organization_id,
       sessionId: meta.session_id,
       generation,
       messages,
       ...(typeof body?.['provider'] === 'string' ? { preferredProvider: body['provider'] } : {}),
+      ...(tools.length > 0
+        ? {
+            tools,
+            executeTool: (call: ChatToolCall) =>
+              executeCoreToolCall(this.env, {
+                organizationId: meta.organization_id,
+                applicationId: meta.application_id,
+                actorId: meta.api_key_id,
+                sessionId: meta.session_id,
+                call,
+              }),
+          }
+        : {}),
       isCancelled: async () => this.isCancelled(generation),
     });
+    for (const toolTurn of result.toolTurns ?? []) {
+      const content = `[integration ${toolTurn.name}] ${toolTurn.content.slice(0, 1000)}`;
+      this.ctx.storage.sql.exec('INSERT INTO turns (generation, role, content, created_at) VALUES (?, ?, ?, ?)', generation, 'tool', content, nowIso());
+      await appendCoreTurn(db, {
+        sessionId: meta.session_id,
+        organizationId: meta.organization_id,
+        generation,
+        role: 'tool',
+        content,
+        fillerPhrase,
+      });
+    }
     if (result.status === 'interrupted') {
       // Barge-in won: the answer is discarded — it never enters the
       // history (neither the DO log nor D1), so the conversation
@@ -231,6 +276,7 @@ export class CoreBrainDO extends DurableObject<Env> {
         attempts: result.attempts,
         filler_phrase: fillerPhrase,
         tool_result: toolResult,
+        tools_used: result.toolsUsed ?? [],
         minutes_remaining: balanceBefore.minutes_remaining,
       });
     }
@@ -244,6 +290,7 @@ export class CoreBrainDO extends DurableObject<Env> {
           attempts: result.attempts,
           filler_phrase: fillerPhrase,
           tool_result: toolResult,
+          tools_used: result.toolsUsed ?? [],
         },
         502,
       );
@@ -279,6 +326,8 @@ export class CoreBrainDO extends DurableObject<Env> {
       attempts: result.attempts,
       filler_phrase: fillerPhrase,
       tool_result: toolResult,
+      tools_used: result.toolsUsed ?? [],
+      function_calling: result.functionCalling ?? 'not_offered',
       minutes_remaining: balance.minutes_remaining,
     });
   }

@@ -1,4 +1,5 @@
 import { executeToolCallNow, processSessionSummary, type CoreEventMessage } from './core.js';
+import { processDreamChunk } from './dreams.js';
 import type { Env } from './providers.js';
 
 /**
@@ -28,6 +29,13 @@ export async function handleCoreEventsBatch(env: Env, batch: MessageBatch<CoreEv
     try {
       if (body.kind === 'session_summary' && body.session_id) {
         await processSessionSummary(env, body.session_id);
+      } else if (body.kind === 'dream_chunk' && body.run_id && body.organization_id && body.section) {
+        // CF-9: one DREAMS chunk (one organization, one section).
+        // processDreamChunk settles the section on the run row —
+        // including a 'failed' section — so a domain failure is
+        // acked here exactly like the other two kinds; only an
+        // infrastructure throw reaches the retry below.
+        await processDreamChunk(env, { organizationId: body.organization_id, runId: body.run_id, section: body.section });
       } else if (body.kind === 'integration_call' && body.tool_call_id) {
         const call = await env.DB
           .prepare('SELECT organization_id FROM core_tool_calls WHERE id = ?')

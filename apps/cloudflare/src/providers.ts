@@ -59,6 +59,16 @@ export interface Env {
    * account). Configurable because the plan limit is an account fact,
    * not a code constant worth recompiling for. */
   WORKFLOW_STEPS_DAILY_LIMIT?: string;
+  /** CF-12: global daily D1 rows-written budget enforced by the
+   * governor (src/governor.ts). The Free plan allows 100,000 rows
+   * written/day per account; the default enforced limit is 90,000
+   * (a 10% margin, same convention as the queue budget). */
+  D1_WRITES_DAILY_LIMIT?: string;
+  /** CF-12: retention window in days for the DREAMS retention
+   * section (watch snapshots, ended-session transcripts, verified
+   * audit prefixes). Default 90; the owner's period decision is a
+   * configuration value, not a code constant. */
+  RETENTION_DAYS?: string;
   ALLOW_PRIVATE_TARGETS?: string;
   APP_VERSION?: string;
   // CF-3 Web Push (VAPID, RFC 8292 — see src/push.ts). The public key

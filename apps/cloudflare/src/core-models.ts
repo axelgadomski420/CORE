@@ -7,6 +7,8 @@ import {
   createModelPolicyDecision,
   buildModelTaskPayload,
   type ChatMessage,
+  type ChatToolCall,
+  type ChatToolDef,
 } from './egress.js';
 import { ProviderError, type Env } from './providers.js';
 import { ensureModelPolicies, policyVerdict } from './models.js';
@@ -133,6 +135,8 @@ export interface ChatCompletion {
   text: string;
   inputTokens: number;
   outputTokens: number;
+  /** CF-12: tool calls the model requested in this completion. */
+  toolCalls?: ChatToolCall[];
 }
 
 export interface ChatAdapter {
@@ -140,12 +144,17 @@ export interface ChatAdapter {
   readonly model: string;
   readonly configured: boolean;
   readonly unverifiedLive: boolean;
+  /** CF-12: whether this adapter can carry provider tool
+   * definitions (Groq/Mistral/Gemini yes; the Workers AI binding
+   * path no — named degradation, the router then serves the turn
+   * without offering tools). */
+  readonly supportsTools: boolean;
   complete(
     env: Env,
     ctx: ChatCallContext,
     messages: ChatMessage[],
     policyDecisionId: string,
-    hooks?: { isCancelled?: () => Promise<boolean> },
+    hooks?: { isCancelled?: () => Promise<boolean>; tools?: ChatToolDef[] },
   ): Promise<ChatCompletion>;
 }
 
@@ -161,6 +170,7 @@ function egressCtx(ctx: ChatCallContext) {
 
 class HttpChatAdapter implements ChatAdapter {
   readonly unverifiedLive = true;
+  readonly supportsTools = true;
   constructor(
     readonly provider: Exclude<ChatProviderId, 'workers-ai'>,
     readonly model: string,
@@ -169,7 +179,7 @@ class HttpChatAdapter implements ChatAdapter {
   get configured(): boolean {
     return Boolean(this.apiKey);
   }
-  async complete(env: Env, ctx: ChatCallContext, messages: ChatMessage[], policyDecisionId: string): Promise<ChatCompletion> {
+  async complete(env: Env, ctx: ChatCallContext, messages: ChatMessage[], policyDecisionId: string, hooks?: { tools?: ChatToolDef[] }): Promise<ChatCompletion> {
     if (!this.apiKey) {
       throw new ChatProviderError('unconfigured', `${this.provider} API key is not configured; nothing was called`, null, true);
     }
@@ -179,8 +189,9 @@ class HttpChatAdapter implements ChatAdapter {
       messages,
       policyDecisionId,
       maxOutputTokens: 512,
+      ...(hooks?.tools && hooks.tools.length > 0 ? { tools: hooks.tools } : {}),
     });
-    return { text: result.text, inputTokens: result.usage.inputTokens, outputTokens: result.usage.outputTokens };
+    return { text: result.text, inputTokens: result.usage.inputTokens, outputTokens: result.usage.outputTokens, ...(result.toolCalls ? { toolCalls: result.toolCalls } : {}) };
   }
 }
 
@@ -188,6 +199,10 @@ class WorkersAiChatAdapter implements ChatAdapter {
   readonly provider = 'workers-ai' as const;
   readonly model = WORKERS_AI_CHAT_MODEL;
   readonly unverifiedLive = true;
+  /** The binding path carries a ModelTaskPayload (text), not a
+   * provider tool schema — function calling is not offered here
+   * (named degradation, CF-12). */
+  readonly supportsTools = false;
   constructor(private readonly ai: Env['AI']) {}
   get configured(): boolean {
     return Boolean(this.ai);
@@ -239,6 +254,7 @@ class WorkersAiChatAdapter implements ChatAdapter {
 class FakeChatAdapter implements ChatAdapter {
   readonly unverifiedLive = false;
   readonly configured = true;
+  readonly supportsTools = true;
   constructor(
     readonly provider: ChatProviderId,
     readonly model: string,
@@ -248,7 +264,7 @@ class FakeChatAdapter implements ChatAdapter {
     _ctx: ChatCallContext,
     messages: ChatMessage[],
     _policyDecisionId: string,
-    hooks?: { isCancelled?: () => Promise<boolean> },
+    hooks?: { isCancelled?: () => Promise<boolean>; tools?: ChatToolDef[] },
   ): Promise<ChatCompletion> {
     const lastUser = [...messages].reverse().find((m) => m.role === 'user')?.content ?? '';
     if (lastUser.includes(`FAIL:${this.provider}`)) {
@@ -260,6 +276,30 @@ class FakeChatAdapter implements ChatAdapter {
         if (hooks?.isCancelled && (await hooks.isCancelled())) {
           throw new ChatProviderError('interrupted', 'generation interrupted by barge-in', null, false);
         }
+      }
+    }
+    // CF-12 function-calling markers (test scaffolding): a tool
+    // result already in the conversation closes the loop with a
+    // plain answer; `FC_CALL:{json}` in the user text makes the
+    // fake request that tool call when tools are offered.
+    if (messages.some((m) => m.role === 'tool')) {
+      const text = `core-fake:${this.provider}:tool-done`;
+      return { text, inputTokens: 10, outputTokens: 8 };
+    }
+    const fcAt = lastUser.indexOf('FC_CALL:');
+    if (fcAt >= 0 && hooks?.tools && hooks.tools.length > 0) {
+      try {
+        const spec = JSON.parse(lastUser.slice(fcAt + 'FC_CALL:'.length).trim()) as { name?: string; arguments?: Record<string, unknown> };
+        if (spec.name) {
+          return {
+            text: '',
+            inputTokens: 10,
+            outputTokens: 4,
+            toolCalls: [{ id: 'fake-call-1', name: spec.name, arguments: JSON.stringify(spec.arguments ?? {}) }],
+          };
+        }
+      } catch {
+        /* a malformed marker falls through to a plain answer */
       }
     }
     const hash = await sha256Hex(lastUser);
@@ -303,6 +343,11 @@ export interface ChatAttempt {
   http_status?: number | null;
 }
 
+export interface ChatToolUse {
+  name: string;
+  status: string;
+}
+
 export interface ChatTurnResult {
   status: 'completed' | 'interrupted' | 'failed';
   text?: string;
@@ -310,7 +355,25 @@ export interface ChatTurnResult {
   model?: string;
   attempts: ChatAttempt[];
   error?: string;
+  /** CF-12: tools the model actually used in this turn (the
+   * caller reports them in the turn response and persists the
+   * tool turns). */
+  toolsUsed?: ChatToolUse[];
+  /** CF-12: the tool-result contents, in execution order, so the
+   * caller can persist them as tool turns in the history. */
+  toolTurns?: { name: string; content: string }[];
+  /** CF-12: how function calling was served in this turn —
+   * 'model_driven' when the serving provider carried the tool
+   * definitions, 'provider_unsupported' when it could not (the
+   * named degradation: the turn then behaves like CF-11). */
+  functionCalling?: 'model_driven' | 'provider_unsupported' | 'not_offered';
 }
+
+/** CF-12: hard cap on model->tool->model iterations in one turn,
+ * so a model looping on tools cannot burn the turn (or the egress
+ * budget) without bound; every iteration is audited by the
+ * executor path in src/core.ts. */
+export const MAX_TOOL_ITERATIONS = 3;
 
 /**
  * One conversational turn through the chain. Order: the preferred
@@ -330,6 +393,15 @@ export async function runChatTurn(
     messages: ChatMessage[];
     preferredProvider?: string;
     isCancelled?: () => Promise<boolean>;
+    /** CF-12: the organization's tool definitions to offer the
+     * model (registered integrations + safe internal tools). */
+    tools?: ChatToolDef[];
+    /** CF-12: executes one model-requested tool call (schema
+     * validation, approval gate and the egress executor live in
+     * src/core.ts) and returns the content the model continues
+     * with. Never throws for a domain failure — failures come back
+     * as content with an error status, so the model can say so. */
+    executeTool?: (call: ChatToolCall) => Promise<{ content: string; status: string }>;
   },
 ): Promise<ChatTurnResult> {
   const db = env.DB;
@@ -396,16 +468,66 @@ export async function runChatTurn(
       reason: verdict.reason,
     });
     try {
-      const completion = await adapter.complete(
+      const offerTools = Boolean(input.tools && input.tools.length > 0 && input.executeTool);
+      const toolsForAdapter = offerTools && adapter.supportsTools ? input.tools : undefined;
+      const messages: ChatMessage[] = [...input.messages];
+      let completion = await adapter.complete(
         env,
         { organizationId: input.organizationId, sessionId: input.sessionId, generation: input.generation },
-        input.messages,
+        messages,
         policyDecisionId,
-        { isCancelled: input.isCancelled },
+        { isCancelled: input.isCancelled, ...(toolsForAdapter ? { tools: toolsForAdapter } : {}) },
       );
+      // CF-12 function-calling loop: the model asked for tools ->
+      // execute them through the caller's gated executor, feed the
+      // results back, and let the SAME provider finish the turn.
+      // Bounded by MAX_TOOL_ITERATIONS; if the model still wants
+      // tools after the cap, the loop stops and the last text (or
+      // an honest note) is the answer.
+      const toolsUsed: ChatToolUse[] = [];
+      const toolTurns: { name: string; content: string }[] = [];
+      let iterations = 0;
+      while (
+        completion.toolCalls &&
+        completion.toolCalls.length > 0 &&
+        input.executeTool &&
+        toolsForAdapter &&
+        iterations < MAX_TOOL_ITERATIONS
+      ) {
+        iterations++;
+        messages.push({ role: 'assistant', content: completion.text ?? '', toolCalls: completion.toolCalls });
+        for (const call of completion.toolCalls) {
+          if (input.isCancelled && (await input.isCancelled())) {
+            attempts.push({ provider: providerId, model: adapter.model, status: 'interrupted', error_code: 'barge_in' });
+            return { status: 'interrupted', attempts, toolsUsed, toolTurns };
+          }
+          const outcome = await input.executeTool(call).catch((e: unknown) => ({
+            content: `Tool '${call.name}' could not be executed: ${e instanceof Error ? e.message.slice(0, 300) : String(e)}`,
+            status: 'error',
+          }));
+          toolsUsed.push({ name: call.name, status: outcome.status });
+          toolTurns.push({ name: call.name, content: outcome.content });
+          messages.push({ role: 'tool', toolCallId: call.id, name: call.name, content: outcome.content });
+        }
+        const continuationDecisionId = await createModelPolicyDecision(db, {
+          organizationId: input.organizationId,
+          provider: providerId,
+          model: adapter.model,
+          dataClass: 'public',
+          decision: 'approved',
+          reason: verdict.reason,
+        });
+        completion = await adapter.complete(
+          env,
+          { organizationId: input.organizationId, sessionId: input.sessionId, generation: input.generation },
+          messages,
+          continuationDecisionId,
+          { isCancelled: input.isCancelled, tools: toolsForAdapter },
+        );
+      }
       if (input.isCancelled && (await input.isCancelled())) {
         attempts.push({ provider: providerId, model: adapter.model, status: 'interrupted', error_code: 'barge_in' });
-        return { status: 'interrupted', attempts };
+        return { status: 'interrupted', attempts, toolsUsed, toolTurns };
       }
       const attempt: ChatAttempt = { provider: providerId, model: adapter.model, status: 'ok' };
       attempts.push(attempt);
@@ -422,9 +544,26 @@ export async function runChatTurn(
           generation: input.generation,
           attempts: attempts.length,
           unverified_live: adapter.unverifiedLive && env.CF_TEST_MODE !== '1',
+          tools_used: toolsUsed.map((t) => t.name),
+          tool_iterations: iterations,
         },
       }).catch(() => undefined);
-      return { status: 'completed', text: completion.text, provider: providerId, model: adapter.model, attempts };
+      const finalText =
+        completion.text && completion.text.length > 0
+          ? completion.text
+          : completion.toolCalls && completion.toolCalls.length > 0
+            ? `Wykonałem ${toolsUsed.length} wywołań narzędzi, ale model nie sformułował końcowej odpowiedzi w limicie ${MAX_TOOL_ITERATIONS} iteracji.`
+            : completion.text;
+      return {
+        status: 'completed',
+        text: finalText,
+        provider: providerId,
+        model: adapter.model,
+        attempts,
+        toolsUsed,
+        toolTurns,
+        functionCalling: !offerTools ? 'not_offered' : adapter.supportsTools ? 'model_driven' : 'provider_unsupported',
+      };
     } catch (e) {
       const err = e instanceof ChatProviderError ? e : new ChatProviderError('provider_error', e instanceof Error ? e.message : String(e), null, true);
       if (err.code === 'interrupted' || (input.isCancelled && (await input.isCancelled()))) {

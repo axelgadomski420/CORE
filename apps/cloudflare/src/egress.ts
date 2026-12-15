@@ -813,9 +813,31 @@ export async function callWorkersAiBinding(
  * registry's operator bases: the gateway connects only to the
  * override's own origin.
  */
+export interface ChatToolCall {
+  id: string;
+  name: string;
+  /** The arguments as a JSON string (the providers' wire shape);
+   * callers parse and schema-validate before anything executes. */
+  arguments: string;
+}
+
+export interface ChatToolDef {
+  name: string;
+  description: string;
+  parameters: Record<string, unknown>;
+}
+
 export interface ChatMessage {
-  role: 'system' | 'user' | 'assistant';
+  role: 'system' | 'user' | 'assistant' | 'tool';
   content: string;
+  /** CF-12: an assistant message that requested tool calls
+   * (model-driven function calling). */
+  toolCalls?: ChatToolCall[];
+  /** CF-12: a tool-result message answering one tool call. */
+  toolCallId?: string;
+  /** CF-12: the tool's name on a tool-result message (Gemini's
+   * functionResponse shape requires it). */
+  name?: string;
 }
 
 interface ChatDestination {
@@ -871,6 +893,9 @@ export interface ChatCompletionResult {
   text: string;
   usage: { inputTokens: number; outputTokens: number };
   httpStatus: number;
+  /** CF-12: tool calls the model requested (empty when the model
+   * answered with plain text). */
+  toolCalls?: ChatToolCall[];
 }
 
 /**
@@ -886,7 +911,7 @@ export interface ChatCompletionResult {
 export async function callChatCompletion(
   env: Env,
   ctx: EgressContext,
-  request: { providerId: string; modelId: string; messages: ChatMessage[]; policyDecisionId?: string; maxOutputTokens?: number },
+  request: { providerId: string; modelId: string; messages: ChatMessage[]; policyDecisionId?: string; maxOutputTokens?: number; tools?: ChatToolDef[] },
 ): Promise<ChatCompletionResult> {
   const beginBase: BeginEgressInput = {
     egressClass: 'model_call',
@@ -938,9 +963,25 @@ export async function callChatCompletion(
   let url: string;
   let body: string;
   const headers: Record<string, string> = { 'content-type': 'application/json' };
+  const tools = request.tools && request.tools.length > 0 ? request.tools : undefined;
   if (destination.shape === 'openai') {
     url = request.providerId === 'groq' ? `${destination.baseUrl}/openai/v1/chat/completions` : `${destination.baseUrl}/v1/chat/completions`;
-    body = JSON.stringify({ model: request.modelId, messages: request.messages, max_tokens: maxTokens });
+    body = JSON.stringify({
+      model: request.modelId,
+      messages: request.messages.map((m) => {
+        if (m.role === 'tool') return { role: 'tool', tool_call_id: m.toolCallId ?? '', content: m.content };
+        if (m.role === 'assistant' && m.toolCalls && m.toolCalls.length > 0) {
+          return {
+            role: 'assistant',
+            content: m.content || null,
+            tool_calls: m.toolCalls.map((c) => ({ id: c.id, type: 'function', function: { name: c.name, arguments: c.arguments } })),
+          };
+        }
+        return { role: m.role, content: m.content };
+      }),
+      max_tokens: maxTokens,
+      ...(tools ? { tools: tools.map((t) => ({ type: 'function', function: { name: t.name, description: t.description, parameters: t.parameters } })) } : {}),
+    });
     headers['authorization'] = `Bearer ${apiKey}`;
   } else {
     url = `${destination.baseUrl}/v1beta/models/${encodeURIComponent(request.modelId)}:generateContent`;
@@ -949,8 +990,24 @@ export async function callChatCompletion(
       ...(system ? { system_instruction: { parts: [{ text: system.content }] } } : {}),
       contents: request.messages
         .filter((m) => m.role !== 'system')
-        .map((m) => ({ role: m.role === 'assistant' ? 'model' : 'user', parts: [{ text: m.content }] })),
+        .map((m) => {
+          if (m.role === 'tool') {
+            return { role: 'user', parts: [{ functionResponse: { name: m.name ?? 'tool', response: { result: m.content } } }] };
+          }
+          if (m.role === 'assistant' && m.toolCalls && m.toolCalls.length > 0) {
+            return {
+              role: 'model',
+              parts: m.toolCalls.map((c) => {
+                let args: unknown = {};
+                try { args = JSON.parse(c.arguments) as unknown; } catch { args = {}; }
+                return { functionCall: { name: c.name, args } };
+              }),
+            };
+          }
+          return { role: m.role === 'assistant' ? 'model' : 'user', parts: [{ text: m.content }] };
+        }),
       generationConfig: { maxOutputTokens: maxTokens },
+      ...(tools ? { tools: [{ functionDeclarations: tools.map((t) => ({ name: t.name, description: t.description, parameters: t.parameters })) }] } : {}),
     });
     headers['x-goog-api-key'] = apiKey;
   }
@@ -977,8 +1034,8 @@ export async function callChatCompletion(
       throw new ChatProviderError('http_error', `${request.providerId} returned HTTP ${res.status}`, res.status, res.status === 429 || res.status >= 500);
     }
     let json: {
-      choices?: { message?: { content?: string } }[];
-      candidates?: { content?: { parts?: { text?: string }[] } }[];
+      choices?: { message?: { content?: string; tool_calls?: { id?: string; function?: { name?: string; arguments?: string } }[] } }[];
+      candidates?: { content?: { parts?: { text?: string; functionCall?: { name?: string; args?: unknown } }[] } }[];
       usage?: { prompt_tokens?: number; completion_tokens?: number };
       usageMetadata?: { promptTokenCount?: number; candidatesTokenCount?: number };
     };
@@ -991,6 +1048,21 @@ export async function callChatCompletion(
       destination.shape === 'openai'
         ? (json.choices?.[0]?.message?.content ?? '')
         : (json.candidates?.[0]?.content?.parts ?? []).map((p) => p.text ?? '').join('');
+    // CF-12: normalize the providers' tool-call shapes into one.
+    const toolCalls: ChatToolCall[] = [];
+    if (destination.shape === 'openai') {
+      for (const [i, call] of (json.choices?.[0]?.message?.tool_calls ?? []).entries()) {
+        if (call.function?.name) {
+          toolCalls.push({ id: call.id ?? `call_${i}`, name: call.function.name, arguments: call.function.arguments ?? '{}' });
+        }
+      }
+    } else {
+      for (const [i, part] of (json.candidates?.[0]?.content?.parts ?? []).entries()) {
+        if (part.functionCall?.name) {
+          toolCalls.push({ id: `call_${i}`, name: part.functionCall.name, arguments: JSON.stringify(part.functionCall.args ?? {}) });
+        }
+      }
+    }
     return {
       text: outText,
       usage: {
@@ -998,6 +1070,7 @@ export async function callChatCompletion(
         outputTokens: json.usage?.completion_tokens ?? json.usageMetadata?.candidatesTokenCount ?? 0,
       },
       httpStatus: res.status,
+      ...(toolCalls.length > 0 ? { toolCalls } : {}),
     };
   } catch (e) {
     if (e instanceof ChatProviderError) throw e; // settled above where applicable

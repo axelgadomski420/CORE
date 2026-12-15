@@ -1371,3 +1371,315 @@ the working output); payments `payment_unconfigured` (manual
 activation, labelled). Next step: push on the owner's approval,
 then the test deploy — the first live Groq/Mistral call and the
 first live Workers AI call both wait for it.
+
+## 15. What CF-9 built (DREAMS + Mission Control) and the full CORE PWA (2026-12-15)
+
+Built strictly to `docs/CF9_DREAMS_MISSION_CONTROL_DESIGN.md`, in the
+same application, APP_VERSION `0.12.0-cf9-pwa`. 135/135 Miniflare
+tests (122 regression + 13 new), typecheck and
+`wrangler deploy --dry-run` green. No push, no deploy.
+
+### DREAMS — the nightly consolidation (`src/dreams.ts`)
+
+- **Second Cron Trigger** `30 1 * * *` (wrangler.toml now has two
+  triggers). Cloudflare cron expressions are UTC; the handler itself
+  refuses to start outside the 01:00–05:00 Europe/Warsaw window
+  (checked via `Intl` in the Warsaw zone), so the UTC trigger is a
+  superset and the Warsaw gate is the real one. A run is idempotent
+  per (organization, Warsaw date) — `dream_runs` UNIQUE constraint +
+  ON CONFLICT DO NOTHING.
+- **Chunking**: one `dream_chunk` message per (run, section) on the
+  existing `core-events-queue` (consumed by `src/corequeue.ts`). When
+  no queue binding exists (tests, minimal deploys) the dispatcher
+  falls back to inline processing and NAMES the mode
+  `inline_fallback` in its result — never silently.
+- **Eight deterministic sections, zero models**: memory (contested
+  rows, cross-kind subjects, identical-content duplicates), people
+  (facts past `review_after` or older than per-category thresholds —
+  for sensitive facts the proposal carries only ids + category,
+  never the predicate or value), failures (clusters at
+  occurrences ≥ 3 become `learning_candidate` proposals; below the
+  threshold nothing is proposed), forecasts (calibration deviation
+  vs the previous run, sample ≥ 5, deviation ≥ 0.25), budgets (CORE
+  minutes, Workers AI neurons, workflow steps, queue ops at ≥ 80%),
+  integrations (failed/timeout/blocked calls in 24 h + blocked
+  egress), audit (rotating 200-seq segment of the hash chain,
+  verified with the same algorithm as `src/db.ts`, cursor carried
+  between runs), alerts (unread-alert digest into the brief only).
+- **Caps are named, never silent**: per-section row cap (default
+  200), per-section item cap (50), per-night organization cap (25),
+  inline chunk cap (64). A capped section settles `truncated` and
+  the run inherits `truncated`. A failing section settles `failed`
+  (error class recorded) and the run still completes.
+- **Acceptance gate**: DREAMS writes ONLY `dream_items` proposals.
+  `POST /v1/dreams/items/:id/decide` records an audited decision
+  (`dreams.item_decided`) and returns `executed: false` with an
+  `execution_hint` naming the existing gated path (CF-7 learning
+  cycle, memory/people APIs). Accepting a proposal executes nothing
+  — proven by test (memory stays `contested` after accept).
+  Proposals expire after 14 days (`expired`).
+- **Morning brief**: `morning_briefs` per (org, date), body = counts
+  and statuses only. Dispatch runs on the existing 15-minute cron:
+  nothing before 07:00 Warsaw; without VAPID the brief is marked
+  `push_unconfigured` and waits in the API/PWA; with VAPID it goes
+  through the CF-3/CF-6 claim-then-fan-out as push event type
+  `morning_brief` whose payload is a fully generic Polish sentence —
+  no brief content, no memory content, no person data (proven by
+  decrypting the wire payload in tests).
+- Migration `0013_dreams.sql`: `dream_runs`, `dream_items`,
+  `morning_briefs`, `pending_approvals`,
+  `core_integrations.requires_approval`,
+  `core_tool_calls.status += awaiting_approval`,
+  `push_deliveries` accepts the `morning_brief` event kind/type.
+
+### Pending approvals surface (`src/approvals.ts`)
+
+One queue, two kinds, no duplicated state:
+- `integration_call` — an integration registered with
+  `requires_approval: true` parks its tool call as
+  `awaiting_approval` and inserts a `pending_approvals` row.
+  `POST /v1/approvals/:id/resolve` (alias `/api/approvals/:id/resolve`)
+  with `approved` records the decision FIRST, then executes through
+  the existing executor (sync or queued per `async_queue_after`);
+  `rejected` marks the tool call `blocked`/`approval_rejected` and
+  executes nothing (proven by fixture call counts in tests).
+- `mission_step` — read-through from `mission_steps`
+  (`waiting_approval`), never copied. Resolve delegates to the CF-2
+  `decideApproval` + CF-7 GUARDIAN gate: the one-time PCAFE
+  execution token is issued exactly as on the mission route, and
+  the executor resumes the workflow (proven: token present in the
+  response, external step drafted, `sent: false`).
+- `GET /v1/approvals` (alias `/api/approvals`) merges both kinds
+  into one DTO; everything is organization-scoped (cross-org = 404).
+
+### Mission Control (`src/missioncontrol.ts`)
+
+`GET /v1/mission-control` (scope `core:read`) — read-only
+aggregation over existing tables only: pyramid tiers from the 21
+CF-7 contracts (12/6/3) with open findings and missions in progress,
+budgets (neurons / workflow steps / queue ops), forecast accuracy
+(CF-8), egress fortress outcomes (24 h), CORE minutes balance,
+sessions, integrations, pending approvals, DREAMS last run + latest
+brief, watch targets/alerts and a named `push_status`. Every section
+carries `has_data`; an organization without data gets named empty
+sections, never invented numbers (proven by test).
+
+### The CORE PWA, full form (`public/`)
+
+- The PWA now lives in real files under `public/`:
+  `index.html`, `app.js`, `style.css`, `manifest.json`, `sw.js`,
+  `icon.svg`. `scripts/build-public.mjs` embeds them into the
+  generated `src/public-assets.ts`; the Worker serves them from
+  routes (`/`, `/core`, `/index.html`, `/app.js`, `/style.css`,
+  `/manifest.json` + `/manifest.webmanifest` alias, `/sw.js`,
+  `/icon.svg`). **Decision: Worker routes, not Workers Assets** —
+  the Miniflare test harness builds the Worker as a single esbuild
+  module and the local wrangler config has no assets binding;
+  routes keep the exact public paths, pass dry-run and tests, and
+  can be swapped for an Assets binding at deploy time without URL
+  changes. The embedded `src/coreweb.ts` is deleted.
+- `manifest.json`: name/short_name CORE, `display: standalone`,
+  dark theme `#0b0e13`. Icons: the SVG icon is served; the PNG icon
+  files remain local-only (the snapshot push accepts UTF-8 text
+  only) — named here, not hidden.
+- `sw.js` (cache `core-shell-v2`): cache-first for the app shell
+  only; it explicitly skips `/v1/*`, `/api/*`, non-GET requests and
+  WebSocket upgrades, and carries the push / notificationclick
+  handlers (proven by content tests).
+- Views (Polish, dark pro-tool, all on the real APIs): Command &
+  Voice Centre (session chat, browser speech pl-PL, barge-in =
+  `speechSynthesis.cancel()` + microphone stop + the CF-11
+  `barge_in` session event, provider/model tag from the turn
+  response, app_key and subject_key context selectors fed by
+  `brain_applications` and the people model — they filter the
+  integrations/memory views and prefill forms; the session API
+  itself derives the application from the API key and the PWA does
+  not pretend otherwise), Wake Lock during voice sessions with an
+  honest fallback message where the API is unavailable, telephony
+  status section reading `GET /v1/core/telephony` (registered
+  telephony integrations + their real logged calls; without any —
+  the named empty state `telephony_unconfigured`, nothing is
+  faked), Mission Control, Approvals (the queue above), Agents &
+  Minutes counter (n × 99 zł gross, 300 minutes per agent,
+  `payment_unconfigured` labelled at manual activation), Integrations
+  & Applications manager (incl. the `requires_approval` flag),
+  Memory & logs (brain memories incl. session summaries, tool-call
+  log), Dreams & brief (runs, proposals with accept/reject, latest
+  brief with read marking), Settings (API key, push subscription).
+
+### Honest statuses after CF-9
+
+Telephony `telephony_unconfigured` until the owner registers a
+telephony integration (a SIP bridge is an owner-side contract, not
+code); server TTS `unconfigured` (browser synthesis is the working
+voice out); payments `payment_unconfigured`; Workers AI
+`unverified_live`; Groq/Mistral/Gemini chat + Groq Whisper STT wired
+through the egress gateway, live-unverified until the owner's
+secrets exist. Next: push on the owner's approval, then CF-10
+(the reliability layer, design already written).
+
+## 16. What CF-12 built (the improvement package, 2026-12-15)
+
+APP_VERSION `0.13.0-cf12`. Migration `0014_cf12.sql`. Four parts,
+all in this same Worker (no new project):
+
+### Two-pool minutes (owner's final model)
+
+The single 300-minute pool is gone. Per ACTIVE CORE agent
+(99 PLN gross/month, unchanged): **60 landline + 60 mobile
+minutes** in two separate pools (`core_agents.landline_minutes`,
+`mobile_minutes`; migration 0014 rebases the never-deployed 300
+rows to 60+60 — only local/test data ever existed). Every session
+carries a `call_type` (`core_sessions.call_type`): declared by
+the caller at session start (e.g. the telephony bridge's number
+type); when undeclared it defaults from the channel — voice →
+mobile, text → landline. Balance and the hard 402 are PER POOL:
+an exhausted landline pool never blocks mobile sessions.
+Charging is unchanged in shape (real elapsed time, rounded up,
+exactly once at session end, idempotent) but the ledger
+(`core_minutes_ledger.pool` + `call_type`, unique per
+(session, pool)) records which pool paid.
+
+**Add-on pack** (`core_minute_packs`, `POST /v1/core/minute-packs`):
+49 PLN gross buys **at most 300 minutes = 200 mobile + 100
+landline**, two sub-pools with their own limits, consumed only
+AFTER the agent pools (allocation order at charge time:
+agent → pack → recorded overage, never dropped). There is no
+750-minute pack and no percentage cap — the owner's final
+correction governs. Purchase is `payment_unconfigured` with
+manual activation, exactly like agents; no payment is pretended.
+The PWA counter shows both pool bars (agent + pack split), the
+agent list (60+60 per agent) and the pack offer/list.
+
+### Model-driven function calling
+
+A chat turn now offers the model the organization's tools:
+active integrations visible to the session's application plus
+read-only internal tools (`core_account_status`). Providers with
+OpenAI-compatible tools (Groq/Mistral, Gemini via its
+functionDeclarations mapping) receive native tool definitions;
+Workers AI reports the named degradation `tools_unsupported` and
+the turn continues text-only (the explicit `tool_call` escape
+hatch of CF-11 still works everywhere). The loop is bounded
+(`MAX_TOOL_ITERATIONS = 3`, same provider continues, fresh policy
+decision per continuation): model tool_call → JSON Schema
+validation BEFORE any wire call (invalid parameters execute
+nothing and are reported back to the model) → approval gate
+(`requires_approval` parks the call in the CF-9
+`pending_approvals` queue, kind `integration_call`, unexecuted) →
+execution through the egress `callIntegration` only → the result
+returns to the model as the turn's continuation. Turn responses
+report `tools_used` and `function_calling`
+(`native`/`tools_unsupported`/`not_offered`); every execution is
+a `core_tool_calls` row and audited. Tests run end-to-end against
+the HTTP fixture (real Groq-shaped tool_calls) and the fake
+adapter.
+
+### D1 write governor + retention
+
+`src/governor.ts` wraps the D1 binding at every entry point
+(fetch/queue/scheduled and the CoreBrainDO): every write statement
+through application code is counted (batched into
+`d1_write_budget_days` at most once per 10 writes per isolate —
+an ESTIMATE with a named error bound, not a billing meter; the
+governor's own bookkeeping bypasses the counter). Limit:
+`D1_WRITES_DAILY_LIMIT`, default 90 000 (the Free plan's
+100 000 rows/day minus 10%). At 70%/90% the governor writes one
+`governor.write_threshold` audit entry per threshold per day;
+Mission Control and `GET /v1/core/status` show the level. At
+100% ONLY deferrable writes are refused (`GovernorDeferredError`,
+code `d1_write_budget_exhausted`): today that is watch snapshots —
+the watch cycle settles `skipped` with an audit entry and retries
+next cycle. The minutes ledger and the audit chain are NEVER
+refused; nothing financial is silently dropped.
+
+Retention is the ninth DREAMS section (`src/retention.ts`,
+window `RETENTION_DAYS`, default 90): watch snapshots older than
+the window are deleted except the newest per target; `core_turns`
+of ended sessions past the window are deleted; the audit chain is
+pruned ONLY as a verified prefix — entries are checked link by
+link from genesis (or the previous segment head), an
+`audit_archive_segments` row (range, count, head hash, retention
+run id) is stored BEFORE the delete, a summary audit entry is
+appended after, and `verifyAuditChain` understands segments (it
+starts from the newest segment head). An unverifiable or
+legacy-only prefix is left untouched and reported. The section
+reports all counts into the dream item; retention is global to
+the database, so the first chunk of a night does the work.
+
+### Integration presets
+
+`core_presets` (seeded by migration 0014 — templates are DATA,
+not special code): `calendar_ics` (read-only ICS/CalDAV pull,
+GET, no secret; fetched feeds are parsed into structured events
+by `parseIcsEvents` — RRULEs are flagged, not expanded: a named
+limit), `crm_generic` (REST contact upsert; field mapping lives
+in the integration's `config.mapping` and renames parameter keys
+on the wire), `telephony_status` (call-status reads; requires
+the owner's endpoint + `HALONET_API_TOKEN` secret NAME — without
+a registered bridge it shows nothing and fakes nothing).
+`GET /v1/core/presets`, `POST /v1/core/presets/:key/activate`
+(owner supplies endpoint/secret name), `POST
+/v1/core/integrations/:id/configure` completes configuration.
+Activation with missing requirements creates the integration in
+the named status `unconfigured` — visible in the PWA, listed in
+the registry, and NOT callable (invocations answer 409) until the
+requirements are met.
+
+### Honest statuses after CF-12
+
+Payments `payment_unconfigured` (agents AND packs); telephony
+`telephony_unconfigured` without the owner's bridge; server TTS
+`unconfigured`; Workers AI chat `unverified_live` and now also
+`tools_unsupported` for function calling (named, not silent);
+the D1 governor is an application-level estimate, and the
+platform question from the CF audit (real D1 queries-per-
+invocation limit) still awaits the owner's test deploy. Next:
+the CORE UI LUMEN increment (owner-ordered, right after CF-12),
+then CF-10 (reliability layer, design written; its migrations
+renumber from 0015).
+
+### CF-13 — LUMEN visual identity (built)
+
+A UI/UX-only increment over the CF-9 PWA in `public/` (version
+`0.14.0-cf13-lumen`; no endpoints, logic or migrations changed).
+LUMEN is the owner's authored style from SALDO — light passing
+through a ledger — with a CORE-specific signature: a **living
+brain-signal line** (canvas in the Command Centre header and in
+Mission Control) whose shape is a pure, deterministic function
+of the Mission Control aggregate (`buildSignalShape` in
+`public/app.js`, delimited by `LUMEN-SIGNAL` markers and unit
+tested by evaluating the shipped source on seeded and empty
+aggregates). Amplitude and baseline derive from pyramid activity
+(missions in progress, findings open, steps waiting approval,
+sessions 24 h) and measured FORECAST quality (1 − mean Brier
+over settled forecasts; no settled sample → no quality term —
+the line never pretends to a quality it has not measured). No
+data in any section → a flat, dim line plus a named empty state.
+The pulse animates only while activity > 0, the tab is visible
+and reduced motion is off; refresh rides the app's existing
+refresh points (boot, post-turn, Mission Control refresh,
+visibility return).
+
+The rest of the layer: light instead of colour on the graphite
+base (alerts flash warm — pool ≤ 15%, header minutes ≤ 10%,
+pending approvals, budgets card at governor `alert_90` /
+`exhausted`; provider status as a point of light, warm on
+failover per the router attempts list); counters set as large,
+light, tabular figures; glass cards with a lit top edge; a
+**light seal** shown when the owner decides an approval or a
+DREAMS proposal (the decision itself remains the audit record —
+the seal only makes it visible); beam-like view transitions.
+Accessibility is specified, not decorative:
+`prefers-reduced-motion` kills transitions and the pulse and
+makes message scrolling instant; a Settings high-contrast
+toggle (`body.hc`, persisted in `localStorage` as `core_hc`)
+and the `prefers-contrast: more` media query replace glow with
+thicker strokes and outlines (the canvas line included); text
+contrast stays ≥ 4.5:1. The service worker cache bumped to
+`core-shell-v3-lumen`; the icon redrawn as the signal motif.
+Proof: 144/144 Miniflare tests (142 regression + 2 CF-13: shell
+content assertions and the `buildSignalShape` unit test),
+typecheck and `wrangler deploy --dry-run` green. Next in the
+owner's queue: CF-10 (reliability layer; migrations renumber
+from 0015).

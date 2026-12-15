@@ -1490,3 +1490,189 @@ unverified_live; TTS serwerowe unconfigured (głos przeglądarki
 działa); płatności payment_unconfigured. Następny krok: push po
 zatwierdzeniu właściciela, potem deploy testowy (pierwsze żywe
 wywołania Groq/Mistral/Workers AI).
+
+### CF-9: DREAMS + MISSION CONTROL + PEŁNA PWA CORE (2026-12-15)
+
+Zbudowane ściśle wg `docs/CF9_DREAMS_MISSION_CONTROL_DESIGN.md`
+w tej samej aplikacji; APP_VERSION `0.12.0-cf9-pwa`. Testy:
+135/135 Miniflare (122 regresji + 13 nowych), typecheck i
+`wrangler deploy --dry-run` zielone. Bez pusha i deploya.
+
+**DREAMS (src/dreams.ts)** — nocna konsolidacja: drugi Cron
+Trigger `30 1 * * *` + bramka okna 01:00–05:00 Europe/Warsaw
+w kodzie (cron Cloudflare jest UTC; poza oknem start jest
+odrzucany). Osiem sekcji deterministycznych, zero modeli:
+pamięć (contested, duplikaty treści, ten sam podmiot w wielu
+rodzajach), ludzie (fakty po review_after / starsze niż progi;
+dla faktów wrażliwych propozycja niesie tylko identyfikatory
+i kategorię — bez predykatu i wartości, udowodnione testem
+z markerem w wartości), błędy (klastry ≥3 wystąpień →
+learning_candidate; poniżej progu cisza), prognozy (odchylenie
+kalibracji ≥0,25 przy próbce ≥5), budżety (≥80%: minuty CORE,
+Neurony, kroki, kolejka), integracje (porażki 24 h + zablokowany
+egress), audyt (rotacyjny segment 200 seq łańcucha hashy,
+weryfikacja tym samym algorytmem co db.ts), alerty (digest do
+briefu). Chunkowanie przez core-events-queue; bez bindingu
+kolejki nazwany tryb `inline_fallback`. Capy (wiersze/sekcje/
+organizacje/chunki) kończą sekcję statusem `truncated`, nigdy
+cichym ucięciem; sekcja padająca kończy się `failed`, a run
+i tak się domyka. Idempotencja per (organizacja, data
+warszawska).
+
+**Bramka akceptacji** — DREAMS zapisuje wyłącznie propozycje
+`dream_items`. Decyzja (`POST /v1/dreams/items/:id/decide`,
+audyt `dreams.item_decided`) zwraca `executed: false` i tylko
+wskazuje istniejącą ścieżkę bramkową (cykl nauki CF-7, API
+pamięci/ludzi). Akceptacja niczego nie wykonuje — test dowodzi,
+że pamięć po akceptacji nadal jest `contested`. Propozycje
+wygasają po 14 dniach.
+
+**Poranny brief** — treść to wyłącznie liczby i statusy.
+Wysyłka na istniejącym cronie 15-minutowym: przed 07:00 Warsaw
+nic; bez VAPID status `push_unconfigured` (brief czeka w API/PWA);
+z VAPID — claim-then-fan-out CF-3/CF-6, typ `morning_brief`,
+payload w pełni generyczny (test deszyfruje pakiet z drutu:
+brak treści briefu, brak danych osób).
+
+**Pending approvals (src/approvals.ts)** — jedna kolejka, dwa
+rodzaje, zero duplikacji stanu: (1) wywołania integracji
+z `requires_approval` parkują jako `awaiting_approval` —
+approve zapisuje decyzję przed wykonaniem i wykonuje istniejącym
+executorem, reject zamyka jako `blocked`/`approval_rejected`
+bez wykonania (test liczy wywołania fixture); (2) kroki misji
+czytane read-through z `mission_steps` — resolve deleguje do
+bramki GUARDIAN + tokenu PCAFE CF-7 (test: token w odpowiedzi,
+krok zewnętrzny drafted, sent=false). Trasy `/v1/approvals`
+i alias `/api/approvals`; izolacja organizacji (cudze = 404).
+
+**Mission Control (src/missioncontrol.ts)** — `GET
+/v1/mission-control`, tylko odczyt, agregaty z istniejących
+tabel: piramida 12/6/3, findings, misje, budżety, dokładność
+prognoz, egress 24 h, minuty CORE, DREAMS, watch/push. Każda
+sekcja ma `has_data`; pusta organizacja dostaje nazwane puste
+sekcje, nie wymyślone liczby.
+
+**PWA (public/)** — pliki `index.html`, `app.js`, `style.css`,
+`manifest.json`, `sw.js`, `icon.svg`; generator
+`scripts/build-public.mjs` → `src/public-assets.ts`; serwowanie
+trasami Workera (decyzja: nie Workers Assets — harness testów
+buduje jeden moduł esbuild, brak bindingu assets w Miniflare;
+ścieżki publiczne identyczne, zamiana na Assets przy deployu
+nie zmienia URL-i). `src/coreweb.ts` skasowany. SW pomija
+`/v1/*`, `/api/*`, non-GET i WebSocket (test treści reguł).
+Widoki: Centrum Komend i Głosu (barge-in z
+`speechSynthesis.cancel()`, Wake Lock z uczciwym fallbackiem,
+selektory app_key/subject_key z prawdziwych API, znacznik
+dostawcy/modelu tury, telefonia z `GET /v1/core/telephony` —
+bez integracji nazwany stan `telephony_unconfigured`, nic nie
+jest udawane), Mission Control, Potwierdzenia, Licznik
+(n × 99 zł brutto, 300 min/agent, `payment_unconfigured`
+oznaczone), Integracje i aplikacje, Pamięć i logi, Sny i brief,
+Ustawienia. Ikony PNG nadal tylko lokalne (snapshot przyjmuje
+UTF-8) — SVG serwowane.
+
+**Werdykt CF-9: GO (kod)**. Statusy uczciwe bez zmian:
+telefonia `telephony_unconfigured` bez integracji właściciela,
+TTS serwerowe `unconfigured`, płatności `payment_unconfigured`,
+Workers AI `unverified_live`, dostawcy czatu/STT podpięci przez
+bramę egress, niezweryfikowani na żywo do czasu sekretów
+właściciela. Następny krok: push po zatwierdzeniu właściciela,
+potem CF-10 (warstwa niezawodności wg gotowego projektu).
+
+### CF-12: PAKIET UDOSKONALEŃ (2026-12-15)
+
+Migracja `0014_cf12.sql`, APP_VERSION `0.13.0-cf12`. Cztery części
+w tym samym Workerze:
+
+**Minuty — model właściciela (finalny)**: koniec jednej puli 300.
+Na aktywnego agenta (99 zł brutto/mies. bez zmian): **60 minut
+stacjonarnych + 60 minut komórkowych**, dwie osobne pule. Sesja ma
+`call_type` (deklarowany przy starcie; bez deklaracji domyślnie
+z kanału: głos → mobile, tekst → landline); saldo i blokada 402
+osobno per pula. Pakiet dodatkowy (`POST /v1/core/minute-packs`):
+**maks. 300 minut za 49 zł brutto = 200 komórkowych + 100
+domowych/stacjonarnych**, dwie podpule z własnymi limitami,
+zużycie PO pulach agentów (kolejność: agent → pakiet → nadwyżka
+zapisana w ledgerze, nigdy nie gubiona). Wersje 600, 750 i limit
+40% zostały przez właściciela zastąpione — nie obowiązują.
+Płatność za pakiet też `payment_unconfigured` (aktywacja
+manualna oznaczona), jak za agentów. Panel PWA: dwa paski pul,
+lista agentów 60+60, oferta i lista pakietów.
+
+**Function calling sterowane modelem**: tura dostaje narzędzia
+organizacji (aktywne integracje aplikacji + wewnętrzne
+read-only `core_account_status`) w formacie dostawcy; Workers AI
+= nazwana degradacja `tools_unsupported` (bez cichego udawania).
+Pętla maks. 3 iteracje: walidacja JSON Schema PRZED wywołaniem
+(błędne parametry = zero kontaktu z endpointem), bramka
+`requires_approval` → `pending_approvals` (kind `integration_call`,
+bez wykonania), wykonanie tylko przez egress `callIntegration`,
+wynik wraca do modelu jako kontynuacja. Odpowiedź tury raportuje
+`tools_used` i `function_calling`.
+
+**Governor zapisów D1 + retencja**: wrapper DB liczy zapisy
+aplikacji (estymacja: flush co 10 zapisów per isolate, nazwana
+granica błędu; księgowość governora poza licznikiem). Limit
+`D1_WRITES_DAILY_LIMIT` (domyślnie 90 000). Progi 70/90% → po
+jednym wpisie audytu `governor.write_threshold` dziennie +
+poziom w Mission Control. Przy 100% odrzucane są TYLKO zapisy
+odkładalne (snapshoty watch — cykl `skipped` z audytem); ledger
+minut i audyt NIGDY nie są odrzucane. Retencja jako dziewiąta
+sekcja DREAMS (`RETENTION_DAYS`, domyślnie 90): snapshoty poza
+najnowszym per cel, transkrypty zakończonych sesji, a audyt —
+prune wyłącznie zweryfikowanego prefiksu łańcucha z segmentem
+archiwum (`audit_archive_segments`) zapisanym PRZED kasowaniem;
+`verifyAuditChain` weryfikuje też po prune (test).
+
+**Presety integracji** (seed w migracji, dane nie kod):
+`calendar_ics` (ICS/CalDAV read-only, parsowanie do wydarzeń;
+RRULE oznaczane bez rozwijania — nazwany limit), `crm_generic`
+(mapowanie pól z `config.mapping` na drucie), `telephony_status`
+(wymaga endpointu i nazwy sekretu właściciela). Aktywacja bez
+wymaganych danych = status `unconfigured`: widoczny w PWA,
+niewywoływalny (409), do uzupełnienia przez
+`POST /v1/core/integrations/:id/configure`.
+
+**Werdykt CF-12: GO (kod)** — pod warunkiem zielonej pełnej
+suity (135 regresji ze zaktualizowanymi asercjami modelu minut
+300 → 60+60 + testy CF-12) i zielonego dry-run; liczby w raporcie
+końcowym. Statusy uczciwe bez zmian; governor to estymacja
+aplikacyjna, nie miernik rozliczeniowy platformy. Następny krok:
+push po zatwierdzeniu właściciela; potem przyrost UI LUMEN
+(zamówiony przez właściciela zaraz po CF-12), dalej CF-10.
+
+**CF-13 LUMEN (warstwa tożsamości wizualnej PWA)**: tylko UI/UX
+w `public/` — zero zmian API, logiki i migracji, wersja
+0.14.0-cf13-lumen. Podpis CORE: żywa linia sygnału mózgu
+(canvas w nagłówku Centrum Komend i Mission Control) rysowana
+czystą, deterministyczną funkcją `buildSignalShape` z
+prawdziwych agregatów Mission Control (aktywność piramidy:
+misje w toku, otwarte findings, kroki czekające na approval,
+sesje 24 h; trafność FORECAST jako 1 − średni Brier z
+rozliczonych prognoz — bez próbki rozliczonej linia nie
+przypisuje sobie jakości). Brak danych = płaska, przygaszona
+linia z nazwanym pustym stanem; puls tylko przy aktywności
+> 0, widzialnej karcie i wyłączonym reduced-motion. Światło
+zamiast koloru: alerty z ciepłym błyskiem (pula minut ≤ 15%,
+nagłówek ≤ 10%, oczekujące potwierdzenia, karta Budżetów przy
+governorze `alert_90`/`exhausted`), dostawca jako punkt
+świetlny (ciepły przy failoverze z listy prób routera); liczby
+jak rzeźba (duże, lekkie, tabularne); karty jako szkło z
+świetlną krawędzią; „pieczęć świetlna" po decyzji właściciela
+(approval / propozycja DREAMS — decyzja nadal jest rekordem
+audytu, pieczęć ją tylko uwidacznia); przejścia widoków jak
+przesunięcie wiązki. Dostępność: prefers-reduced-motion
+wyłącza animacje i puls (linia statyczna, przewijanie
+natychmiastowe), wysoki kontrast (przełącznik w Ustawieniach,
+`body.hc`, localStorage `core_hc`; oraz media
+prefers-contrast) zamienia poświatę na pogrubione linie i
+kontury, także na canvasie; kontrast tekstów ≥ 4,5:1
+zachowany. Cache SW: `core-shell-v3-lumen`; ikona = motyw
+linii sygnału. Dowód: 144/144 testów Miniflare (142 regresji +
+2 CF-13: asercje treści skorupy oraz test jednostkowy
+`buildSignalShape` ewaluujący wysyłane źródło na danych
+seedowanych i pustych), typecheck i dry-run zielone.
+Odchyłki: brak — regresja zachowana bez aktualizacji asercji
+(przyrost nie zmienił kodowanych w testach treści poza
+dodaniem nowych). Werdykt CF-13: GO (kod). Następny krok:
+push po zatwierdzeniu właściciela; dalej CF-10.

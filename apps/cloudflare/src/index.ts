@@ -77,6 +77,7 @@ import { runDueChecks, runWatchCheck, type WatchRow } from './watch.js';
 import {
   agentDto,
   buyCoreAgent,
+  buyMinutePack,
   createCoreSession,
   createIntegration,
   endCoreSession,
@@ -86,17 +87,44 @@ import {
   listCoreTurns,
   loadCoreSession,
   loadIntegration,
+  packDto,
   requireMinutes,
+  resolveCallType,
   runCoreTurnD1,
   sessionDto,
   toolCallDto,
   CORE_CONTRACT,
   type CoreEventMessage,
+  type CoreMinutePackRow,
 } from './core.js';
 import { handleCoreEventsBatch } from './corequeue.js';
 import { chatProviderStatus } from './core-models.js';
+import { getWriteBudget, wrapEnvDb } from './governor.js';
+import { activatePreset, listPresets, presetMissingRequirements, type CorePresetRow } from './presets.js';
 import { voiceProvider } from './voice.js';
-import { CORE_ICON_SVG, CORE_INDEX_HTML, CORE_MANIFEST, CORE_SERVICE_WORKER } from './coreweb.js';
+import {
+  PUBLIC_APP_JS,
+  PUBLIC_ICON_SVG,
+  PUBLIC_INDEX_HTML,
+  PUBLIC_MANIFEST_JSON,
+  PUBLIC_STYLE_CSS,
+  PUBLIC_SW_JS,
+} from './public-assets.js';
+import {
+  briefDto,
+  decideDreamItem,
+  dispatchMorningBriefs,
+  dreamItemDto,
+  dreamRunDto,
+  DREAMS_CRON,
+  loadBrief,
+  runDreamsNight,
+  type DreamItemRow,
+  type DreamRunRow,
+  type MorningBriefRow,
+} from './dreams.js';
+import { listPendingApprovals, resolveApproval } from './approvals.js';
+import { getMissionControl } from './missioncontrol.js';
 
 export { MissionWorkflow } from './workflow.js';
 export { RateLimiter } from './ratelimit.js';
@@ -251,23 +279,34 @@ async function handleFetch(req: Request, env: Env, ctx?: ExecutionContext): Prom
   const db = env.DB;
 
   try {
-    // ---------------------------------------------------------- CORE PWA (CF-11)
-    // The talking assistant's shell, served by the Worker itself
-    // (src/coreweb.ts — embedded assets, versioned with the code).
+    // ---------------------------------------------------------- CORE PWA (CF-11 -> CF-9)
+    // The talking assistant's cockpit, served by the Worker itself
+    // from the real files in public/ (embedded via
+    // src/public-assets.ts — no Workers Assets binding in this
+    // edition; see the generator script and docs). Exact public
+    // paths per the owner's PWA master prompt: /, /index.html,
+    // /app.js, /style.css, /manifest.json, /sw.js, /icon.svg
+    // (/manifest.webmanifest stays as an alias of /manifest.json).
     // Static and unauthenticated by design: the shell holds no data;
     // the API key lives in the user's browser and every /v1 call is
     // authenticated as usual.
     if (method === 'GET' && (path === '/' || path === '/core' || path === '/index.html')) {
-      return new Response(CORE_INDEX_HTML, { headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-cache' } });
+      return new Response(PUBLIC_INDEX_HTML, { headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-cache' } });
     }
-    if (method === 'GET' && path === '/manifest.webmanifest') {
-      return new Response(CORE_MANIFEST, { headers: { 'content-type': 'application/manifest+json; charset=utf-8' } });
+    if (method === 'GET' && (path === '/manifest.json' || path === '/manifest.webmanifest')) {
+      return new Response(PUBLIC_MANIFEST_JSON, { headers: { 'content-type': 'application/manifest+json; charset=utf-8', 'cache-control': 'no-cache' } });
     }
     if (method === 'GET' && path === '/sw.js') {
-      return new Response(CORE_SERVICE_WORKER, { headers: { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'no-cache' } });
+      return new Response(PUBLIC_SW_JS, { headers: { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'no-cache' } });
+    }
+    if (method === 'GET' && path === '/app.js') {
+      return new Response(PUBLIC_APP_JS, { headers: { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'no-cache' } });
+    }
+    if (method === 'GET' && path === '/style.css') {
+      return new Response(PUBLIC_STYLE_CSS, { headers: { 'content-type': 'text/css; charset=utf-8', 'cache-control': 'no-cache' } });
     }
     if (method === 'GET' && path === '/icon.svg') {
-      return new Response(CORE_ICON_SVG, { headers: { 'content-type': 'image/svg+xml; charset=utf-8' } });
+      return new Response(PUBLIC_ICON_SVG, { headers: { 'content-type': 'image/svg+xml; charset=utf-8' } });
     }
 
     // ---------------------------------------------------------- health
@@ -981,6 +1020,7 @@ async function handleFetch(req: Request, env: Env, ctx?: ExecutionContext): Prom
           tts: voiceProvider.synthesizeStatus(),
         },
         balance: await getCoreBalance(db, key.organizationId),
+        write_governor: await getWriteBudget(env.DB, env).catch(() => null),
       });
     }
     if (path === '/v1/core/balance' && method === 'GET') {
@@ -1008,10 +1048,49 @@ async function handleFetch(req: Request, env: Env, ctx?: ExecutionContext): Prom
         201,
       );
     }
+    // CF-12: the add-on minute pack (49 PLN gross, at most 300
+    // minutes = 200 mobile + 100 landline, consumed after the
+    // agent pools). Same payment honesty as agents.
+    if (path === '/v1/core/minute-packs' && method === 'GET') {
+      const { key } = await requireBrain(env, req, 'core:read');
+      const { results } = await db
+        .prepare('SELECT * FROM core_minute_packs WHERE organization_id = ? ORDER BY created_at ASC')
+        .bind(key.organizationId)
+        .all<CoreMinutePackRow>();
+      return json({ items: results.map(packDto), balance: await getCoreBalance(db, key.organizationId) });
+    }
+    if (path === '/v1/core/minute-packs' && method === 'POST') {
+      const { key } = await requireBrain(env, req, 'core:write');
+      const { pack, balance } = await buyMinutePack(env, key);
+      return json(
+        {
+          ...packDto(pack),
+          balance,
+          payment: { status: 'payment_unconfigured', note: 'No payment was taken: Stripe is not wired in this edition. The pack was activated manually and the record says so.' },
+        },
+        201,
+      );
+    }
+    // CF-12: integration presets (seeded templates) and activation.
+    if (path === '/v1/core/presets' && method === 'GET') {
+      const { key } = await requireBrain(env, req, 'core:read');
+      return json({ items: await listPresets(db, key.organizationId) });
+    }
+    const corePresetMatch = /^\/v1\/core\/presets\/([a-z0-9_]+)\/activate$/.exec(path);
+    if (corePresetMatch && method === 'POST') {
+      const { key } = await requireBrain(env, req, 'core:write');
+      const body = (await req.json().catch(() => ({}))) as Record<string, unknown>;
+      const { integration, missing, status } = await activatePreset(env, key, corePresetMatch[1]!, body);
+      return json({ integration: integrationDto(integration), configuration_status: status, missing_requirements: missing }, 201);
+    }
     if (path === '/v1/core/sessions' && method === 'POST') {
       const { key, app } = await requireBrain(env, req, 'core:write');
       const body = (await req.json().catch(() => ({}))) as Record<string, unknown>;
       const mode = body['mode'] === 'voice' ? 'voice' : 'text';
+      // CF-12: the session's call type (declared by the caller —
+      // e.g. the telephony bridge's number type — or defaulted
+      // from the channel by resolveCallType).
+      const callType = resolveCallType(mode, body['call_type']);
       // The DO object is addressed by a Worker-generated id that
       // becomes the session id (the DO stores it as the D1 row id),
       // so later calls find the object by the session id alone.
@@ -1021,7 +1100,7 @@ async function handleFetch(req: Request, env: Env, ctx?: ExecutionContext): Prom
         const res = await namedStub.fetch('https://core.internal/init', {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ organization_id: key.organizationId, application_id: app.id, api_key_id: key.keyId, mode, session_id: doName }),
+          body: JSON.stringify({ organization_id: key.organizationId, application_id: app.id, api_key_id: key.keyId, mode, call_type: callType, session_id: doName }),
         });
         const payload = (await res.json().catch(() => ({}))) as Record<string, unknown>;
         if (res.status >= 400) {
@@ -1031,15 +1110,15 @@ async function handleFetch(req: Request, env: Env, ctx?: ExecutionContext): Prom
         const created = await loadCoreSession(db, key.organizationId, String(payload['session_id']));
         return json({ ...sessionDto(created), session_engine: 'durable_object' }, 201);
       }
-      await requireMinutes(db, key.organizationId);
-      const session = await createCoreSession(db, { organizationId: key.organizationId, applicationId: app.id, apiKeyId: key.keyId, mode });
+      await requireMinutes(db, key.organizationId, callType);
+      const session = await createCoreSession(db, { organizationId: key.organizationId, applicationId: app.id, apiKeyId: key.keyId, mode, callType });
       await appendAudit(db, {
         organizationId: key.organizationId,
         actorType: 'api_key',
         action: 'core.session_started',
         entityType: 'core_session',
         entityId: session.id,
-        metadata: { mode, engine: 'd1_fallback' },
+        metadata: { mode, call_type: callType, engine: 'd1_fallback' },
       });
       return json({ ...sessionDto(session), session_engine: 'd1_fallback' }, 201);
     }
@@ -1094,10 +1173,10 @@ async function handleFetch(req: Request, env: Env, ctx?: ExecutionContext): Prom
           ...(typeof body?.['provider'] === 'string' ? { preferredProvider: body['provider'] } : {}),
         });
         if (result.status === 'failed') {
-          return json({ session_id: sessionId, generation, status: 'failed', error: result.error, attempts: result.attempts, filler_phrase: fillerPhrase, tool_result: toolResult, session_engine: 'd1_fallback' }, 502);
+          return json({ session_id: sessionId, generation, status: 'failed', error: result.error, attempts: result.attempts, filler_phrase: fillerPhrase, tool_result: toolResult, tools_used: result.toolsUsed ?? [], session_engine: 'd1_fallback' }, 502);
         }
         if (result.status === 'interrupted') {
-          return json({ session_id: sessionId, generation, status: 'interrupted', attempts: result.attempts, filler_phrase: fillerPhrase, tool_result: toolResult, session_engine: 'd1_fallback' });
+          return json({ session_id: sessionId, generation, status: 'interrupted', attempts: result.attempts, filler_phrase: fillerPhrase, tool_result: toolResult, tools_used: result.toolsUsed ?? [], session_engine: 'd1_fallback' });
         }
         return json({
           session_id: sessionId,
@@ -1109,6 +1188,8 @@ async function handleFetch(req: Request, env: Env, ctx?: ExecutionContext): Prom
           attempts: result.attempts,
           filler_phrase: fillerPhrase,
           tool_result: toolResult,
+          tools_used: result.toolsUsed ?? [],
+          function_calling: result.functionCalling ?? 'not_offered',
           minutes_remaining: balance.minutes_remaining,
           session_engine: 'd1_fallback',
         });
@@ -1182,7 +1263,7 @@ async function handleFetch(req: Request, env: Env, ctx?: ExecutionContext): Prom
       const row = await createIntegration(env, key, app, body);
       return json(integrationDto(row), 201);
     }
-    const coreIntegrationMatch = /^\/v1\/core\/integrations\/([0-9a-f-]{36})(?:\/(call))?$/.exec(path);
+    const coreIntegrationMatch = /^\/v1\/core\/integrations\/([0-9a-f-]{36})(?:\/(call|configure))?$/.exec(path);
     if (coreIntegrationMatch) {
       const integrationId = coreIntegrationMatch[1]!;
       const action = coreIntegrationMatch[2];
@@ -1204,6 +1285,54 @@ async function handleFetch(req: Request, env: Env, ctx?: ExecutionContext): Prom
         });
         return json({ disabled: true });
       }
+      if (method === 'POST' && action === 'configure') {
+        // CF-12: complete an integration's configuration (the way
+        // an 'unconfigured' preset activation becomes callable):
+        // set endpoint_url / auth_secret_name; a preset row flips
+        // to 'active' exactly when its requirements are met.
+        const { key } = await requireBrain(env, req, 'core:write');
+        const integration = await loadIntegration(db, key.organizationId, integrationId);
+        const body = (await req.json().catch(() => ({}))) as Record<string, unknown>;
+        const endpointUrl = typeof body['endpoint_url'] === 'string' && body['endpoint_url'].length > 0 ? body['endpoint_url'] : integration.endpoint_url;
+        let parsed: URL;
+        try {
+          parsed = new URL(endpointUrl);
+        } catch {
+          throw new HttpError(400, 'invalid_integration', 'endpoint_url must be a valid URL');
+        }
+        if (parsed.protocol !== 'https:' && !(env.ALLOW_PRIVATE_TARGETS === 'true' && parsed.protocol === 'http:')) {
+          throw new HttpError(400, 'invalid_integration', 'endpoint_url must be https (http is accepted only in the local-test mode)');
+        }
+        const authSecretName = typeof body['auth_secret_name'] === 'string' && body['auth_secret_name'].length > 0 ? body['auth_secret_name'] : integration.auth_secret_name;
+        if (authSecretName !== null && !/^[A-Z][A-Z0-9_]{2,63}$/.test(authSecretName)) {
+          throw new HttpError(400, 'invalid_integration', 'auth_secret_name must be a Worker secret NAME (uppercase) — values never enter the registry');
+        }
+        let status = integration.status;
+        let missing: string[] = [];
+        if (integration.preset_key) {
+          const preset = await db.prepare('SELECT * FROM core_presets WHERE preset_key = ?').bind(integration.preset_key).first<CorePresetRow>();
+          if (preset) {
+            missing = presetMissingRequirements(preset, { endpointUrl, authSecretName });
+            status = missing.length === 0 ? 'active' : 'unconfigured';
+          }
+        } else if (status === 'unconfigured') {
+          status = 'active';
+        }
+        await db
+          .prepare('UPDATE core_integrations SET endpoint_url = ?, auth_secret_name = ?, status = ?, updated_at = ? WHERE id = ?')
+          .bind(endpointUrl, authSecretName, status, nowIso(), integrationId)
+          .run();
+        await appendAudit(db, {
+          organizationId: key.organizationId,
+          actorType: 'api_key',
+          action: 'core.integration_configured',
+          entityType: 'core_integration',
+          entityId: integrationId,
+          metadata: { preset_key: integration.preset_key, status, missing },
+        });
+        const updated = await loadIntegration(db, key.organizationId, integrationId);
+        return json({ ...integrationDto(updated), configuration_status: status, missing_requirements: missing });
+      }
       if (method === 'POST' && action === 'call') {
         const { key, app } = await requireBrain(env, req, 'core:write');
         const integration = await loadIntegration(db, key.organizationId, integrationId);
@@ -1217,7 +1346,7 @@ async function handleFetch(req: Request, env: Env, ctx?: ExecutionContext): Prom
           params,
           sessionId: typeof body['session_id'] === 'string' ? body['session_id'] : null,
         });
-        return json({ ...toolCallDto(invoked.toolCall), mode: invoked.mode, filler_phrase: invoked.fillerPhrase }, invoked.mode === 'queued' ? 202 : 200);
+        return json({ ...toolCallDto(invoked.toolCall), mode: invoked.mode, filler_phrase: invoked.fillerPhrase }, invoked.mode === 'sync' ? 200 : 202);
       }
     }
     if (path === '/v1/core/tool-calls' && method === 'GET') {
@@ -1267,6 +1396,143 @@ async function handleFetch(req: Request, env: Env, ctx?: ExecutionContext): Prom
         return json({ status: 'unconfigured', error: result.error, fallback: 'browser_web_speech' }, 503);
       }
       return json({ status: 'ok', text: result.text, provider: result.provider, model: result.model });
+    }
+
+    // ---------------------------------------------------------- CF-9 telephony status (honest)
+    // The PWA shows call status ONLY from data a registered
+    // telephony integration actually produced. No telephony
+    // integration -> the named empty state telephony_unconfigured;
+    // the browser never pretends to run calls (24/7 telephony is a
+    // SIP bridge on the integration side — owner's PWA prompt).
+    if (path === '/v1/core/telephony' && method === 'GET') {
+      const { key } = await requireBrain(env, req, 'core:read');
+      const { results: tels } = await db
+        .prepare(
+          `SELECT * FROM core_integrations WHERE organization_id = ? AND status = 'active'
+             AND (tool_name = 'telephony_call_status' OR tool_name LIKE 'telephony\\_%' ESCAPE '\\' OR tool_name LIKE '%\\_call\\_status' ESCAPE '\\')
+           ORDER BY created_at ASC`,
+        )
+        .bind(key.organizationId)
+        .all<Parameters<typeof integrationDto>[0]>();
+      if (tels.length === 0) {
+        return json({
+          status: 'telephony_unconfigured',
+          integrations: [],
+          recent_calls: [],
+          note: 'No telephony integration is registered for this organization, so CORE has no call data to show. Register an integration exposing call status (tool_name telephony_call_status) — the cockpit displays only what that integration reports.',
+        });
+      }
+      const ids = tels.map((t) => t.id);
+      const placeholders = ids.map(() => '?').join(',');
+      const { results: calls } = await db
+        .prepare(`SELECT * FROM core_tool_calls WHERE organization_id = ? AND integration_id IN (${placeholders}) ORDER BY created_at DESC LIMIT 20`)
+        .bind(key.organizationId, ...ids)
+        .all<Parameters<typeof toolCallDto>[0]>();
+      return json({
+        status: 'configured',
+        integrations: tels.map(integrationDto),
+        recent_calls: calls.map(toolCallDto),
+      });
+    }
+
+    // ---------------------------------------------------------- CF-9 DREAMS API
+    // Reads ride the brain memory scopes; a decision requires the
+    // brain write scope (design §5). Deciding executes NOTHING —
+    // decideDreamItem records the human decision and names the
+    // owning module's execution path.
+    if (path === '/v1/dreams/runs' && method === 'GET') {
+      const { key, app } = await requireBrain(env, req, 'brain:memory:read');
+      const { results } = await db
+        .prepare('SELECT * FROM dream_runs WHERE organization_id = ? ORDER BY run_date DESC LIMIT 30')
+        .bind(key.organizationId)
+        .all<DreamRunRow>();
+      return json(brainEnvelope({ items: results.map(dreamRunDto) }, brainCtx(key, app)));
+    }
+    if (path === '/v1/dreams/items' && method === 'GET') {
+      const { key, app } = await requireBrain(env, req, 'brain:memory:read');
+      const status = url.searchParams.get('status') ?? 'proposed';
+      const { results } = await db
+        .prepare('SELECT * FROM dream_items WHERE organization_id = ? AND status = ? ORDER BY created_at DESC LIMIT 100')
+        .bind(key.organizationId, status)
+        .all<DreamItemRow>();
+      return json(brainEnvelope({ items: results.map(dreamItemDto) }, brainCtx(key, app)));
+    }
+    const dreamDecideMatch = /^\/v1\/dreams\/items\/([0-9a-f-]{36})\/decide$/.exec(path);
+    if (dreamDecideMatch && method === 'POST') {
+      const { key, app } = await requireBrain(env, req, 'brain:memory:write');
+      const body = (await req.json().catch(() => ({}))) as Record<string, unknown>;
+      if (body['decision'] !== 'accept' && body['decision'] !== 'reject') {
+        throw new HttpError(400, 'invalid_decision', "decision must be 'accept' or 'reject'");
+      }
+      const { item, execution_hint } = await decideDreamItem(db, key, dreamDecideMatch[1]!, body['decision']);
+      return json(brainEnvelope({ item: dreamItemDto(item), executed: false, execution_hint }, brainCtx(key, app)));
+    }
+    if (path === '/v1/dreams/briefs/latest' && method === 'GET') {
+      const { key, app } = await requireBrain(env, req, 'brain:memory:read');
+      const brief = await db
+        .prepare('SELECT * FROM morning_briefs WHERE organization_id = ? ORDER BY brief_date DESC LIMIT 1')
+        .bind(key.organizationId)
+        .first<MorningBriefRow>();
+      if (!brief) throw new HttpError(404, 'not_found', 'No morning brief yet — the DREAMS night cycle has not run for this organization');
+      return json(brainEnvelope({ brief: briefDto(brief) }, brainCtx(key, app)));
+    }
+    const briefReadMatch = /^\/v1\/dreams\/briefs\/([0-9a-f-]{36})\/read$/.exec(path);
+    if (briefReadMatch && method === 'POST') {
+      const { key, app } = await requireBrain(env, req, 'brain:memory:write');
+      const brief = await loadBrief(db, key.organizationId, briefReadMatch[1]!);
+      if (brief.status !== 'read') {
+        await db
+          .prepare("UPDATE morning_briefs SET status = 'read', read_at = ? WHERE id = ?")
+          .bind(nowIso(), brief.id)
+          .run();
+      }
+      const updated = await loadBrief(db, key.organizationId, brief.id);
+      return json(brainEnvelope({ brief: briefDto(updated) }, brainCtx(key, app)));
+    }
+
+    // ---------------------------------------------------------- CF-9 Mission Control (read-only)
+    if (path === '/v1/mission-control' && method === 'GET') {
+      const key = await requireApiKey(env, req, 'core:read');
+      return json(await getMissionControl(env, key.organizationId));
+    }
+
+    // ---------------------------------------------------------- CF-9 pending approvals
+    // One queue for the PWA's Potwierdzenia view: gated integration
+    // calls (pending_approvals rows) + mission steps parked in
+    // waiting_approval (read-through; resolving delegates to the
+    // CF-2/CF-7 gate). The owner's PWA prompt names
+    // POST /api/approvals/:id/resolve — /api/approvals is an alias
+    // of the canonical /v1/approvals surface.
+    const approvalsBase = path.startsWith('/api/approvals') ? path.replace('/api/approvals', '/v1/approvals') : path;
+    if (approvalsBase === '/v1/approvals' && method === 'GET') {
+      const { key } = await requireBrain(env, req, 'core:read');
+      return json({ items: await listPendingApprovals(db, key.organizationId) });
+    }
+    const approvalResolveMatch = /^\/v1\/approvals\/([0-9a-f-]{36})\/resolve$/.exec(approvalsBase);
+    if (approvalResolveMatch && method === 'POST') {
+      const { key } = await requireBrain(env, req, 'core:write');
+      const body = (await req.json().catch(() => ({}))) as Record<string, unknown>;
+      if (body['decision'] !== 'approved' && body['decision'] !== 'rejected') {
+        throw new HttpError(400, 'invalid_decision', "decision must be 'approved' or 'rejected'");
+      }
+      const targetId = approvalResolveMatch[1]!;
+      // A mission-step resolution carries the mission gate's scope:
+      // if the id is not a stored approval row but a mission step,
+      // the key must additionally hold missions:approve (the same
+      // scope the mission route itself requires).
+      const stored = await db
+        .prepare('SELECT id FROM pending_approvals WHERE organization_id = ? AND id = ?')
+        .bind(key.organizationId, targetId)
+        .first<{ id: string }>();
+      if (!stored) {
+        const stepPeek = await db
+          .prepare('SELECT id FROM mission_steps WHERE organization_id = ? AND id = ?')
+          .bind(key.organizationId, targetId)
+          .first<{ id: string }>();
+        if (stepPeek) await requireApiKey(env, req, 'missions:approve');
+      }
+      const result = await resolveApproval(env, key, targetId, body['decision'], ctx ? (p) => ctx.waitUntil(p) : undefined);
+      return json(result);
     }
 
     // ---------------------------------------------------------- push (CF-3 + CF-6)
@@ -1446,7 +1712,11 @@ async function handleFetch(req: Request, env: Env, ctx?: ExecutionContext): Prom
 
 export default {
   async fetch(req: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
-    return handleFetch(req, env, ctx);
+    // CF-12: every entry point runs on the governor-wrapped D1
+    // binding, so the global daily write pool is accounted (and
+    // deferrable writes are refused at 100%) uniformly — see
+    // src/governor.ts for the estimation rules.
+    return handleFetch(req, wrapEnvDb(env), ctx);
   },
 
   /** Queue consumer entry point (wrangler.toml [[queues.consumers]]):
@@ -1458,16 +1728,39 @@ export default {
    * throw only on infrastructure failure, which is what the
    * configured dead-letter queues catch. */
   async queue(batch: MessageBatch<PushQueueMessage> | MessageBatch<CoreEventMessage>, env: Env): Promise<void> {
+    const genv = wrapEnvDb(env);
     if (batch.queue === 'core-events-queue') {
-      await handleCoreEventsBatch(env, batch as MessageBatch<CoreEventMessage>);
+      await handleCoreEventsBatch(genv, batch as MessageBatch<CoreEventMessage>);
       return;
     }
-    await handlePushQueueBatch(env, batch as MessageBatch<PushQueueMessage>);
+    await handlePushQueueBatch(genv, batch as MessageBatch<PushQueueMessage>);
   },
 
-  /** Cron Trigger entry point (wrangler.toml [triggers]): run due WATCH
-   * checks. Errors are logged, never thrown into the scheduler. */
-  async scheduled(_controller: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
+  /** Cron Trigger entry point (wrangler.toml [triggers]): the
+   * 15-minute trigger runs due WATCH checks and then dispatches any
+   * morning briefs that became due (CF-9: briefs are created by the
+   * night run and pushed after 07:00 Warsaw — no third trigger);
+   * the 30 1 * * * trigger starts the DREAMS night cycle, chunked
+   * onto the core-events queue (or the named inline fallback).
+   * Errors are logged, never thrown into the scheduler. */
+  async scheduled(controller: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
+    env = wrapEnvDb(env);
+    if (controller.cron === DREAMS_CRON) {
+      ctx.waitUntil(
+        (async () => {
+          const result = await runDreamsNight(env).catch((e: unknown) => {
+            console.error('core dreams night failed:', e instanceof Error ? e.message : String(e));
+            return null;
+          });
+          if (result) {
+            console.log(
+              `core dreams: status=${result.status} mode=${result.mode ?? 'none'} orgs=${result.organizations} truncated_orgs=${result.organizations_truncated}`,
+            );
+          }
+        })(),
+      );
+      return;
+    }
     ctx.waitUntil(
       (async () => {
         const summary = await runDueChecks(env);
@@ -1487,6 +1780,16 @@ export default {
         // 90 days go stale and stop influencing priorities until
         // revalidated (design §4.6 pkt 4). Best-effort, like the rest
         // of the cron path.
+        // CF-9: morning briefs created by the night run go out on
+        // this trigger once Warsaw passes 07:00 (the dispatcher
+        // itself enforces the hour and the push_unconfigured state).
+        const briefs = await dispatchMorningBriefs(env).catch((e: unknown) => {
+          console.error('core morning brief dispatch failed:', e instanceof Error ? e.message : String(e));
+          return null;
+        });
+        if (briefs && (briefs.sent > 0 || briefs.unconfigured > 0)) {
+          console.log(`core morning briefs: sent=${briefs.sent} unconfigured=${briefs.unconfigured}`);
+        }
         const stale = await sweepStaleStrategies(env.DB).catch((e: unknown) => {
           console.error('radar-cf cron strategy sweep failed:', e instanceof Error ? e.message : String(e));
           return 0;

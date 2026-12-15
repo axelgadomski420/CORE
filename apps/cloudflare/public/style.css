@@ -1,0 +1,291 @@
+/* CORE PWA — LUMEN (CF-13). The owner's house style from SALDO
+ * ("light passing through a ledger") adapted to CORE: light
+ * instead of colour on a graphite base, numbers set like
+ * sculpture, glass depth over the data, motion with light
+ * physics. Same selectors as the CF-9 cockpit — this layer only
+ * changes how the existing views look and move, never what they
+ * do. Text contrast stays >= 4.5:1; glow is decorative only.
+ *
+ * Accessibility is part of the style, not an afterthought:
+ *  - prefers-reduced-motion: view transitions and the signal
+ *    pulse are off (the line is drawn statically, once);
+ *  - high contrast (Settings toggle -> body.hc, and the
+ *    prefers-contrast media query): glow is replaced by thicker
+ *    lines and outlines. */
+:root {
+  color-scheme: dark;
+  --bg: #0b0e13;
+  --panel: #12161d;
+  --panel2: #171c26;
+  --line: #232b38;
+  --txt: #e8edf4;
+  --mut: #8b96a5;
+  --acc: #39d0c4;
+  --bad: #ff6b6b;
+  --warn: #ffb454;
+  /* LUMEN tokens: light, glass, the warm alert flash. */
+  --glow: rgba(57, 208, 196, 0.55);
+  --light: #7df0e4;
+  --edge: rgba(170, 225, 255, 0.16);
+  --glass-hi: rgba(255, 255, 255, 0.05);
+  --glass-lo: rgba(255, 255, 255, 0.015);
+  --warm-glow: rgba(255, 180, 84, 0.5);
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  /* A faint shaft of light from the top of the graphite base. */
+  background:
+    radial-gradient(120% 340px at 50% -80px, rgba(125, 240, 228, 0.07), rgba(11, 14, 19, 0) 70%),
+    var(--bg);
+  color: var(--txt);
+  font: 15px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+}
+header {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--edge);
+  position: sticky;
+  top: 0;
+  background: rgba(11, 14, 19, 0.88);
+  backdrop-filter: blur(10px);
+  z-index: 5;
+}
+.logo { width: 30px; height: 30px; filter: drop-shadow(0 0 6px var(--glow)); }
+h1 { font-size: 17px; margin: 0; letter-spacing: 0.14em; }
+.pill {
+  margin-left: auto;
+  font-size: 12.5px;
+  color: var(--mut);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: 3px 10px;
+  background: var(--glass-lo);
+}
+.pill + .pill { margin-left: 0; }
+.pill b { color: var(--txt); }
+/* Provider status as a point of light: dim = idle, bright = the
+ * provider serving now, warm = this turn arrived via failover. */
+.pill .dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #3a4353;
+  margin-right: 6px;
+  vertical-align: 1px;
+}
+.pill .dot.live { background: var(--light); box-shadow: 0 0 8px var(--glow), 0 0 2px var(--light); }
+.pill .dot.failover { background: var(--warn); box-shadow: 0 0 8px var(--warm-glow), 0 0 2px var(--warn); }
+/* Warm flash for things that need the owner's eye: low minutes,
+ * approvals waiting. */
+.pill.alert {
+  color: #ffd9a0;
+  border-color: rgba(255, 180, 84, 0.6);
+  box-shadow: 0 0 12px rgba(255, 180, 84, 0.22);
+}
+.pill .badge {
+  background: var(--bad);
+  color: #fff;
+  border-radius: 999px;
+  padding: 0 7px;
+  font-weight: 700;
+}
+nav { display: flex; gap: 6px; padding: 10px 16px 0; flex-wrap: wrap; }
+nav button {
+  background: var(--panel);
+  color: var(--mut);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 7px 13px;
+  cursor: pointer;
+  font-size: 14px;
+  transition: box-shadow 0.25s ease, border-color 0.25s ease, color 0.25s ease;
+}
+nav button.on {
+  color: var(--txt);
+  border-color: var(--acc);
+  box-shadow: 0 0 10px rgba(57, 208, 196, 0.28);
+}
+main { padding: 14px 16px 30px; max-width: 900px; margin: 0 auto; }
+.view { display: none; }
+/* View changes move like a beam shifting: fast, slightly elastic,
+ * no slides. Disabled wholesale under prefers-reduced-motion. */
+.view.on { display: block; animation: lumen-in 0.45s cubic-bezier(0.22, 1.35, 0.36, 1); }
+@keyframes lumen-in {
+  from { opacity: 0; transform: translateX(14px); filter: brightness(1.7); }
+  60% { filter: brightness(1.12); }
+  to { opacity: 1; transform: translateX(0); filter: brightness(1); }
+}
+.card {
+  /* Glass over the data: a translucent layer with a lit top edge. */
+  background: linear-gradient(180deg, var(--glass-hi), var(--glass-lo) 42%, var(--panel));
+  border: 1px solid var(--line);
+  border-top-color: var(--edge);
+  border-radius: 12px;
+  padding: 14px;
+  margin-bottom: 12px;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04), 0 12px 32px rgba(0, 0, 0, 0.35);
+  backdrop-filter: blur(8px);
+}
+/* A card that carries an alert (governor at >= 90%) flashes warm. */
+.card.alert-glow {
+  border-color: rgba(255, 180, 84, 0.55);
+  box-shadow: 0 0 18px rgba(255, 180, 84, 0.22), inset 0 1px 0 rgba(255, 255, 255, 0.04);
+}
+.card h2 { font-size: 15px; margin: 0 0 8px; }
+.row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+input, textarea, select {
+  background: var(--panel2);
+  color: var(--txt);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 9px 11px;
+  font: inherit;
+}
+input:focus, textarea:focus, select:focus { outline: 2px solid var(--acc); outline-offset: 0; }
+button.act {
+  background: var(--acc);
+  color: #06231f;
+  border: 0;
+  border-radius: 8px;
+  padding: 9px 15px;
+  font-weight: 600;
+  cursor: pointer;
+  box-shadow: 0 0 12px rgba(57, 208, 196, 0.3);
+  transition: box-shadow 0.2s ease, transform 0.12s ease;
+}
+button.act:hover { box-shadow: 0 0 18px rgba(57, 208, 196, 0.5); }
+button.act:active { transform: scale(0.98); }
+button.ghost {
+  background: transparent;
+  color: var(--txt);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 8px 13px;
+  cursor: pointer;
+  transition: box-shadow 0.2s ease, border-color 0.2s ease;
+}
+button.ghost:hover { border-color: var(--edge); box-shadow: 0 0 10px rgba(125, 240, 228, 0.15); }
+button.danger {
+  background: transparent;
+  color: var(--bad);
+  border: 1px solid var(--bad);
+  border-radius: 8px;
+  padding: 8px 13px;
+  cursor: pointer;
+}
+button:disabled { opacity: 0.45; cursor: default; }
+#msgs { display: flex; flex-direction: column; gap: 9px; min-height: 220px; }
+.msg { max-width: 86%; padding: 9px 13px; border-radius: 13px; white-space: pre-wrap; word-break: break-word; }
+.msg.user { align-self: flex-end; background: #173a36; }
+.msg.assistant {
+  align-self: flex-start;
+  background: linear-gradient(180deg, var(--glass-hi), var(--panel2));
+  border: 1px solid var(--line);
+  border-top-color: var(--edge);
+}
+.msg.tool { align-self: flex-start; background: transparent; border: 1px dashed var(--line); color: var(--mut); font-size: 13px; }
+.meta { font-size: 12.5px; color: var(--mut); }
+#filler { color: var(--acc); font-style: italic; min-height: 20px; }
+/* LUMEN numbers: large, light, tabular — the figure IS the panel,
+ * the label steps back. */
+.big {
+  font-size: 56px;
+  font-weight: 200;
+  line-height: 1.05;
+  letter-spacing: -0.01em;
+  font-variant-numeric: tabular-nums;
+  color: #f2fbff;
+  text-shadow: 0 0 24px rgba(125, 240, 228, 0.28);
+}
+.bar { height: 6px; background: var(--panel2); border-radius: 99px; overflow: hidden; }
+.bar > div {
+  height: 100%;
+  background: linear-gradient(90deg, #2aa79c, var(--light));
+  box-shadow: 0 0 10px var(--glow);
+  transition: width 0.6s cubic-bezier(0.22, 1.4, 0.36, 1);
+}
+.bar > div.low {
+  background: linear-gradient(90deg, #c47b1e, var(--warn));
+  box-shadow: 0 0 12px var(--warm-glow);
+}
+table { width: 100%; border-collapse: collapse; font-size: 13.5px; }
+td, th { border-bottom: 1px solid var(--line); padding: 6px 8px; text-align: left; vertical-align: top; }
+.err { color: var(--bad); }
+.warn { color: var(--warn); }
+label { font-size: 13px; color: var(--mut); display: block; margin: 8px 0 3px; }
+label.inline { display: inline-flex; align-items: center; gap: 6px; margin: 0; }
+textarea { width: 100%; min-height: 64px; }
+.grow { flex: 1; min-width: 180px; }
+.grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 12px; }
+.kv { display: flex; justify-content: space-between; gap: 10px; padding: 3px 0; border-bottom: 1px dotted var(--line); }
+.kv:last-child { border-bottom: 0; }
+.kv b { font-weight: 600; font-variant-numeric: tabular-nums; }
+.empty { color: var(--mut); font-style: italic; }
+
+/* ------------------------------------------------------------ LUMEN signal
+ * The living brain-signal line: drawn by app.js from REAL Mission
+ * Control aggregates (buildSignalShape). No data = a flat, dim
+ * line and a named empty state under it — never a fake wave. */
+.sig-wrap { padding: 8px 2px 2px; }
+canvas.sig { display: block; width: 100%; height: 56px; }
+.sig-state { font-size: 12px; color: var(--mut); min-height: 16px; }
+
+/* The light seal: shown on an action the owner has just decided
+ * (approval resolved, DREAMS proposal decided) — the decision is
+ * already in the audit chain; the seal makes that visible. */
+.seal {
+  margin-top: 10px;
+  padding: 8px 12px;
+  border: 1px solid rgba(125, 240, 228, 0.5);
+  border-radius: 10px;
+  color: #c9fff6;
+  background: rgba(57, 208, 196, 0.08);
+  box-shadow: 0 0 16px rgba(57, 208, 196, 0.25);
+  font-size: 13px;
+}
+.seal.flash { animation: seal-flash 1.2s ease-out; }
+@keyframes seal-flash {
+  from { box-shadow: 0 0 36px rgba(57, 208, 196, 0.7); }
+  to { box-shadow: 0 0 16px rgba(57, 208, 196, 0.25); }
+}
+
+/* ------------------------------------------------------------ reduced motion */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.001s !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.001s !important;
+    scroll-behavior: auto !important;
+  }
+  .view.on { animation: none; }
+  .seal.flash { animation: none; }
+}
+
+/* ------------------------------------------------------------ high contrast
+ * Glow is replaced by weight: thicker lines, solid contours, no
+ * shadows. Applied by the Settings toggle (body.hc, persisted in
+ * localStorage) and mirrored for the OS-level preference. */
+body.hc { --line: #57687e; --mut: #aeb9c6; --edge: #57687e; }
+body.hc .card {
+  background: var(--panel);
+  border: 2px solid var(--line);
+  box-shadow: none;
+  backdrop-filter: none;
+}
+body.hc header { background: var(--bg); backdrop-filter: none; }
+body.hc .big { text-shadow: none; font-weight: 350; }
+body.hc .bar > div, body.hc .bar > div.low { box-shadow: none; }
+body.hc button.act, body.hc button.ghost:hover, body.hc nav button.on,
+body.hc .pill.alert, body.hc .seal, body.hc .logo { box-shadow: none; filter: none; }
+body.hc .pill .dot { box-shadow: none; outline: 1px solid var(--txt); }
+body.hc .card.alert-glow { border: 2px solid var(--warn); box-shadow: none; }
+@media (prefers-contrast: more) {
+  .card { border-width: 2px; box-shadow: none; backdrop-filter: none; }
+  .big { text-shadow: none; }
+  .bar > div, button.act, .seal { box-shadow: none; }
+  .pill .dot.live, .pill .dot.failover { box-shadow: none; outline: 1px solid var(--txt); }
+}

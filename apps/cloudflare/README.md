@@ -501,13 +501,19 @@ migration `0012_core.sql`.
   `GEMINI_API_KEY`. Without them those providers report
   `unconfigured` and the chain moves on; Workers AI stays
   `unverified_live` until the first post-deploy call.
-- **Minutes & agents**: one CORE agent = **99 PLN gross/month**,
-  **300 minutes** per agent (`POST /v1/core/agents` buys another;
-  `GET /v1/core/balance` shows the derived balance). Checked
-  before sessions and turns (hard 402), charged after sessions
-  (real time, rounded up, exactly once). Payments are
-  `payment_unconfigured` — activation is manual and labelled; no
-  Stripe charge is pretended.
+- **Minutes & agents**: one CORE agent = **99 PLN gross/month**
+  with **two minute pools: 60 landline + 60 mobile minutes**
+  (CF-12; `POST /v1/core/agents` buys another agent and adds
+  60+60; `GET /v1/core/balance` shows both pools). Every session
+  has a `call_type` (declared at start, or defaulted from the
+  channel: voice → mobile, text → landline); the balance check
+  and the hard 402 apply PER POOL. Charged after sessions (real
+  time, rounded up, exactly once, recorded per pool in the
+  ledger). **Add-on pack** (`POST /v1/core/minute-packs`): at
+  most **300 minutes for 49 PLN gross = 200 mobile + 100
+  landline**, two sub-pools consumed only after the agent pools.
+  Payments are `payment_unconfigured` — activation is manual and
+  labelled; no Stripe charge is pretended.
 - **Integrations**: `POST /v1/core/integrations` registers a tool
   (`app_key` `*` or own application, `tool_name`, JSON Schema
   `parameters`, `endpoint_url`, `method`, `filler_phrase`,
@@ -528,3 +534,126 @@ migration `0012_core.sql`.
 - **Scopes**: CORE routes use `core:read` / `core:write` (plus
   `brain:memory:read` for the memory view). All data stays
   organization-scoped, like every other surface in this edition.
+
+## DREAMS + Mission Control (CF-9) and the full PWA
+
+APP_VERSION `0.12.0-cf9-pwa`. Migration `0013_dreams.sql`.
+
+- **Nightly consolidation**: a second Cron Trigger (`30 1 * * *`)
+  starts DREAMS; the handler refuses to run outside 01:00–05:00
+  Europe/Warsaw. Eight deterministic sections (memory, people,
+  failures, forecasts, budgets, integrations, audit, alerts) write
+  PROPOSALS ONLY (`dream_items`). Decide via
+  `POST /v1/dreams/items/:id/decide` — an audited decision that
+  executes nothing and points at the existing gated path.
+  Morning briefs (`morning_briefs`) dispatch on the 15-minute
+  cron after 07:00 Warsaw; without VAPID they wait as
+  `push_unconfigured`. The push payload is generic — no brief
+  content ever leaves in a payload.
+- **Approvals**: `GET /v1/approvals` (alias `/api/approvals`) and
+  `POST /v1/approvals/:id/resolve` (alias under `/api/`) merge
+  gated integration calls (integrations created with
+  `requires_approval: true` park as `awaiting_approval`) and
+  mission steps awaiting approval (read-through; resolve runs the
+  CF-7 GUARDIAN gate and resumes the workflow).
+- **Mission Control**: `GET /v1/mission-control` — read-only
+  aggregates (pyramid, budgets, forecasts, egress, CORE minutes,
+  DREAMS, watch) with per-section `has_data`.
+- **Telephony status**: `GET /v1/core/telephony` — without a
+  registered telephony integration it answers
+  `telephony_unconfigured`; with one, it returns that
+  integration's real logged calls. Nothing is simulated.
+
+### The PWA in `public/`
+
+```
+public/
+  index.html    the shell (all views)
+  app.js        the whole cockpit logic
+  style.css     dark pro-tool theme
+  manifest.json name CORE, display standalone, theme #0b0e13
+  sw.js         cache core-shell-v2; skips /v1/*, /api/*, non-GET, WS
+  icon.svg      served icon (PNG icons stay local-only)
+scripts/build-public.mjs   embeds public/ into src/public-assets.ts
+```
+
+Run `node scripts/build-public.mjs` after editing anything in
+`public/` — the Worker serves the generated module from routes
+(`/`, `/app.js`, `/style.css`, `/manifest.json`, `/sw.js`,
+`/icon.svg`), not from a Workers Assets binding (the test harness
+builds a single esbuild module; the public paths are identical
+either way, so an Assets binding can replace the routes at deploy
+time without URL changes).
+
+## Improvement package (CF-12)
+
+APP_VERSION `0.13.0-cf12`. Migration `0014_cf12.sql`.
+
+- **Minutes, two pools**: per agent 60 landline + 60 mobile
+  minutes (see the CORE section above); the add-on pack is at
+  most 300 minutes for 49 PLN gross (200 mobile + 100 landline),
+  consumed after the agent pools. `GET /v1/core/minute-packs`
+  lists packs; `POST` buys one (`payment_unconfigured`, manual).
+- **Function calling**: chat turns offer the model the
+  organization's registered integrations (plus the read-only
+  internal `core_account_status` tool) in the provider's native
+  tools format; schema validation precedes any call,
+  `requires_approval` parks calls in `pending_approvals`, results
+  continue the turn (max 3 iterations), and turn responses report
+  `tools_used`. Workers AI answers with the named degradation
+  `tools_unsupported`.
+- **D1 write governor + retention**: application writes are
+  counted against `D1_WRITES_DAILY_LIMIT` (default 90 000);
+  70/90% thresholds audit once per day and show in Mission
+  Control; at 100% only deferrable writes (watch snapshots) are
+  refused with `d1_write_budget_exhausted` — the minutes ledger
+  and audit chain are never refused. The DREAMS `retention`
+  section prunes snapshots and ended-session transcripts past
+  `RETENTION_DAYS` (default 90) and archives verified audit-chain
+  prefixes into `audit_archive_segments` before pruning them.
+- **Presets**: `GET /v1/core/presets` lists the seeded templates
+  (`calendar_ics`, `crm_generic`, `telephony_status`);
+  `POST /v1/core/presets/:key/activate` activates one with the
+  owner's endpoint/secret NAME. Missing requirements leave the
+  integration `unconfigured` — visible, not callable (409) —
+  until completed via `POST /v1/core/integrations/:id/configure`.
+
+## LUMEN visual identity (CF-13)
+
+The PWA's visual layer, in the owner's house style (from SALDO:
+"light passing through a ledger"), adapted to CORE. UI/UX only —
+no API, logic or migration changes; `APP_VERSION 0.14.0-cf13-lumen`.
+
+- **The living brain-signal line** is CORE's signature: a thin
+  luminous line (canvas) in the Command Centre header and in
+  Mission Control, drawn by `buildSignalShape` in `public/app.js`
+  — a pure, deterministic function of the real Mission Control
+  aggregate (pyramid activity: missions running, findings open,
+  approvals waiting; FORECAST quality as 1 − mean Brier over
+  settled forecasts). The same data always draws the same line;
+  no data draws a flat, dim line with a named empty state. The
+  pulse runs only while something is actually running and the
+  tab is visible; it is refreshed wherever the app already
+  refreshes (boot, after a turn, Mission Control refresh).
+- **Light instead of colour**: graphite base (`#0b0e13`), meaning
+  carried by brightness and glow. Key numbers glow; alerts flash
+  warm (minutes pool ≤ 15% / header pill ≤ 10%, pending approvals,
+  the budgets card when the D1 governor reaches `alert_90` or
+  `exhausted`); the serving provider is a point of light — bright
+  for the primary, warm when the turn arrived via failover (from
+  the router's attempts list).
+- **Numbers like sculpture**: the counters (minute pools, agent
+  count, n × 99 zł) are large, light, tabular figures; labels
+  step back.
+- **Glass depth**: cards are translucent layers with a lit top
+  edge over the data; a decided action (approval resolved, DREAMS
+  proposal decided) shows a **light seal** naming the audit record.
+- **Motion with light physics**: view changes sweep like a beam
+  (fast, slightly elastic). `prefers-reduced-motion` disables
+  transitions and the pulse (static line); high contrast — the
+  Settings toggle (persisted as `core_hc`) or
+  `prefers-contrast: more` — replaces glow with thicker lines and
+  outlines (`body.hc`). Text contrast stays ≥ 4.5:1.
+- The manifest keeps `theme_color #0b0e13`; the icon is the
+  signal-line motif; the service worker cache is
+  `core-shell-v3-lumen`.

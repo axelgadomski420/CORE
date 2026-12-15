@@ -80,7 +80,7 @@ export interface PushQueueMessage {
   type: PushEventType;
 }
 
-export type PushEventKind = 'watch_alert' | 'mission' | 'mission_step';
+export type PushEventKind = 'watch_alert' | 'mission' | 'mission_step' | 'morning_brief';
 
 export type FanOutMode = 'queue' | 'sync_fallback';
 
@@ -166,6 +166,7 @@ const EVENT_TABLE: Record<PushEventKind, string> = {
   watch_alert: 'alerts',
   mission: 'missions',
   mission_step: 'mission_steps',
+  morning_brief: 'morning_briefs',
 };
 
 function endpointHost(endpoint: string): string {

@@ -103,23 +103,49 @@ export interface ChainVerification {
   legacy_entries: number;
   broken_at_seq: number | null;
   head_matches: boolean;
+  /** CF-12: entries pruned into verified archive segments
+   * (src/governor retention in DREAMS) — they are no longer rows,
+   * but their head hash anchors the remaining chain. */
+  archived_entries: number;
+  archive_segments: number;
 }
 
 /** Recompute the whole chain from stored columns (same rules as the
- * main stack's verifyAuditChain). */
+ * main stack's verifyAuditChain). CF-12: when retention has pruned
+ * a verified prefix into audit_archive_segments, verification
+ * starts from the newest segment's head hash instead of genesis —
+ * the segment row is the retained proof that the prefix verified
+ * before it was deleted (see src/retention.ts). */
 export async function verifyAuditChain(db: D1Database): Promise<ChainVerification> {
   const genesis = await auditGenesisHash();
+  const segment = await db
+    .prepare('SELECT to_seq, entries, head_hash FROM audit_archive_segments ORDER BY to_seq DESC LIMIT 1')
+    .first<{ to_seq: number; entries: number; head_hash: string }>()
+    .catch(() => null);
+  const { results: segmentRows } = await db
+    .prepare('SELECT COALESCE(SUM(entries), 0) AS entries, COUNT(*) AS n FROM audit_archive_segments')
+    .all<{ entries: number; n: number }>()
+    .catch(() => ({ results: [] as { entries: number; n: number }[] }));
+  const archivedEntries = segmentRows[0]?.entries ?? 0;
+  const archiveSegments = segmentRows[0]?.n ?? 0;
   const { results } = await db
     .prepare(
       `SELECT seq, organization_id, actor_type, action, entity_type, entity_id, metadata, prev_hash, entry_hash
          FROM audit_logs ORDER BY seq ASC`,
     )
     .all<Record<string, unknown>>();
-  let prev = genesis;
+  let prev = segment ? segment.head_hash : genesis;
   let chained = 0;
   let legacy = 0;
   let brokenAt: number | null = null;
   for (const row of results) {
+    if (segment && Number(row['seq']) <= segment.to_seq) {
+      // A row at or below the archived prefix should not exist;
+      // if it does, the prune and the segment disagree — that is
+      // a break, reported at that seq.
+      if (brokenAt === null) brokenAt = Number(row['seq']);
+      continue;
+    }
     if (row['prev_hash'] === null || row['entry_hash'] === null) {
       legacy += 1;
       if (chained > 0 && brokenAt === null) brokenAt = Number(row['seq']);
@@ -147,12 +173,14 @@ export async function verifyAuditChain(db: D1Database): Promise<ChainVerificatio
     prev = String(row['entry_hash']);
   }
   const head = await db.prepare('SELECT last_hash FROM audit_chain_head WHERE id = 1').first<{ last_hash: string }>();
-  const headMatches = chained === 0 ? head === null || head.last_hash === genesis : head?.last_hash === prev;
+  const headMatches = chained === 0 ? head === null || head.last_hash === genesis || (segment !== null && head.last_hash === segment.head_hash) : head?.last_hash === prev;
   return {
     ok: brokenAt === null && headMatches,
     entries: chained,
     legacy_entries: legacy,
     broken_at_seq: brokenAt,
     head_matches: headMatches,
+    archived_entries: archivedEntries,
+    archive_segments: archiveSegments,
   };
 }

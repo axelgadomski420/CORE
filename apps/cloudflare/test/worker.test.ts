@@ -60,7 +60,10 @@ import {
   fetchSourceRead,
 } from '../src/egress.js';
 import { buildCoreSystemPrompt } from '../src/core-models.js';
+import { dispatchMorningBriefs, expireDreamItems, processDreamChunk, runDreamsNight } from '../src/dreams.js';
 import { endCoreSession, extractSessionFacts, validateAgainstSchema, type CoreEventMessage } from '../src/core.js';
+import { getWriteBudget, recordWrites, wrapD1Database, GovernorDeferredError } from '../src/governor.js';
+import { runRetention } from '../src/retention.js';
 import { handleCoreEventsBatch } from '../src/corequeue.js';
 import { recordFinding } from '../src/findings.js';
 import { draftPackage } from '../src/guardian.js';
@@ -393,7 +396,44 @@ beforeAll(async () => {
         if (req.url === '/groq/openai/v1/chat/completions') {
           groqChatCount++;
           groqLastAuthorization = req.headers.authorization;
-          if (bodyText.includes('SLOW_CHAT')) {
+          // CF-12 function-calling fixture: a request carrying tools
+          // and the FC_CALL marker in a user message answers with a
+          // tool_call for the first offered tool (arguments after
+          // FC_ARGS: in the same message); a request carrying a tool
+          // RESULT answers with the final text.
+          let fcHandled = false;
+          try {
+            const parsed = JSON.parse(bodyText) as { tools?: { function?: { name?: string } }[]; messages?: { role?: string; content?: string }[] };
+            const msgs = parsed.messages ?? [];
+            if (msgs.length > 0 && msgs[msgs.length - 1]!.role === 'tool') {
+              res.writeHead(200, { 'content-type': 'application/json' });
+              res.end(JSON.stringify({ choices: [{ message: { role: 'assistant', content: 'tool-done-reply' } }], usage: { prompt_tokens: 13, completion_tokens: 4 } }));
+              fcHandled = true;
+            } else if (Array.isArray(parsed.tools) && parsed.tools.length > 0) {
+              const markerMsg = [...msgs].reverse().find((m) => m.role === 'user' && typeof m.content === 'string' && m.content.includes('FC_CALL'));
+              if (markerMsg) {
+                const argsMatch = /FC_ARGS:(\{.*\})/s.exec(markerMsg.content ?? '');
+                const args = argsMatch ? (JSON.parse(argsMatch[1]!) as Record<string, unknown>) : {};
+                const named = /FC_CALL:([a-z0-9_]+)/.exec(markerMsg.content ?? '')?.[1];
+                const offered = parsed.tools.map((t) => t.function?.name).filter((n): n is string => typeof n === 'string');
+                const toolName = (named && offered.includes(named) ? named : undefined) ?? offered.find((n) => n.startsWith('fc_')) ?? offered[0] ?? 'unknown_tool';
+                res.writeHead(200, { 'content-type': 'application/json' });
+                res.end(JSON.stringify({
+                  choices: [{
+                    message: { role: 'assistant', content: null, tool_calls: [{ id: 'call_fixture_1', type: 'function', function: { name: toolName, arguments: JSON.stringify(args) } }] },
+                    finish_reason: 'tool_calls',
+                  }],
+                  usage: { prompt_tokens: 12, completion_tokens: 5 },
+                }));
+                fcHandled = true;
+              }
+            }
+          } catch {
+            /* not JSON — fall through to the plain replies */
+          }
+          if (fcHandled) {
+            /* response already sent */
+          } else if (bodyText.includes('SLOW_CHAT')) {
             // CF-11 barge-in fixture: a slow generation (~900 ms) so
             // the test can interrupt it mid-flight through the real
             // Durable Object and prove the answer is discarded.
@@ -419,6 +459,29 @@ beforeAll(async () => {
           mistralChatCount++;
           res.writeHead(200, { 'content-type': 'application/json' });
           res.end(JSON.stringify({ choices: [{ message: { role: 'assistant', content: 'mistral-fixture-reply' } }], usage: { prompt_tokens: 9, completion_tokens: 6 } }));
+        } else if (req.url?.startsWith('/hooks/calendar.ics')) {
+          // CF-12 preset fixture: a small static ICS feed (two
+          // events, one all-day) for the calendar_ics preset test.
+          res.writeHead(200, { 'content-type': 'text/calendar' });
+          res.end([
+            'BEGIN:VCALENDAR',
+            'VERSION:2.0',
+            'PRODID:-//fixture//core//EN',
+            'BEGIN:VEVENT',
+            'UID:evt-1@fixture',
+            'DTSTART:20261220T100000Z',
+            'DTEND:20261220T110000Z',
+            'SUMMARY:Spotkanie fixture',
+            'LOCATION:Biuro',
+            'END:VEVENT',
+            'BEGIN:VEVENT',
+            'UID:evt-2@fixture',
+            'DTSTART;VALUE=DATE:20261224',
+            'SUMMARY:Dzień wolny fixture',
+            'END:VEVENT',
+            'END:VCALENDAR',
+            '',
+          ].join('\r\n'));
         } else if (req.url?.startsWith('/hooks/slow')) {
           setTimeout(() => {
             try {
@@ -721,6 +784,9 @@ beforeAll(async () => {
             GROQ_BASE_URL: { type: 'text', value: `${fixtureBase}/groq` },
             MISTRAL_API_KEY: { type: 'text', value: 'test-mistral-key' },
             MISTRAL_BASE_URL: { type: 'text', value: `${fixtureBase}/mistral` },
+            // CF-12: a resolvable secret NAME for the CRM preset test
+            // (the registry stores names only; the value lives here).
+            CRM_API_TOKEN: { type: 'text', value: 'test-crm-token' },
             ALLOW_PRIVATE_TARGETS: { type: 'text', value: 'true' },
             KRS_BASE_URL: { type: 'text', value: `${fixtureBase}/krsapi` },
             GDELT_BASE_URL: { type: 'text', value: `${fixtureBase}/gdelt` },
@@ -3070,7 +3136,7 @@ describe('CF audit (whole edition)', () => {
     expect(summary.deferred).toBe(2);
   }, 120_000);
 
-  it('fresh database: migrations 0001-0012 build the full schema; empty chain verifies; hostile push endpoints refused at creation (areas 5+7)', async () => {
+  it('fresh database: migrations 0001-0013 build the full schema; empty chain verifies; hostile push endpoints refused at creation (areas 5+7)', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'radar-cf-audit-fresh-'));
     const outdir = join(appDir, '.test-dist');
     const fresh = new Miniflare({
@@ -3106,7 +3172,7 @@ describe('CF audit (whole edition)', () => {
       const freshDb = await fresh.getD1Database('DB');
       const migrationsDir = join(appDir, 'migrations');
       const files = readdirSync(migrationsDir).filter((f) => f.endsWith('.sql')).sort();
-      expect(files.length).toBe(12);
+      expect(files.length).toBe(14);
       for (const file of files) {
         for (const statement of splitSqlStatements(readFileSync(join(migrationsDir, file), 'utf8'))) {
           await freshDb.prepare(statement).run();
@@ -4278,8 +4344,9 @@ function envCf8(extra: Record<string, unknown> = {}): Env {
 
 // ============================================================ CF-11 CORE
 // The talking assistant joined into this application: PWA shell,
-// CORE system prompt, minutes/agents (99 PLN gross, 300-minute
-// packages, hard 402), CoreBrainDO sessions, the Groq -> Mistral
+// CORE system prompt, minutes/agents (99 PLN gross; CF-12: 60
+// landline + 60 mobile minutes per agent, hard 402 per pool),
+// CoreBrainDO sessions, the Groq -> Mistral
 // failover proved against the fixture wire (real HTTP 429), barge-in
 // discarding an in-flight generation, the integration registry
 // behind the egress fortress (schema validation before any call,
@@ -4319,7 +4386,12 @@ describe('CORE CF-11 (talking assistant in the CF edition)', () => {
     expect(html).toContain('<title>CORE</title>');
     expect(html).toContain('btnBarge');
     expect(html).toContain('Rozmowa');
-    expect(html).toContain('speechSynthesis');
+    // CF-9: the cockpit logic moved from the embedded shell to the
+    // real public/app.js file — speechSynthesis (browser voice +
+    // barge-in playback cut) is asserted there now.
+    const appJs = await worker.fetch('http://radar.local/app.js');
+    expect(appJs.status).toBe(200);
+    expect(await appJs.text()).toContain('speechSynthesis');
     const manifest = await (await worker.fetch('http://radar.local/manifest.webmanifest')).json() as Record<string, unknown>;
     expect(manifest['name']).toBe('CORE');
     const sw = await worker.fetch('http://radar.local/sw.js');
@@ -4366,7 +4438,7 @@ describe('CORE CF-11 (talking assistant in the CF edition)', () => {
     expect(extractSessionFacts(turns)).toEqual(['raporty wysyłaj rano.', 'budżet to 500 zł.']);
   });
 
-  it('minutes: no agent = 402; buying an agent is +99 PLN gross and +300 minutes (payment_unconfigured, manual)', async () => {
+  it('minutes: no agent = 402; buying an agent is +99 PLN gross and 60+60 minutes in two pools (payment_unconfigured, manual)', async () => {
     const balance0 = await api('/v1/core/balance', KEY_CORE_B);
     expect(balance0.status).toBe(200);
     expect(balance0.body['agents_active']).toBe(0);
@@ -4377,17 +4449,19 @@ describe('CORE CF-11 (talking assistant in the CF edition)', () => {
     const bought = await api('/v1/core/agents', KEY_CORE_B, { method: 'POST', body: JSON.stringify({ label: 'Agent B1' }) });
     expect(bought.status).toBe(201);
     expect(bought.body['price_pln_gross']).toBe(99);
-    expect(bought.body['minutes_package']).toBe(300);
+    // CF-12: the owner's two-pool model replaces the single 300 pool.
+    expect(bought.body['landline_minutes_package']).toBe(60);
+    expect(bought.body['mobile_minutes_package']).toBe(60);
     expect(bought.body['payment_status']).toBe('payment_unconfigured');
     expect(bought.body['activation']).toBe('manual');
     expect((bought.body['payment'] as Record<string, unknown>)['status']).toBe('payment_unconfigured');
     const balance1 = await api('/v1/core/balance', KEY_CORE_B);
-    expect(balance1.body['minutes_remaining']).toBe(300);
+    expect(balance1.body['minutes_remaining']).toBe(120);
     expect(balance1.body['monthly_price_pln_gross']).toBe(99);
     await api('/v1/core/agents', KEY_CORE_B, { method: 'POST', body: JSON.stringify({ label: 'Agent B2' }) });
     const balance2 = await api('/v1/core/balance', KEY_CORE_B);
     expect(balance2.body['agents_active']).toBe(2);
-    expect(balance2.body['minutes_limit_total']).toBe(600);
+    expect(balance2.body['minutes_limit_total']).toBe(240);
     expect(balance2.body['monthly_price_pln_gross']).toBe(198);
   });
 
@@ -4752,4 +4826,880 @@ describe('CORE CF-11 (talking assistant in the CF edition)', () => {
     const noScope = await api('/v1/core/balance', KEY_READONLY);
     expect(noScope.status).toBe(403);
   });
+});
+
+// ============================================================ CF-9
+// DREAMS + Mission Control + the CORE PWA in public/ + the pending
+// approvals surface. The night cycle is driven directly with an
+// injected clock (runDreamsNight takes `now`), exactly like the
+// CF-2 suite drives runDueChecks directly: Warsaw 02:30 on
+// 2026-12-16 is 01:30 UTC (CET). The hand-built env has no queue
+// binding, so the dispatcher uses the named inline fallback.
+describe('CF-9 DREAMS + Mission Control + PWA + approvals', () => {
+  const DREAM_SCOPES = [
+    ...ALL_SCOPES,
+    'brain:tasks:write', 'brain:tasks:read', 'brain:feedback:write',
+    'brain:memory:read', 'brain:memory:write', 'brain:people:read', 'brain:people:write', 'brain:decide:write',
+    'core:read', 'core:write',
+  ];
+  const KEY_C = 'rdr_99990001.secret-cf9-c-0123456789abcdef0123';
+  const KEY_D = 'rdr_99990002.secret-cf9-d-0123456789abcdef0123';
+  const KEY_E = 'rdr_99990003.secret-cf9-e-0123456789abcdef0123';
+  const envDream = (): Env => ({ DB: db, ALLOW_PRIVATE_TARGETS: 'true' }) as unknown as Env;
+  const NIGHT = new Date('2026-12-16T01:30:00.000Z'); // 02:30 Europe/Warsaw
+  const NIGHT2 = new Date('2026-12-17T01:30:00.000Z');
+  let orgCBriefId = '';
+
+  beforeAll(async () => {
+    await seedKey(KEY_C, 'org-c', DREAM_SCOPES);
+    await seedKey(KEY_D, 'org-d', DREAM_SCOPES);
+    await seedKey(KEY_E, 'org-e', ['core:read']);
+  }, 60_000);
+
+  it('refuses to start outside the Warsaw night window (01:00-05:00)', async () => {
+    const midday = await runDreamsNight(envDream(), { now: new Date('2026-12-16T12:00:00.000Z') });
+    expect(midday.status).toBe('refused_outside_window');
+    const runs = await db.prepare("SELECT COUNT(*) AS n FROM dream_runs WHERE organization_id = 'org-c'").first<{ n: number }>();
+    expect(runs?.n).toBe(0);
+  }, 60_000);
+
+  it('expires proposals older than 14 days', async () => {
+    const runId = crypto.randomUUID();
+    await db.prepare(
+      "INSERT INTO dream_runs (id, organization_id, run_date, status, started_at, finished_at, sections_json, created_at) VALUES (?, 'org-c', '2026-12-01', 'done', '2026-12-01T01:30:00.000Z', '2026-12-01T01:35:00.000Z', '{}', '2026-12-01T01:30:00.000Z')",
+    ).bind(runId).run();
+    const itemId = crypto.randomUUID();
+    await db.prepare(
+      "INSERT INTO dream_items (id, organization_id, run_id, kind, title, detail_json, evidence_json, status, created_at) VALUES (?, 'org-c', ?, 'budget_warning', 'stara propozycja testowa', '{}', '[]', 'proposed', '2026-12-01T01:31:00.000Z')",
+    ).bind(itemId, runId).run();
+    const expired = await expireDreamItems(db, 'org-c', NIGHT);
+    expect(expired).toBeGreaterThanOrEqual(1);
+    const row = await db.prepare('SELECT status FROM dream_items WHERE id = ?').bind(itemId).first<{ status: string }>();
+    expect(row?.status).toBe('expired');
+  }, 60_000);
+
+  it('night run: idempotent, deterministic sections produce proposals only, memory and people content untouched', async () => {
+    // --- seed org-c evidence
+    const memId = crypto.randomUUID();
+    await db.prepare(
+      "INSERT INTO brain_memories (id, organization_id, kind, subject_key, content_json, confidence, status, source_kind, created_at, updated_at) VALUES (?, 'org-c', 'note', 'dream-test', '{\"v\":1}', 0.5, 'contested', 'test', '2026-12-15T00:00:00.000Z', '2026-12-15T00:00:00.000Z')",
+    ).bind(memId).run();
+    for (const subject of ['dup-a', 'dup-b']) {
+      await db.prepare(
+        "INSERT INTO brain_memories (id, organization_id, kind, subject_key, content_json, confidence, status, source_kind, created_at, updated_at) VALUES (?, 'org-c', 'note', ?, '{\"dup\":true}', 0.9, 'active', 'test', '2026-12-15T00:00:00.000Z', '2026-12-15T00:00:00.000Z')",
+      ).bind(crypto.randomUUID(), subject).run();
+    }
+    const personId = crypto.randomUUID();
+    await db.prepare(
+      "INSERT INTO persons (id, organization_id, display_name, status, created_at, updated_at) VALUES (?, 'org-c', 'Osoba Testowa', 'active', '2026-12-15T00:00:00.000Z', '2026-12-15T00:00:00.000Z')",
+    ).bind(personId).run();
+    await db.prepare(
+      `INSERT INTO person_facts (id, organization_id, person_id, category, predicate, value_json, normalized_value, sensitivity, assertion_state, status, confidence, source_kind, observed_at, recorded_at, review_after, created_at, updated_at)
+       VALUES (?, 'org-c', ?, 'health', 'condition', '{"secret":"SENSITIVE-VALUE-XYZ"}', '', 'sensitive', 'asserted', 'active', 0.9, 'explicit_statement', '2026-06-01T00:00:00.000Z', '2026-06-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z', '2026-06-01T00:00:00.000Z', '2026-06-01T00:00:00.000Z')`,
+    ).bind(crypto.randomUUID(), personId).run();
+    for (const [fp, occ] of [['fp-dream-low', 2], ['fp-dream-high', 3]] as const) {
+      await db.prepare(
+        `INSERT INTO failures (id, org_id, fingerprint, agent_id, step_key, strategy_key, kind, error_class, error_template, context_json, occurrences, first_seen_at, last_seen_at)
+         VALUES (?, 'org-c', ?, 'RESEARCH', 'probe', 'dream-strategy', 'provider', 'http_500', 'HTTP 500 from {}', '{}', ?, '2026-12-10T00:00:00.000Z', '2026-12-15T00:00:00.000Z')`,
+      ).bind(crypto.randomUUID(), fp, occ).run();
+    }
+    for (let i = 0; i < 5; i++) {
+      const taskId = crypto.randomUUID();
+      await db.prepare(
+        `INSERT INTO brain_tasks (id, organization_id, application_id, api_key_id, contract_version, template_key, template_version, goal, input_json, idempotency_key, created_at, updated_at)
+         VALUES (?, 'org-c', 'legacy-org-c', 'key-c', 'radar-brain/1', 'company-research', 1, 'dream probe', '{}', ?, '2026-12-15T09:00:00.000Z', '2026-12-15T09:00:00.000Z')`,
+      ).bind(taskId, `dream-probe-${i}`).run();
+      await db.prepare(
+        `INSERT INTO brain_forecasts (id, organization_id, application_id, brain_task_id, task_type, outcomes_json, consequences_json, risks_json, forecast_hash, calibration_status, history_sample, status, settled_outcome_key, brier_score, settled_at, created_at)
+         VALUES (?, 'org-c', 'legacy-org-c', ?, 'dream_probe', '[{"key":"success","probability":0.95},{"key":"partial","probability":0.03},{"key":"failure","probability":0.02}]', '{}', '[]', ?, 'insufficient_data', 0, 'settled', 'failure', 0.9, '2026-12-15T10:00:00.000Z', '2026-12-15T09:00:00.000Z')`,
+      ).bind(crypto.randomUUID(), taskId, `hash-${i}`).run();
+    }
+    const watchId = crypto.randomUUID();
+    await db.prepare(
+      "INSERT INTO watch_targets (id, organization_id, type, target_ref, title, schedule_minutes, significance_threshold, status, next_run_at, created_at) VALUES (?, 'org-c', 'rss', 'http://fixture.local/feed.xml', 'Dream watch', 60, 0, 'active', '2026-12-16T00:00:00.000Z', '2026-12-15T00:00:00.000Z')",
+    ).bind(watchId).run();
+    await db.prepare(
+      "INSERT INTO alerts (id, watch_id, organization_id, change_type, diff, dedupe_key, status, created_at) VALUES (?, ?, 'org-c', 'content_changed', '{}', 'dream-dedupe-1', 'new', '2026-12-16T00:00:00.000Z')",
+    ).bind(crypto.randomUUID(), watchId).run();
+
+    const first = await runDreamsNight(envDream(), { now: NIGHT });
+    expect(first.status).toBe('completed');
+    expect(first.mode).toBe('inline_fallback');
+    const runC = first.runs.find((r) => r.organization_id === 'org-c');
+    expect(runC?.run_status).toBe('done');
+    const second = await runDreamsNight(envDream(), { now: NIGHT });
+    expect(second.status).toBe('completed');
+    const runCount = await db.prepare("SELECT COUNT(*) AS n FROM dream_runs WHERE organization_id = 'org-c' AND run_date = '2026-12-16'").first<{ n: number }>();
+    expect(runCount?.n).toBe(1);
+
+    const items = await api('/v1/dreams/items?status=proposed', KEY_C);
+    expect(items.status).toBe(200);
+    const kinds = new Set(((items.body['data'] as Record<string, unknown>)['items'] as Record<string, unknown>[]).map((i) => i['kind']));
+    expect(kinds.has('memory_conflict')).toBe(true);
+    expect(kinds.has('memory_duplicate')).toBe(true);
+    expect(kinds.has('person_fact_stale')).toBe(true);
+    expect(kinds.has('learning_candidate')).toBe(true);
+    expect(kinds.has('forecast_review')).toBe(true);
+    const allItems = (items.body['data'] as Record<string, unknown>)['items'] as Record<string, unknown>[];
+    // The below-threshold failure cluster (2 occurrences) produced NO candidate.
+    expect(allItems.filter((i) => i['kind'] === 'learning_candidate').length).toBe(1);
+    // The sensitive fact: the proposal carries ids and category ONLY.
+    const personItem = allItems.find((i) => i['kind'] === 'person_fact_stale')!;
+    const detail = personItem['detail'] as Record<string, unknown>;
+    expect(detail['category']).toBe('health');
+    expect(detail['person_id']).toBe(personId);
+    expect(detail['predicate']).toBeUndefined();
+    expect(JSON.stringify(personItem)).not.toContain('SENSITIVE-VALUE-XYZ');
+    // Memory is untouched by the run: proposals only.
+    const memAfter = await db.prepare('SELECT status FROM brain_memories WHERE id = ?').bind(memId).first<{ status: string }>();
+    expect(memAfter?.status).toBe('contested');
+    // The brief exists and counts proposals.
+    const brief = await api('/v1/dreams/briefs/latest', KEY_C);
+    expect(brief.status).toBe(200);
+    const briefBody = (brief.body['data'] as Record<string, unknown>)['brief'] as Record<string, unknown>;
+    orgCBriefId = String(briefBody['id']);
+    expect(briefBody['brief_date']).toBe('2026-12-16');
+    expect((briefBody['body'] as Record<string, unknown>)['proposals_total'] as number).toBeGreaterThanOrEqual(5);
+  }, 120_000);
+
+  it('section cap settles the section as truncated with the run truncated, never silently cut', async () => {
+    for (let i = 0; i < 8; i++) {
+      await db.prepare(
+        "INSERT INTO brain_memories (id, organization_id, kind, subject_key, content_json, confidence, status, source_kind, created_at, updated_at) VALUES (?, 'org-c', 'note', ?, '{\"v\":2}', 0.5, 'contested', 'test', '2026-12-16T00:00:00.000Z', '2026-12-16T00:00:00.000Z')",
+      ).bind(crypto.randomUUID(), `cap-${i}`).run();
+    }
+    const night = await runDreamsNight(envDream(), { now: NIGHT2, rowCap: 3 });
+    const runC = night.runs.find((r) => r.organization_id === 'org-c');
+    expect(runC?.run_status).toBe('truncated');
+    const runs = await api('/v1/dreams/runs', KEY_C);
+    const run2 = ((runs.body['data'] as Record<string, unknown>)['items'] as Record<string, unknown>[]).find((r) => r['run_date'] === '2026-12-17')!;
+    expect((run2['sections'] as Record<string, Record<string, unknown>>)['memory']!['status']).toBe('truncated');
+  }, 120_000);
+
+  it('a failing section settles as failed and the run still completes (queue chunk path included)', async () => {
+    const runId = crypto.randomUUID();
+    await db.prepare(
+      "INSERT INTO dream_runs (id, organization_id, run_date, status, started_at, sections_json, created_at) VALUES (?, 'org-c', '2026-12-19', 'running', '2026-12-19T01:30:00.000Z', '{}', '2026-12-19T01:30:00.000Z')",
+    ).bind(runId).run();
+    // One chunk through the REAL core-events consumer handler.
+    const fakeBatch = (messages: CoreEventMessage[]): MessageBatch<CoreEventMessage> =>
+      ({
+        queue: 'core-events-queue',
+        messages: messages.map((body) => ({ id: 't', timestamp: new Date(), attempts: 1, body, ack: () => undefined, retry: () => undefined })),
+      }) as unknown as MessageBatch<CoreEventMessage>;
+    await handleCoreEventsBatch(envDream(), fakeBatch([{ kind: 'dream_chunk', organization_id: 'org-c', run_id: runId, section: 'alerts' }]));
+    let run = await db.prepare('SELECT sections_json FROM dream_runs WHERE id = ?').bind(runId).first<{ sections_json: string }>();
+    expect((JSON.parse(run!.sections_json) as Record<string, Record<string, unknown>>)['alerts']!['status']).toBe('ok');
+    // A sabotaged DB whose prepare() throws on person_facts: the
+    // people section must settle 'failed', not kill the run.
+    const badDb = new Proxy(db, {
+      get(target, prop) {
+        if (prop === 'prepare') {
+          return (sql: string) => {
+            if (sql.includes('person_facts')) throw new Error('sabotaged fixture');
+            return (target as unknown as D1Database).prepare(sql);
+          };
+        }
+        const value = (target as unknown as Record<string, unknown>)[prop as string];
+        return typeof value === 'function' ? (value as (...a: unknown[]) => unknown).bind(target) : value;
+      },
+    }) as unknown as D1Database;
+    const failed = await processDreamChunk({ ...envDream(), DB: badDb } as Env, { organizationId: 'org-c', runId, section: 'people', now: NIGHT });
+    expect(failed.status).toBe('failed');
+    for (const section of ['memory', 'failures', 'forecasts', 'budgets', 'integrations', 'audit', 'retention'] as const) {
+      await processDreamChunk(envDream(), { organizationId: 'org-c', runId, section, now: NIGHT });
+    }
+    run = await db.prepare('SELECT sections_json, status FROM dream_runs WHERE id = ?').bind(runId).first<{ sections_json: string; status: string }>();
+    const sections = JSON.parse(run!.sections_json) as Record<string, Record<string, unknown>>;
+    expect(sections['people']!['status']).toBe('failed');
+    expect(run!.status).toBe('done');
+  }, 120_000);
+
+  it('decide: accept/reject are audited decisions that execute nothing; cross-org is 404', async () => {
+    const items = await api('/v1/dreams/items?status=proposed', KEY_C);
+    const list = (items.body['data'] as Record<string, unknown>)['items'] as Record<string, unknown>[];
+    const conflict = list.find((i) => i['kind'] === 'memory_conflict')!;
+    const accepted = await api(`/v1/dreams/items/${conflict['id']}/decide`, KEY_C, {
+      method: 'POST',
+      body: JSON.stringify({ decision: 'accept' }),
+    });
+    expect(accepted.status).toBe(200);
+    const data = accepted.body['data'] as Record<string, unknown>;
+    expect((data['item'] as Record<string, unknown>)['status']).toBe('accepted');
+    expect(data['executed']).toBe(false);
+    // Nothing executed: the contested memory is still contested.
+    const still = await db.prepare("SELECT COUNT(*) AS n FROM brain_memories WHERE organization_id = 'org-c' AND status = 'contested'").first<{ n: number }>();
+    expect(still?.n).toBeGreaterThanOrEqual(1);
+    const audit = await db.prepare("SELECT COUNT(*) AS n FROM audit_logs WHERE organization_id = 'org-c' AND action = 'dreams.item_decided'").first<{ n: number }>();
+    expect(audit?.n).toBeGreaterThanOrEqual(1);
+    const again = await api(`/v1/dreams/items/${conflict['id']}/decide`, KEY_C, {
+      method: 'POST',
+      body: JSON.stringify({ decision: 'reject' }),
+    });
+    expect(again.status).toBe(409);
+    const foreign = await api(`/v1/dreams/items/${conflict['id']}/decide`, KEY_D, {
+      method: 'POST',
+      body: JSON.stringify({ decision: 'accept' }),
+    });
+    expect(foreign.status).toBe(404);
+  }, 60_000);
+
+  it('isolation: another organization sees neither runs nor briefs of org-c', async () => {
+    const runsD = await api('/v1/dreams/runs', KEY_D);
+    const ids = ((runsD.body['data'] as Record<string, unknown>)['items'] as Record<string, unknown>[]).map((r) => r['id']);
+    const runC = await db.prepare("SELECT id FROM dream_runs WHERE organization_id = 'org-c' AND run_date = '2026-12-16'").first<{ id: string }>();
+    expect(ids).not.toContain(runC?.id);
+    const foreignRead = await api(`/v1/dreams/briefs/${orgCBriefId}/read`, KEY_D, { method: 'POST', body: '{}' });
+    expect(foreignRead.status).toBe(404);
+  }, 60_000);
+
+  it('morning brief: nothing before 07:00 Warsaw, push_unconfigured without VAPID, then a generic encrypted push', async () => {
+    const early = await dispatchMorningBriefs(envDream(), new Date('2026-12-16T05:30:00.000Z')); // 06:30 Warsaw
+    expect(early.sent).toBe(0);
+    expect(early.reason).toBe('before_07_warsaw');
+    const noVapid = await dispatchMorningBriefs(envDream(), new Date('2026-12-16T07:30:00.000Z')); // 08:30 Warsaw
+    expect(noVapid.unconfigured).toBeGreaterThanOrEqual(1);
+    let brief = await db.prepare('SELECT status FROM morning_briefs WHERE id = ?').bind(orgCBriefId).first<{ status: string }>();
+    expect(brief?.status).toBe('push_unconfigured');
+
+    const keyRow = await db.prepare("SELECT id FROM api_keys WHERE organization_id = 'org-c' LIMIT 1").first<{ id: string }>();
+    await db.prepare(
+      `INSERT INTO push_subscriptions (id, organization_id, api_key_id, endpoint, p256dh_key, auth_key, user_agent, created_at, updated_at)
+       VALUES (?, 'org-c', ?, ?, ?, ?, 'vitest-cf9', '2026-12-16T07:00:00.000Z', '2026-12-16T07:00:00.000Z')`,
+    ).bind(crypto.randomUUID(), keyRow!.id, `${fixtureBase}/push/brief-device`, UA_P256DH, UA_AUTH).run();
+    const envVapid = (): Env =>
+      ({
+        DB: db,
+        ALLOW_PRIVATE_TARGETS: 'true',
+        VAPID_PUBLIC_KEY: VAPID_PUBLIC,
+        VAPID_PRIVATE_KEY_JWK: VAPID_JWK_JSON,
+        VAPID_SUBJECT,
+      }) as unknown as Env;
+    const before = pushRequests.length;
+    const sent = await dispatchMorningBriefs(envVapid(), new Date('2026-12-16T07:35:00.000Z'));
+    expect(sent.sent).toBeGreaterThanOrEqual(1);
+    brief = await db.prepare('SELECT status FROM morning_briefs WHERE id = ?').bind(orgCBriefId).first<{ status: string }>();
+    expect(brief?.status).toBe('pushed');
+    const wire = pushRequests.slice(before).find((r) => r.url === '/push/brief-device');
+    expect(wire).toBeTruthy();
+    const payload = JSON.parse(decryptPushBody(wire!.body)) as Record<string, unknown>;
+    expect(payload['type']).toBe('morning_brief');
+    expect(String(payload['body'])).toContain('poranny brief');
+    // The payload is generic: no brief content, no person data.
+    expect(JSON.stringify(payload)).not.toContain('SENSITIVE-VALUE-XYZ');
+    expect(JSON.stringify(payload)).not.toContain('dream-test');
+    // Claim-then-fan-out: a second dispatch pushes nothing again.
+    const again = await dispatchMorningBriefs(envVapid(), new Date('2026-12-16T07:40:00.000Z'));
+    expect(again.sent).toBe(0);
+  }, 120_000);
+
+  it('Mission Control aggregates the real seeded numbers; an empty organization gets named empty sections', async () => {
+    const missionId = crypto.randomUUID();
+    await db.prepare(
+      `INSERT INTO missions (id, organization_id, template_key, template_version, title, goal, input, status, steps_total, steps_reserved, steps_consumed, budget_day, created_at, updated_at)
+       VALUES (?, 'org-c', NULL, NULL, 'MC probe', 'probe', '{}', 'running', 1, 0, 0, '2026-12-16', '2026-12-16T00:00:00.000Z', '2026-12-16T00:00:00.000Z')`,
+    ).bind(missionId).run();
+    for (const dk of ['mc-finding-1', 'mc-finding-2']) {
+      await db.prepare(
+        `INSERT INTO findings (id, org_id, mission_id, agent_id, kind, title, severity, dedupe_key, evidence_json, status, created_at, updated_at)
+         VALUES (?, 'org-c', ?, 'RESEARCH', 'note', 'mc finding', 'low', ?, '[]', 'proposed', '2026-12-16T00:00:00.000Z', '2026-12-16T00:00:00.000Z')`,
+      ).bind(crypto.randomUUID(), missionId, dk).run();
+    }
+    await api('/v1/core/agents', KEY_C, { method: 'POST', body: JSON.stringify({ label: 'Agent C1' }) });
+    const mc = await api('/v1/mission-control', KEY_C);
+    expect(mc.status).toBe(200);
+    const pyramid = mc.body['pyramid'] as Record<string, unknown>;
+    expect(pyramid['agents_by_tier']).toEqual({ worker: 12, supervisor: 6, coordinator: 3 });
+    expect(pyramid['findings_open']).toBe(2);
+    expect(pyramid['missions_in_progress']).toBe(1);
+    expect((mc.body['forecasts'] as Record<string, unknown>)['settled']).toBe(5);
+    expect((mc.body['watch'] as Record<string, unknown>)['alerts_unread']).toBe(1);
+    expect(((mc.body['core'] as Record<string, unknown>)['minutes'] as Record<string, unknown>)['limit']).toBe(120);
+    expect(((mc.body['dreams'] as Record<string, unknown>)['last_run'] as Record<string, unknown>)['run_date']).toBe('2026-12-19');
+
+    const empty = await api('/v1/mission-control', KEY_E);
+    expect(empty.status).toBe(200);
+    expect((empty.body['pyramid'] as Record<string, unknown>)['has_data']).toBe(false);
+    expect((empty.body['watch'] as Record<string, unknown>)['has_data']).toBe(false);
+    // org-e did get an (empty) night run — it holds an API key — but
+    // it has zero proposals: no false "data" is invented for it.
+    expect(((empty.body['dreams'] as Record<string, unknown>)['last_run'] as Record<string, unknown>)['items_open']).toBe(0);
+    expect((empty.body['forecasts'] as Record<string, unknown>)['has_data']).toBe(false);
+    expect((empty.body['watch'] as Record<string, unknown>)['push_status']).toBe('push_unconfigured');
+  }, 60_000);
+
+  it('serves the full public/ PWA: manifest.json, sw.js skipping /v1 and /api, app.js, style.css', async () => {
+    const worker = await mf.getWorker();
+    const manifestRes = await worker.fetch('http://radar.local/manifest.json');
+    expect(manifestRes.status).toBe(200);
+    const manifest = (await manifestRes.json()) as Record<string, unknown>;
+    expect(manifest['name']).toBe('CORE');
+    expect(manifest['display']).toBe('standalone');
+    expect(manifest['theme_color']).toBe('#0b0e13');
+    const sw = await worker.fetch('http://radar.local/sw.js');
+    const swText = await sw.text();
+    expect(swText).toContain('core-shell');
+    expect(swText).toContain("startsWith('/v1/')");
+    expect(swText).toContain("startsWith('/api/')");
+    const appJs = await worker.fetch('http://radar.local/app.js');
+    expect(appJs.status).toBe(200);
+    const appText = await appJs.text();
+    expect(appText).toContain('speechSynthesis');
+    expect(appText).toContain('wakeLock');
+    expect(appText).toContain('/v1/approvals');
+    expect(appText).toContain('/v1/mission-control');
+    const css = await worker.fetch('http://radar.local/style.css');
+    expect(css.status).toBe(200);
+    expect(await css.text()).toContain('--acc');
+    const home = await worker.fetch('http://radar.local/');
+    const html = await home.text();
+    expect(html).toContain('Mission Control');
+    expect(html).toContain('Potwierdzenia');
+    expect(html).toContain('appKeySel');
+    expect(html).toContain('subjectSel');
+  }, 60_000);
+
+  it('pending approvals: a gated integration parks, approve executes through the gate, reject executes nothing', async () => {
+    const created = await api('/v1/core/integrations', KEY_C, {
+      method: 'POST',
+      body: JSON.stringify({
+        tool_name: 'gated_hook',
+        endpoint_url: `${fixtureBase}/hooks/gated`,
+        method: 'POST',
+        parameters: { type: 'object', properties: {} },
+        requires_approval: true,
+      }),
+    });
+    expect(created.status).toBe(201);
+    expect(created.body['requires_approval']).toBe(true);
+    const integrationId = String(created.body['id']);
+    const echoBefore = hooksEchoCount;
+    const call = await api(`/v1/core/integrations/${integrationId}/call`, KEY_C, {
+      method: 'POST',
+      body: JSON.stringify({ params: { x: 1 } }),
+    });
+    expect(call.status).toBe(202);
+    expect(call.body['mode']).toBe('approval');
+    expect(call.body['status']).toBe('awaiting_approval');
+    expect(hooksEchoCount).toBe(echoBefore);
+    const toolCallId = String(call.body['id']);
+
+    const list = await api('/v1/approvals', KEY_C);
+    expect(list.status).toBe(200);
+    const entry = (list.body['items'] as Record<string, unknown>[]).find((i) => i['tool_call_id'] === toolCallId)!;
+    expect(entry).toBeTruthy();
+    expect(entry['kind']).toBe('integration_call');
+
+    const resolved = await api(`/v1/approvals/${entry['id']}/resolve`, KEY_C, {
+      method: 'POST',
+      body: JSON.stringify({ decision: 'approved' }),
+    });
+    expect(resolved.status).toBe(200);
+    expect(resolved.body['executed']).toBe(true);
+    expect(resolved.body['status']).toBe('executed');
+    expect(hooksEchoCount).toBe(echoBefore + 1);
+    const calls = await api('/v1/core/tool-calls', KEY_C);
+    const settled = (calls.body['items'] as Record<string, unknown>[]).find((c) => c['id'] === toolCallId)!;
+    expect(settled['status']).toBe('completed');
+
+    // Reject path: a second gated call is closed without execution.
+    const call2 = await api(`/v1/core/integrations/${integrationId}/call`, KEY_C, {
+      method: 'POST',
+      body: JSON.stringify({ params: { x: 2 } }),
+    });
+    const toolCall2 = String(call2.body['id']);
+    const list2 = await api('/api/approvals', KEY_C);
+    expect(list2.status).toBe(200);
+    const entry2 = (list2.body['items'] as Record<string, unknown>[]).find((i) => i['tool_call_id'] === toolCall2)!;
+    const rejected = await api(`/api/approvals/${entry2['id']}/resolve`, KEY_C, {
+      method: 'POST',
+      body: JSON.stringify({ decision: 'rejected' }),
+    });
+    expect(rejected.status).toBe(200);
+    expect(rejected.body['executed']).toBe(false);
+    expect(hooksEchoCount).toBe(echoBefore + 1);
+    const calls2 = await api('/v1/core/tool-calls', KEY_C);
+    const settled2 = (calls2.body['items'] as Record<string, unknown>[]).find((c) => c['id'] === toolCall2)!;
+    expect(settled2['status']).toBe('blocked');
+    expect(settled2['error_code']).toBe('approval_rejected');
+    // Cross-org: org-d neither lists nor resolves org-c approvals.
+    const foreignList = await api('/v1/approvals', KEY_D);
+    expect((foreignList.body['items'] as Record<string, unknown>[]).some((i) => i['tool_call_id'] === toolCallId)).toBe(false);
+    const foreignResolve = await api(`/v1/approvals/${entry['id']}/resolve`, KEY_D, {
+      method: 'POST',
+      body: JSON.stringify({ decision: 'approved' }),
+    });
+    expect(foreignResolve.status).toBe(404);
+  }, 60_000);
+
+  it('pending approvals: a mission step resolves through the CF-7 GUARDIAN gate (token issued, draft not sent)', async () => {
+    const created = await api('/v1/missions', KEY_C, {
+      method: 'POST',
+      headers: { 'idempotency-key': 'cf9-approval-mission-1' },
+      body: JSON.stringify({ template: APPROVAL_TEMPLATE, goal: 'cf9 approval probe' }),
+    });
+    expect(created.status).toBe(201);
+    const missionId = String(created.body['id']);
+    const waiting = await waitForMission(missionId, KEY_C, ['waiting_approval', 'done', 'failed']);
+    expect(waiting['status']).toBe('waiting_approval');
+    const list = await api('/v1/approvals', KEY_C);
+    const entry = (list.body['items'] as Record<string, unknown>[]).find((i) => i['kind'] === 'mission_step' && i['mission_id'] === missionId)!;
+    expect(entry).toBeTruthy();
+    const resolved = await api(`/api/approvals/${entry['id']}/resolve`, KEY_C, {
+      method: 'POST',
+      body: JSON.stringify({ decision: 'approved' }),
+    });
+    expect(resolved.status).toBe(200);
+    expect(resolved.body['kind']).toBe('mission_step');
+    // The GUARDIAN gate ran: an approved external_draft carries the
+    // one-time PCAFE execution token, exactly like the mission route.
+    expect((resolved.body['execution_token'] as Record<string, unknown>)['token']).toBeTruthy();
+    const done = await waitForMission(missionId, KEY_C, ['done', 'failed']);
+    expect(done['status']).toBe('done');
+    const send = stepOf(done, 'send');
+    expect(send['decision']).toBe('approved');
+    expect((send['output'] as Record<string, unknown>)['drafted']).toBe(true);
+    expect((send['output'] as Record<string, unknown>)['sent']).toBe(false);
+  }, 90_000);
+
+  it('telephony: telephony_unconfigured until a telephony integration is registered, then real call data only', async () => {
+    const before = await api('/v1/core/telephony', KEY_C);
+    expect(before.status).toBe(200);
+    expect(before.body['status']).toBe('telephony_unconfigured');
+    expect(before.body['recent_calls']).toEqual([]);
+    const created = await api('/v1/core/integrations', KEY_C, {
+      method: 'POST',
+      body: JSON.stringify({
+        tool_name: 'telephony_call_status',
+        endpoint_url: `${fixtureBase}/hooks/tel`,
+        method: 'POST',
+        parameters: { type: 'object', properties: {} },
+      }),
+    });
+    expect(created.status).toBe(201);
+    const after = await api('/v1/core/telephony', KEY_C);
+    expect(after.body['status']).toBe('configured');
+    expect((after.body['integrations'] as unknown[]).length).toBe(1);
+    expect(after.body['recent_calls']).toEqual([]);
+    await api(`/v1/core/integrations/${created.body['id']}/call`, KEY_C, { method: 'POST', body: JSON.stringify({ params: {} }) });
+    const withCall = await api('/v1/core/telephony', KEY_C);
+    const calls = withCall.body['recent_calls'] as Record<string, unknown>[];
+    expect(calls.length).toBe(1);
+    expect(calls[0]!['status']).toBe('completed');
+  }, 60_000);
+});
+
+// ============================================================ CF-12
+// The improvement package: (1) the owner's two-pool minutes model
+// (60 landline + 60 mobile per agent at 99 PLN gross; the add-on
+// pack is at most 300 minutes = 200 mobile + 100 landline for 49
+// PLN gross, two sub-pools consumed AFTER the agent pools, payment
+// still payment_unconfigured/manual), (2) model-driven function
+// calling over the registered integrations, (3) the D1 write
+// governor + DREAMS retention with an audit-chain-safe prune, and
+// (4) the three seeded integration presets.
+describe('CORE CF-12 (improvement package)', () => {
+  const KEY12_A = 'rdr_11110001.secret-core-a-0123456789abcdef01';
+  const KEY12_B = 'rdr_11110002.secret-core-b-0123456789abcdef02';
+  const env12 = (): Env => ({ DB: db, ALLOW_PRIVATE_TARGETS: 'true' }) as unknown as Env;
+
+  async function balance(key: string): Promise<Record<string, any>> {
+    const r = await api('/v1/core/balance', key);
+    expect(r.status).toBe(200);
+    return r.body as Record<string, any>;
+  }
+
+  async function ledgerRows(sessionId: string): Promise<Record<string, unknown>[]> {
+    const { results } = await db
+      .prepare('SELECT pool, call_type, minutes FROM core_minutes_ledger WHERE session_id = ? ORDER BY pool')
+      .bind(sessionId)
+      .all<Record<string, unknown>>();
+    return results;
+  }
+
+  it('minutes pools: charging lands in the session call-type pool; the pools block separately', async () => {
+    const b0 = await balance(KEY12_B);
+    // org-b bought two agents in the CF-11 suite: 2 x (60 + 60).
+    expect(b0['pools']['landline']['agent_limit']).toBe(120);
+    expect(b0['pools']['mobile']['agent_limit']).toBe(120);
+    expect(b0['pools']['landline']['pack_limit']).toBe(0);
+
+    const created = await api('/v1/core/sessions', KEY12_B, { method: 'POST', body: JSON.stringify({ mode: 'text', call_type: 'landline' }) });
+    expect(created.status).toBe(201);
+    expect(created.body['call_type']).toBe('landline');
+    const sessionId = String(created.body['id']);
+    const ended = await api(`/v1/core/sessions/${sessionId}/end`, KEY12_B, { method: 'POST', body: '{}' });
+    expect(ended.status).toBe(200);
+    const rows = await ledgerRows(sessionId);
+    expect(rows.length).toBe(1);
+    expect(rows[0]!['pool']).toBe('agent');
+    expect(rows[0]!['call_type']).toBe('landline');
+    const b1 = await balance(KEY12_B);
+    expect(b1['pools']['landline']['agent_used']).toBe(b0['pools']['landline']['agent_used'] + Number(ended.body['charged_minutes']));
+    expect(b1['pools']['mobile']['used_total']).toBe(b0['pools']['mobile']['used_total']);
+
+    // Exhaust the landline AGENT pool with a fixture ledger row:
+    // landline sessions now 402 (no pack yet), mobile still works.
+    const landPool = (await balance(KEY12_B))['pools']['landline'] as Record<string, number>;
+    const landRemaining = landPool['agent_limit']! - landPool['agent_used']!;
+    await db
+      .prepare("INSERT INTO core_minutes_ledger (id, organization_id, session_id, kind, pool, call_type, minutes, created_at) VALUES (?, 'org-b', 'fake-exhaust-land', 'session_charge', 'agent', 'landline', ?, '2026-12-15T00:00:00.000Z')")
+      .bind(crypto.randomUUID(), landRemaining)
+      .run();
+    const refused = await api('/v1/core/sessions', KEY12_B, { method: 'POST', body: JSON.stringify({ mode: 'text', call_type: 'landline' }) });
+    expect(refused.status).toBe(402);
+    expect((refused.body['error'] as Record<string, unknown>)['code']).toBe('minutes_exhausted');
+    const mobile = await api('/v1/core/sessions', KEY12_B, { method: 'POST', body: JSON.stringify({ mode: 'voice', call_type: 'mobile' }) });
+    expect(mobile.status).toBe(201);
+    await api(`/v1/core/sessions/${String(mobile.body['id'])}/end`, KEY12_B, { method: 'POST', body: '{}' });
+  }, 60_000);
+
+  it('minute pack: 300 = 200 mobile + 100 landline for 49 PLN, consumed after the agent pools, sub-pools enforced separately', async () => {
+    const bought = await api('/v1/core/minute-packs', KEY12_B, { method: 'POST', body: '{}' });
+    expect(bought.status).toBe(201);
+    expect(bought.body['mobile_minutes']).toBe(200);
+    expect(bought.body['landline_minutes']).toBe(100);
+    expect(bought.body['price_pln_gross']).toBe(49);
+    expect(bought.body['payment_status']).toBe('payment_unconfigured');
+    expect((bought.body['payment'] as Record<string, unknown>)['status']).toBe('payment_unconfigured');
+    const b = await balance(KEY12_B);
+    expect(b['packs_active']).toBe(1);
+    expect(b['pools']['landline']['pack_limit']).toBe(100);
+    expect(b['pools']['mobile']['pack_limit']).toBe(200);
+
+    // The landline agent pool is exhausted (previous test): a new
+    // landline session is covered by the PACK pool, and its charge
+    // lands there — never in the agent pool.
+    const created = await api('/v1/core/sessions', KEY12_B, { method: 'POST', body: JSON.stringify({ mode: 'text', call_type: 'landline' }) });
+    expect(created.status).toBe(201);
+    const sessionId = String(created.body['id']);
+    await api(`/v1/core/sessions/${sessionId}/end`, KEY12_B, { method: 'POST', body: '{}' });
+    const rows = await ledgerRows(sessionId);
+    expect(rows.length).toBe(1);
+    expect(rows[0]!['pool']).toBe('pack');
+    expect(rows[0]!['call_type']).toBe('landline');
+
+    // Exhaust BOTH mobile sources (agent pool remainder + the pack
+    // mobile sub-pool of 200): mobile blocks with 402 while the
+    // landline pack sub-pool still has room — sub-pools are separate.
+    const bNow = await balance(KEY12_B);
+    const mobPool = bNow['pools']['mobile'] as Record<string, number>;
+    await db
+      .prepare("INSERT INTO core_minutes_ledger (id, organization_id, session_id, kind, pool, call_type, minutes, created_at) VALUES (?, 'org-b', 'fake-pack-mobile', 'session_charge', 'pack', 'mobile', ?, '2026-12-15T00:00:00.000Z')")
+      .bind(crypto.randomUUID(), mobPool['pack_limit']! - mobPool['pack_used']!)
+      .run();
+    await db
+      .prepare("INSERT INTO core_minutes_ledger (id, organization_id, session_id, kind, pool, call_type, minutes, created_at) VALUES (?, 'org-b', 'fake-agent-mobile', 'session_charge', 'agent', 'mobile', ?, '2026-12-15T00:00:00.000Z')")
+      .bind(crypto.randomUUID(), mobPool['agent_limit']! - mobPool['agent_used']!)
+      .run();
+    const refusedMobile = await api('/v1/core/sessions', KEY12_B, { method: 'POST', body: JSON.stringify({ mode: 'voice', call_type: 'mobile' }) });
+    expect(refusedMobile.status).toBe(402);
+    const landlineOk = await api('/v1/core/sessions', KEY12_B, { method: 'POST', body: JSON.stringify({ mode: 'text', call_type: 'landline' }) });
+    expect(landlineOk.status).toBe(201);
+    await api(`/v1/core/sessions/${String(landlineOk.body['id'])}/end`, KEY12_B, { method: 'POST', body: '{}' });
+
+    // Cleanup of the fixture usage, then: one more agent adds 60+60.
+    await db.prepare("DELETE FROM core_minutes_ledger WHERE session_id IN ('fake-exhaust-land', 'fake-pack-mobile', 'fake-agent-mobile')").run();
+    const before = await balance(KEY12_B);
+    await api('/v1/core/agents', KEY12_B, { method: 'POST', body: JSON.stringify({ label: 'Agent B3' }) });
+    const after = await balance(KEY12_B);
+    expect(after['pools']['landline']['agent_limit']).toBe(before['pools']['landline']['agent_limit'] + 60);
+    expect(after['pools']['mobile']['agent_limit']).toBe(before['pools']['mobile']['agent_limit'] + 60);
+  }, 60_000);
+
+  it('function calling: the model tool_call executes the integration once and the result continues the turn', async () => {
+    const reg = await api('/v1/core/integrations', KEY12_A, {
+      method: 'POST',
+      body: JSON.stringify({
+        tool_name: 'fc_echo',
+        app_key: '*',
+        endpoint_url: `${fixtureBase}/hooks/echo`,
+        method: 'POST',
+        parameters: { type: 'object', properties: { city: { type: 'string' } }, required: ['city'] },
+      }),
+    });
+    expect(reg.status).toBe(201);
+    const session = await api('/v1/core/sessions', KEY12_A, { method: 'POST', body: JSON.stringify({ mode: 'text' }) });
+    expect(session.status).toBe(201);
+    const sid = String(session.body['id']);
+    const hooksBefore = hooksEchoCount;
+    const turn = await api(`/v1/core/sessions/${sid}/turns`, KEY12_A, {
+      method: 'POST',
+      body: JSON.stringify({ text: 'FC_CALL FC_ARGS:{"city":"Gdańsk"}' }),
+    });
+    expect(turn.status).toBe(200);
+    expect(turn.body['reply']).toBe('tool-done-reply');
+    const used = turn.body['tools_used'] as Record<string, unknown>[];
+    expect(used.length).toBe(1);
+    expect(used[0]!['name']).toBe('fc_echo');
+    expect(used[0]!['status']).toBe('completed');
+    expect(hooksEchoCount).toBe(hooksBefore + 1);
+
+    // Invalid parameters: no wire call at all, the model still gets
+    // a (failed) tool result and finishes the turn.
+    const bad = await api(`/v1/core/sessions/${sid}/turns`, KEY12_A, {
+      method: 'POST',
+      body: JSON.stringify({ text: 'FC_CALL FC_ARGS:{}' }),
+    });
+    expect(bad.status).toBe(200);
+    const badUsed = bad.body['tools_used'] as Record<string, unknown>[];
+    expect(badUsed.length).toBe(1);
+    expect(badUsed[0]!['status']).toBe('invalid_params');
+    expect(hooksEchoCount).toBe(hooksBefore + 1);
+    await api(`/v1/core/sessions/${sid}/end`, KEY12_A, { method: 'POST', body: '{}' });
+  }, 60_000);
+
+  it('function calling: requires_approval parks the call in pending_approvals without executing it', async () => {
+    const reg = await api('/v1/core/integrations', KEY12_A, {
+      method: 'POST',
+      body: JSON.stringify({
+        tool_name: 'fc_guard',
+        app_key: '*',
+        endpoint_url: `${fixtureBase}/hooks/echo`,
+        method: 'POST',
+        requires_approval: true,
+        parameters: { type: 'object', properties: { city: { type: 'string' } }, required: ['city'] },
+      }),
+    });
+    expect(reg.status).toBe(201);
+    const session = await api('/v1/core/sessions', KEY12_A, { method: 'POST', body: JSON.stringify({ mode: 'text' }) });
+    const sid = String(session.body['id']);
+    const hooksBefore = hooksEchoCount;
+    const turn = await api(`/v1/core/sessions/${sid}/turns`, KEY12_A, {
+      method: 'POST',
+      body: JSON.stringify({ text: 'FC_CALL:fc_guard FC_ARGS:{"city":"Łódź"}' }),
+    });
+    expect(turn.status).toBe(200);
+    const used = turn.body['tools_used'] as Record<string, unknown>[];
+    expect(used.length).toBe(1);
+    expect(used[0]!['name']).toBe('fc_guard');
+    expect(used[0]!['status']).toBe('awaiting_approval');
+    expect(hooksEchoCount).toBe(hooksBefore);
+    const parked = await db
+      .prepare("SELECT COUNT(*) AS n FROM pending_approvals WHERE organization_id = 'org-a' AND kind = 'integration_call' AND status = 'pending'")
+      .first<{ n: number }>();
+    expect(parked!.n).toBeGreaterThanOrEqual(1);
+    await api(`/v1/core/sessions/${sid}/end`, KEY12_A, { method: 'POST', body: '{}' });
+  }, 60_000);
+
+  it('governor: writes are counted, thresholds audit once per day, and deferrable writes are refused at 100%', async () => {
+    const gEnv = { D1_WRITES_DAILY_LIMIT: '100000' } as unknown as Env;
+    const before = await getWriteBudget(db, gEnv);
+    await recordWrites(db, gEnv, 7);
+    const after = await getWriteBudget(db, gEnv);
+    expect(after.writes).toBe(before.writes + 7);
+    expect(after.limit).toBe(100000);
+
+    // A tiny limit over the same day row: the recorded writes push
+    // the fraction past the 70/90% thresholds, which must land in
+    // the audit chain exactly as governor.write_threshold entries.
+    const auditsBefore = await db.prepare("SELECT COUNT(*) AS n FROM audit_logs WHERE action = 'governor.write_threshold'").first<{ n: number }>();
+    const tEnv = { D1_WRITES_DAILY_LIMIT: '100' } as unknown as Env;
+    await recordWrites(db, tEnv, 10);
+    await recordWrites(db, tEnv, 10);
+    const auditsAfter = await db.prepare("SELECT COUNT(*) AS n FROM audit_logs WHERE action = 'governor.write_threshold'").first<{ n: number }>();
+    expect(auditsAfter!.n).toBeGreaterThan(auditsBefore!.n);
+
+    // At 100% a deferrable write (a watch snapshot) is refused with
+    // the named error — while the refusal itself loses nothing.
+    const wrapped = wrapD1Database(db, { D1_WRITES_DAILY_LIMIT: '100' } as unknown as Env);
+    await expect(
+      wrapped
+        .prepare("INSERT INTO snapshots (id, watch_id, organization_id, content_hash, summary, content, fetched_at) VALUES (?, 'ret-target-x', 'org-a', 'h', '', '', '2026-12-15T00:00:00.000Z')")
+        .bind(crypto.randomUUID())
+        .run(),
+    ).rejects.toBeInstanceOf(GovernorDeferredError);
+  }, 60_000);
+
+  it('retention: old snapshots/turns are pruned, the audit prefix is archived as a segment and the chain still verifies', async () => {
+    await db
+      .prepare("INSERT INTO watch_targets (id, organization_id, type, target_ref, title, schedule_minutes, significance_threshold, status, next_run_at, created_at) VALUES ('ret-target-1', 'org-a', 'rss', 'http://fixture.local/feed.xml', 'Retention target', 60, 0, 'paused', '2026-12-16T00:00:00.000Z', '2026-01-01T00:00:00.000Z')")
+      .run();
+    const snap = async (id: string, fetchedAt: string) =>
+      db.prepare('INSERT INTO snapshots (id, watch_id, organization_id, content_hash, summary, content, fetched_at) VALUES (?, ?, ?, ?, ?, ?, ?)').bind(id, 'ret-target-1', 'org-a', `h-${id}`, '', '', fetchedAt).run();
+    await snap('ret-snap-old-1', '2026-01-05T00:00:00.000Z');
+    await snap('ret-snap-old-2', '2026-02-05T00:00:00.000Z');
+    await snap('ret-snap-new', new Date().toISOString());
+
+    await db
+      .prepare("INSERT INTO core_sessions (id, organization_id, application_id, api_key_id, mode, call_type, status, generation, started_at, ended_at, charged_minutes, created_at, updated_at) VALUES ('ret-session-old', 'org-a', 'app-retention', 'key-retention', 'text', 'landline', 'ended', 0, '2026-01-01T00:00:00.000Z', '2026-01-01T00:05:00.000Z', 5, '2026-01-01T00:00:00.000Z', '2026-01-01T00:05:00.000Z')")
+      .run();
+    await db
+      .prepare("INSERT INTO core_turns (id, session_id, organization_id, role, content, generation, created_at) VALUES ('ret-turn-old', 'ret-session-old', 'org-a', 'user', 'stara wiadomość', 0, '2026-01-01T00:01:00.000Z')")
+      .run();
+
+    // Backdate the four OLDEST audit entries so a verified prefix
+    // exists (created_at is not part of the chain hash).
+    const firstSeqs = await db.prepare('SELECT seq FROM audit_logs ORDER BY seq ASC LIMIT 4').all<{ seq: number }>();
+    expect(firstSeqs.results.length).toBe(4);
+    for (const row of firstSeqs.results) {
+      await db.prepare("UPDATE audit_logs SET created_at = '2026-01-01T00:00:00.000Z' WHERE seq = ?").bind(row.seq).run();
+    }
+
+    const report = await runRetention(env12(), 'org-a');
+    expect(report.snapshots_deleted).toBeGreaterThanOrEqual(2);
+    expect(report.core_turns_deleted).toBeGreaterThanOrEqual(1);
+    expect(report.audit.pruned_entries).toBe(4);
+    expect(report.audit.segment_id).not.toBeNull();
+
+    const goneSnap = await db.prepare("SELECT COUNT(*) AS n FROM snapshots WHERE id IN ('ret-snap-old-1', 'ret-snap-old-2')").first<{ n: number }>();
+    expect(goneSnap!.n).toBe(0);
+    const keptSnap = await db.prepare("SELECT COUNT(*) AS n FROM snapshots WHERE id = 'ret-snap-new'").first<{ n: number }>();
+    expect(keptSnap!.n).toBe(1);
+    const goneTurn = await db.prepare("SELECT COUNT(*) AS n FROM core_turns WHERE id = 'ret-turn-old'").first<{ n: number }>();
+    expect(goneTurn!.n).toBe(0);
+    const segment = await db.prepare('SELECT * FROM audit_archive_segments WHERE id = ?').bind(report.audit.segment_id).first<{ entries: number }>();
+    expect(segment!.entries).toBe(4);
+    const verification = await verifyAuditChain(db);
+    expect(verification.ok).toBe(true);
+  }, 60_000);
+
+  it('presets: seeds exist; activation without required data stays unconfigured and uncallable; ICS parses; CRM mapping renames fields on the wire', async () => {
+    const list = await api('/v1/core/presets', KEY12_A);
+    expect(list.status).toBe(200);
+    const items = list.body['items'] as Record<string, any>[];
+    expect(items.map((i) => i['preset_key']).sort()).toEqual(['calendar_ics', 'crm_generic', 'telephony_status']);
+    const tel = items.find((i) => i['preset_key'] === 'telephony_status')!;
+    expect(tel['required_secrets']).toContain('HALONET_API_TOKEN');
+
+    const telAct = await api('/v1/core/presets/telephony_status/activate', KEY12_A, { method: 'POST', body: '{}' });
+    expect(telAct.status).toBe(201);
+    expect(telAct.body['configuration_status']).toBe('unconfigured');
+    expect(telAct.body['missing_requirements'] as string[]).toContain('HALONET_API_TOKEN');
+    const telIntegration = telAct.body['integration'] as Record<string, unknown>;
+    expect(telIntegration['status']).toBe('unconfigured');
+    const telCall = await api(`/v1/core/integrations/${String(telIntegration['id'])}/call`, KEY12_A, { method: 'POST', body: JSON.stringify({ params: {} }) });
+    expect(telCall.status).toBe(409);
+
+    const calAct = await api('/v1/core/presets/calendar_ics/activate', KEY12_A, {
+      method: 'POST',
+      body: JSON.stringify({ endpoint_url: `${fixtureBase}/hooks/calendar.ics` }),
+    });
+    expect(calAct.status).toBe(201);
+    expect(calAct.body['configuration_status']).toBe('active');
+    const calIntegration = calAct.body['integration'] as Record<string, unknown>;
+    const calCall = await api(`/v1/core/integrations/${String(calIntegration['id'])}/call`, KEY12_A, { method: 'POST', body: JSON.stringify({ params: {} }) });
+    expect(calCall.status).toBe(200);
+    expect(calCall.body['status']).toBe('completed');
+    expect(String(calCall.body['response_excerpt'])).toContain('Spotkanie fixture');
+    expect(String(calCall.body['response_excerpt'])).toContain('Dzień wolny fixture');
+
+    const crmAct = await api('/v1/core/presets/crm_generic/activate', KEY12_A, {
+      method: 'POST',
+      body: JSON.stringify({ endpoint_url: `${fixtureBase}/hooks/crm`, auth_secret_name: 'CRM_API_TOKEN' }),
+    });
+    expect(crmAct.status).toBe(201);
+    expect(crmAct.body['configuration_status']).toBe('active');
+    const crmIntegration = crmAct.body['integration'] as Record<string, unknown>;
+    const crmCall = await api(`/v1/core/integrations/${String(crmIntegration['id'])}/call`, KEY12_A, {
+      method: 'POST',
+      body: JSON.stringify({ params: { name: 'Jan Testowy', email: 'jan@example.test', company: 'Firma Test' } }),
+    });
+    expect(crmCall.status).toBe(200);
+    expect(crmCall.body['status']).toBe('completed');
+    // The preset's config.mapping renames our canonical keys to
+    // the CRM's wire keys: name -> full_name (email/company pass
+    // through per the seeded mapping).
+    expect(hooksLastBody).toContain('"full_name":"Jan Testowy"');
+    expect(hooksLastBody).toContain('"email":"jan@example.test"');
+    expect(hooksLastBody).not.toContain('"name":');
+  }, 60_000);
+});
+
+// ============================================================ CF-13
+// LUMEN — the visual identity layer for the CORE PWA (owner's
+// house style from SALDO: light instead of colour on a graphite
+// base). UI/UX only: no business logic, API or migration changes.
+// The signature is the living brain-signal line, whose shape is a
+// pure function of the real Mission Control aggregate — proven
+// below by evaluating the exact function the browser receives.
+describe('CF-13 LUMEN (visual identity layer)', () => {
+  it('serves the LUMEN shell: signal canvases, light seal, contrast toggle, light-first CSS', async () => {
+    const worker = await mf.getWorker();
+    const home = await worker.fetch('http://radar.local/');
+    const html = await home.text();
+    // The signal line lives in the Command Centre header card and
+    // in Mission Control; seals sit in approvals and DREAMS; the
+    // high-contrast toggle lives in Settings.
+    expect(html).toContain('sigChat');
+    expect(html).toContain('sigMission');
+    expect(html).toContain('sigChatState');
+    expect(html).toContain('apprSeal');
+    expect(html).toContain('dreamSeal');
+    expect(html).toContain('hcChk');
+    const css = await (await worker.fetch('http://radar.local/style.css')).text();
+    expect(css).toContain('--glow');
+    expect(css).toContain('tabular-nums');
+    expect(css).toContain('.seal');
+    expect(css).toContain('alert-glow');
+    expect(css).toContain('prefers-reduced-motion');
+    expect(css).toContain('prefers-contrast');
+    expect(css).toContain('body.hc');
+    const icon = await (await worker.fetch('http://radar.local/icon.svg')).text();
+    expect(icon).toContain('polyline');
+    const sw = await (await worker.fetch('http://radar.local/sw.js')).text();
+    expect(sw).toContain('core-shell-v3-lumen');
+  }, 60_000);
+
+  it('buildSignalShape: seeded Mission Control data draws a real deterministic line; no data stays flat', async () => {
+    const worker = await mf.getWorker();
+    const appText = await (await worker.fetch('http://radar.local/app.js')).text();
+    expect(appText).toContain('buildSignalShape');
+    expect(appText).toContain('refreshSignal');
+    expect(appText).toContain('prefers-reduced-motion');
+    expect(appText).toContain('core_hc');
+    // Evaluate the exact function source shipped to the browser.
+    const begin = appText.indexOf('// LUMEN-SIGNAL-BEGIN');
+    const end = appText.indexOf('// LUMEN-SIGNAL-END');
+    expect(begin).toBeGreaterThan(-1);
+    expect(end).toBeGreaterThan(begin);
+    const src = appText.slice(begin, end);
+    type Shape = { hasData: boolean; points: number[]; activity: number; accuracy: number | null };
+    const buildSignalShape = new Function(`${src}; return buildSignalShape;`)() as (mc: unknown) => Shape;
+
+    const seeded = {
+      pyramid: { has_data: true, missions_in_progress: 2, findings_open: 5, steps_waiting_approval: 1 },
+      forecasts: {
+        has_data: true,
+        open: 3,
+        settled: 12,
+        accuracy: { by_task_type: [{ task_type: 'probe', settled_count: 12, mean_brier_score: 0.1 }] },
+      },
+      core: { has_data: true, sessions_24h: 4 },
+      fortress: { has_data: true },
+      watch: { has_data: false },
+    };
+    const a = buildSignalShape(seeded);
+    expect(a.hasData).toBe(true);
+    expect(a.points).toHaveLength(48);
+    // A real wave, not a flat line, and always inside the canvas.
+    expect(Math.max(...a.points) - Math.min(...a.points)).toBeGreaterThan(0.05);
+    for (const p of a.points) {
+      expect(p).toBeGreaterThanOrEqual(0);
+      expect(p).toBeLessThanOrEqual(1);
+    }
+    expect(a.activity).toBeGreaterThan(0);
+    // Forecast quality feeds the shape: 1 - mean Brier = 0.9.
+    expect(a.accuracy).toBeCloseTo(0.9, 6);
+    // Deterministic: the same aggregate draws the same line.
+    expect(buildSignalShape(seeded)).toEqual(a);
+    // Different activity draws a visibly different line.
+    const calmer = buildSignalShape({ ...seeded, pyramid: { ...seeded.pyramid, missions_in_progress: 0, findings_open: 0 } });
+    expect(calmer.points).not.toEqual(a.points);
+    expect(calmer.activity).toBeLessThan(a.activity);
+
+    // No data anywhere: flat, dim, zero activity — never a fake wave.
+    const empty = buildSignalShape({
+      pyramid: { has_data: false },
+      forecasts: { has_data: false },
+      core: { has_data: false },
+      fortress: { has_data: false },
+      watch: { has_data: false },
+    });
+    expect(empty.hasData).toBe(false);
+    expect(empty.activity).toBe(0);
+    expect(new Set(empty.points).size).toBe(1);
+    expect(empty.points[0]).toBe(0.5);
+    expect(buildSignalShape(null).hasData).toBe(false);
+  }, 60_000);
 });

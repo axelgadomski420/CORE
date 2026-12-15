@@ -107,9 +107,13 @@ binding = "AI"
 
 # WATCH checks: every 15 minutes the scheduled() handler runs due active
 # watch targets (free Cron Triggers: 5 triggers per account, min interval
-# 1 minute — one trigger is enough for the whole slice).
+# 1 minute). CF-9 adds the second trigger for DREAMS: 30 1 * * * UTC
+# starts the nightly consolidation (02:30 Warsaw in winter, 03:30 in
+# summer — the handler re-checks the Europe/Warsaw wall clock and
+# refuses outside 01:00-05:00 local). Morning briefs ride the */15
+# trigger after 07:00 Warsaw; no third trigger exists.
 [triggers]
-crons = ["*/15 * * * *"]
+crons = ["*/15 * * * *", "30 1 * * *"]
 
 [vars]
 # SSRF guard override for LOCAL development/tests only (fixture servers on
@@ -117,7 +121,14 @@ crons = ["*/15 * * * *"]
 # cannot reach private ranges from the edge anyway, and this flag exists
 # solely so Miniflare tests can use a local HTTP fixture server.
 ALLOW_PRIVATE_TARGETS = "false"
-APP_VERSION = "0.11.0-cf11-core"
+APP_VERSION = "0.14.0-cf13-lumen"
+# CF-12 global D1 write governor (src/governor.ts). Default in code:
+# 90000 = the Free plan's 100,000 rows written/day minus a 10% margin.
+# D1_WRITES_DAILY_LIMIT = "90000"
+# CF-12 retention window in days for the DREAMS retention section
+# (watch snapshots, ended-session transcripts, verified audit
+# prefixes). Default in code: 90.
+# RETENTION_DAYS = "90"
 # CF-6 daily Queues operation budget enforced in D1 (queue_budget_days).
 # Default in code: 9000 = the Free plan's 10,000 ops/day minus a 10%
 # margin for redeliveries and other account queue traffic.

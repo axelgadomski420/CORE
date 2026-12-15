@@ -1,4 +1,5 @@
 import { appendAudit, newId, nowIso } from './db.js';
+import { GovernorDeferredError } from './governor.js';
 import {
   fetchBzp,
   fetchDaneGovPl,
@@ -234,7 +235,7 @@ export async function runWatchCheck(env: Env, watchId: string): Promise<WatchChe
     return result;
   } catch (e) {
     const message = e instanceof Error ? e.message : String(e);
-    const code = e instanceof ProviderError ? e.code : undefined;
+    const code = e instanceof ProviderError ? e.code : e instanceof GovernorDeferredError ? e.code : undefined;
     const retryAt = e instanceof ProviderError ? e.retryAt : undefined;
     // A budget/rate-limit refusal must not be retried on the normal
     // schedule into the same exhausted window: next run is the later
@@ -244,10 +245,13 @@ export async function runWatchCheck(env: Env, watchId: string): Promise<WatchChe
       .prepare('UPDATE watch_targets SET last_run_at = ?, last_error = ?, next_run_at = ? WHERE id = ?')
       .bind(nowIso(), message.slice(0, 1000), effectiveNextRun, watchId)
       .run();
-    if (code === 'budget_exhausted') {
+    if (code === 'budget_exhausted' || code === 'd1_write_budget_exhausted') {
       // CF-4: a skipped check is an auditable event, not a silent
       // no-op — the owner must be able to see that monitoring paused
       // itself to protect the upstream quota, and when it resumes.
+      // CF-12: the same applies when the D1 write governor defers
+      // the snapshot write at 100% of the daily write pool — the
+      // cycle skips, the target reschedules, nothing is lost.
       await appendAudit(db, {
         organizationId: watch.organization_id,
         actorType: 'system',
