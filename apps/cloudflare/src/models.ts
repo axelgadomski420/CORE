@@ -1,0 +1,605 @@
+import { appendAudit, newId, nowIso } from './db.js';
+import { sha256Hex } from './util.js';
+import { escalateTier, getContract, type PyramidTier } from './agents.js';
+import { checkModelAntiRepeat, recordModelFailure, type ModelErrorClass } from './learning.js';
+
+/**
+ * CF-7 model plane (design §4.4/§4.7).
+ *
+ * Tracks:
+ *  - `workers-ai` — the free platform track: Cloudflare Workers AI on
+ *    the AI binding, tier-mapped to the three Llama 3.1 8B variants.
+ *    The binding cannot exist in Miniflare, so this adapter is
+ *    UNVERIFIED LIVE by construction: the production binding code is
+ *    complete and `CF_TEST_MODE` substitutes a deterministic fake
+ *    implementing the SAME interface in tests. Nothing in this module
+ *    ever pretends a fake response is a live one.
+ *  - `meta-muse` — the paid track (decision 2026-12-14: key later,
+ *    budget 0). Mirrors the monolith: unconfigured without a key,
+ *    Contributor models blocked globally (they train on content),
+ *    confidential data forbidden, and a 0 USD budget blocks every
+ *    call with `blocked_policy`.
+ *
+ * Gates around every call, in order (design §4.4):
+ *  1. adapter/model configured (else blocked/no_provider or
+ *     unconfigured — honest, never faked);
+ *  2. Failure Memory anti-repeat for this (provider, model) pair;
+ *  3. model policy: unregistered = denied; `confidential` requires an
+ *     approved model with a DPA, and free models are never approved
+ *     for it;
+ *  4. neuron budget for the tier — reserved BEFORE the call with the
+ *     contract's per-call cap, settled after with the real usage;
+ *     the reserve layer (5% of the daily pool) serves only the
+ *     coordinator and only for verification/escalation;
+ *  5. the call itself — and its failures go into Failure Memory with
+ *     the model fingerprint, so a model that keeps failing is
+ *     blocked by the same anti-repeat as everything else.
+ *
+ * The ledger (model_calls) records counts and hashes only — never
+ * prompt content (monolith Stage 6 rule, kept).
+ */
+
+export type DataClass = 'public' | 'confidential';
+
+export interface ModelRequest {
+  prompt: string;
+  maxOutputTokens?: number;
+}
+
+export interface ModelResponse {
+  text: string;
+  usage: { inputTokens: number; outputTokens: number; neurons: number };
+}
+
+export interface ModelAdapter {
+  readonly provider: string;
+  readonly configured: boolean;
+  readonly unverifiedLive: boolean;
+  complete(request: ModelRequest): Promise<ModelResponse>;
+}
+
+/** Neuron pricing (neurons per 1M tokens) — verified against the
+ * Cloudflare Workers AI pricing page on 2026-12-15 (same figures the
+ * design used, §4.7). */
+export const WORKERS_AI_MODELS: Record<PyramidTier, { id: string; inNeuronsPerM: number; outNeuronsPerM: number }> = {
+  worker: { id: '@cf/meta/llama-3.1-8b-instruct-fp8-fast', inNeuronsPerM: 4119, outNeuronsPerM: 34868 },
+  supervisor: { id: '@cf/meta/llama-3.1-8b-instruct-fp8', inNeuronsPerM: 13778, outNeuronsPerM: 26128 },
+  coordinator: { id: '@cf/meta/llama-3.1-8b-instruct', inNeuronsPerM: 25608, outNeuronsPerM: 75147 },
+};
+
+export function neuronsFor(modelId: string, inputTokens: number, outputTokens: number): number {
+  const entry = Object.values(WORKERS_AI_MODELS).find((m) => m.id === modelId);
+  if (!entry) return Math.ceil((inputTokens + outputTokens) * 10);
+  return Math.ceil((inputTokens * entry.inNeuronsPerM + outputTokens * entry.outNeuronsPerM) / 1_000_000);
+}
+
+export function estimateTokens(text: string): number {
+  return Math.max(1, Math.ceil(text.length / 4));
+}
+
+// ------------------------------------------------------------ adapters
+interface AiBindingLike {
+  run(model: string, inputs: Record<string, unknown>): Promise<unknown>;
+}
+
+/** Production adapter over the Workers AI binding. unverifiedLive is
+ * TRUE until a real post-deploy call is recorded (design §4.4): the
+ * code path is complete, but no live call has ever been observed from
+ * this edition, and this module never claims otherwise. */
+export class WorkersAiAdapter implements ModelAdapter {
+  readonly provider = 'workers-ai';
+  readonly unverifiedLive = true;
+  constructor(
+    private readonly ai: AiBindingLike | undefined,
+    private readonly modelId: string,
+  ) {}
+  get configured(): boolean {
+    return Boolean(this.ai);
+  }
+  async complete(request: ModelRequest): Promise<ModelResponse> {
+    if (!this.ai) throw new Error('Workers AI binding (AI) is not bound in this environment');
+    const out = (await this.ai.run(this.modelId, {
+      messages: [{ role: 'user', content: request.prompt }],
+      max_tokens: request.maxOutputTokens ?? 512,
+    })) as { response?: unknown; usage?: { prompt_tokens?: number; completion_tokens?: number } };
+    const text = typeof out?.response === 'string' ? out.response : '';
+    const inputTokens = out?.usage?.prompt_tokens ?? estimateTokens(request.prompt);
+    const outputTokens = out?.usage?.completion_tokens ?? estimateTokens(text);
+    return { text, usage: { inputTokens, outputTokens, neurons: neuronsFor(this.modelId, inputTokens, outputTokens) } };
+  }
+}
+
+/**
+ * Deterministic fake implementing the SAME adapter interface, used
+ * only under CF_TEST_MODE (tests) — Miniflare has no Workers AI.
+ * Behaviour is driven by prompt markers so tests can script outcomes
+ * honestly (the marker is test scaffolding, not product behaviour):
+ *  - prompt containing `FAIL:provider` -> throws (provider failure);
+ *  - a verification prompt (starts with `VERIFY_CLAIM:`) answers
+ *    `VERDICT:PASS`, or `VERDICT:FAIL` when the prompt also contains
+ *    the `FORCE_FAIL` marker (the engine embeds the step input in the
+ *    verification prompt, so a test forces rejection through input);
+ *  - otherwise the text is `fake:<model>:<prompt-hash-prefix>` — a
+ *    reproducible, clearly-fake completion.
+ */
+export class FakeModelAdapter implements ModelAdapter {
+  readonly provider: string;
+  readonly unverifiedLive = false;
+  readonly configured = true;
+  constructor(
+    provider: string,
+    private readonly modelId: string,
+  ) {
+    this.provider = provider;
+  }
+  async complete(request: ModelRequest): Promise<ModelResponse> {
+    if (request.prompt.includes('FAIL:provider')) {
+      throw new Error('fake provider failure (test marker)');
+    }
+    const hash = await sha256Hex(request.prompt);
+    const text = request.prompt.startsWith('VERIFY_CLAIM:')
+      ? request.prompt.includes('FORCE_FAIL')
+        ? 'VERDICT:FAIL'
+        : 'VERDICT:PASS'
+      : `fake:${this.modelId}:${hash.slice(0, 12)}`;
+    const inputTokens = estimateTokens(request.prompt);
+    const outputTokens = estimateTokens(text);
+    return {
+      text,
+      usage: { inputTokens, outputTokens, neurons: neuronsFor(this.modelId, inputTokens, outputTokens) },
+    };
+  }
+}
+
+/** Meta Model API slot — mirrors the monolith's meta-muse adapter:
+ * the same endpoint shape, Contributor models blocked globally, and
+ * an honest unconfigured state without a key. */
+export const META_MUSE_MODELS: Record<PyramidTier, string> = {
+  worker: 'muse-ember-1.1',
+  supervisor: 'muse-spark-1.3',
+  coordinator: 'muse-wonder-1.0',
+};
+const CONTRIBUTOR_BLOCKED = /contributor/i;
+
+export class MetaMuseAdapter implements ModelAdapter {
+  readonly provider = 'meta-muse';
+  readonly unverifiedLive = true;
+  constructor(
+    private readonly apiKey: string | undefined,
+    private readonly modelId: string,
+  ) {}
+  get configured(): boolean {
+    return Boolean(this.apiKey) && !CONTRIBUTOR_BLOCKED.test(this.modelId);
+  }
+  async complete(request: ModelRequest): Promise<ModelResponse> {
+    if (CONTRIBUTOR_BLOCKED.test(this.modelId)) {
+      throw new Error(`Contributor model '${this.modelId}' is blocked globally: it trains on content`);
+    }
+    if (!this.apiKey) throw new Error('Meta Model API key is not configured (owner decision 2026-12-14: key later)');
+    const res = await fetch('https://api.meta.ai/v1/chat/completions', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${this.apiKey}` },
+      body: JSON.stringify({
+        model: this.modelId,
+        messages: [{ role: 'user', content: request.prompt }],
+        max_tokens: request.maxOutputTokens ?? 512,
+      }),
+    });
+    if (!res.ok) throw new Error(`Meta Model API HTTP ${res.status}`);
+    const json = (await res.json()) as {
+      choices?: { message?: { content?: string } }[];
+      usage?: { prompt_tokens?: number; completion_tokens?: number };
+    };
+    const text = json.choices?.[0]?.message?.content ?? '';
+    const inputTokens = json.usage?.prompt_tokens ?? estimateTokens(request.prompt);
+    const outputTokens = json.usage?.completion_tokens ?? estimateTokens(text);
+    // Paid track: neurons do not apply; the USD budget gate is what
+    // stops calls (budget 0 by owner decision). usage.neurons is 0.
+    return { text, usage: { inputTokens, outputTokens, neurons: 0 } };
+  }
+}
+
+// ------------------------------------------------------------ environment + policies
+export interface ModelEnv {
+  AI?: AiBindingLike;
+  CF_TEST_MODE?: string;
+  META_MODEL_API_KEY?: string;
+  META_MUSE_BUDGET_USD?: string;
+  WORKERS_AI_NEURONS_DAILY_LIMIT?: string;
+}
+
+export const DEFAULT_NEURONS_DAILY = 10_000;
+/** Tier shares of the daily neuron pool (design §4.4): 50/30/15/5. */
+export const TIER_SHARES: Record<string, number> = { worker: 0.5, supervisor: 0.3, coordinator: 0.15, reserve: 0.05 };
+
+export function neuronPool(env: ModelEnv): number {
+  const n = Number(env.WORKERS_AI_NEURONS_DAILY_LIMIT);
+  return Number.isFinite(n) && n > 0 ? Math.floor(n) : DEFAULT_NEURONS_DAILY;
+}
+
+export function tierBudget(env: ModelEnv, tier: string): number {
+  return Math.floor(neuronPool(env) * (TIER_SHARES[tier] ?? 0));
+}
+
+interface PolicyRow {
+  org_id: string;
+  provider: string;
+  model: string;
+  data_class: string;
+  decision: string;
+  dpa_ref: string | null;
+}
+
+/** Seed the platform-default policies for an organization (design
+ * §4.4: the seed approves NOTHING for confidential data). Policies
+ * are per-organization rows in D1; the defaults are inserted once
+ * (INSERT OR IGNORE), and an operator may tighten them per org —
+ * loosening confidential access requires an approved row WITH a DPA
+ * reference, which only an operator can write.
+ *  - workers-ai (free platform track): public approved (the prompt
+ *    is the caller's own text; the platform processes no stored user
+ *    data), confidential DENIED — free models are never approved for
+ *    confidential data (RADAR monolith rule);
+ *  - meta-muse (paid track): denied for both classes until the
+ *    operator approves it (and the key/budget gates pass). */
+export async function ensureModelPolicies(db: D1Database, orgId: string): Promise<void> {
+  const rows: [string, string, string, string][] = [];
+  for (const m of Object.values(WORKERS_AI_MODELS)) {
+    rows.push(['workers-ai', m.id, 'public', 'approved']);
+    rows.push(['workers-ai', m.id, 'confidential', 'denied']);
+  }
+  for (const m of Object.values(META_MUSE_MODELS)) {
+    rows.push(['meta-muse', m, 'public', 'denied']);
+    rows.push(['meta-muse', m, 'confidential', 'denied']);
+  }
+  await db.batch(
+    rows.map(([provider, model, dataClass, decision]) =>
+      db
+        .prepare(
+          'INSERT OR IGNORE INTO model_policies (org_id, provider, model, data_class, decision, dpa_ref) VALUES (?, ?, ?, ?, ?, NULL)',
+        )
+        .bind(orgId, provider, model, dataClass, decision),
+    ),
+  );
+}
+
+async function loadPolicy(
+  db: D1Database,
+  orgId: string,
+  provider: string,
+  model: string,
+  dataClass: DataClass,
+): Promise<PolicyRow | null> {
+  return db
+    .prepare('SELECT * FROM model_policies WHERE org_id = ? AND provider = ? AND model = ? AND data_class = ?')
+    .bind(orgId, provider, model, dataClass)
+    .first<PolicyRow>();
+}
+
+/** Policy gate (design §4.4): unregistered = denied. `confidential`
+ * requires an approved decision AND a DPA reference on the row. */
+export function policyVerdict(policy: PolicyRow | null, dataClass: DataClass): { allowed: boolean; reason: string } {
+  if (!policy) return { allowed: false, reason: 'model_not_registered: no policy row for this model and data class — registration is the operator\u2019s explicit act' };
+  if (policy.decision !== 'approved') return { allowed: false, reason: `policy decision for this model and ${dataClass} data is 'denied'` };
+  if (dataClass === 'confidential' && !policy.dpa_ref) {
+    return { allowed: false, reason: 'confidential data requires a DPA reference on the policy row; none is recorded' };
+  }
+  return { allowed: true, reason: 'approved by policy' };
+}
+
+// ------------------------------------------------------------ neuron budget
+export function utcDay(now = new Date()): string {
+  return now.toISOString().slice(0, 10);
+}
+
+async function reserveNeurons(
+  db: D1Database,
+  env: ModelEnv,
+  tier: PyramidTier,
+  amount: number,
+): Promise<{ ok: boolean; sourceTier: string | null }> {
+  const day = utcDay();
+  const now = nowIso();
+  const tryTier = async (t: string, budget: number): Promise<boolean> => {
+    await db
+      .prepare(
+        `INSERT INTO ai_budget_days (day, tier, reserved_neurons, used_neurons, updated_at)
+         VALUES (?, ?, 0, 0, ?) ON CONFLICT (day, tier) DO NOTHING`,
+      )
+      .bind(day, t, now)
+      .run();
+    const res = await db
+      .prepare(
+        'UPDATE ai_budget_days SET reserved_neurons = reserved_neurons + ?, updated_at = ? WHERE day = ? AND tier = ? AND reserved_neurons + used_neurons + ? <= ?',
+      )
+      .bind(amount, now, day, t, amount, budget)
+      .run();
+    return (res.meta.changes ?? 0) > 0;
+  };
+  if (await tryTier(tier, tierBudget(env, tier))) return { ok: true, sourceTier: tier };
+  // The reserve layer serves ONLY the coordinator and ONLY for
+  // verification/escalation (design §4.4).
+  if (tier === 'coordinator' && (await tryTier('reserve', tierBudget(env, 'reserve')))) {
+    return { ok: true, sourceTier: 'reserve' };
+  }
+  return { ok: false, sourceTier: null };
+}
+
+async function settleNeurons(
+  db: D1Database,
+  sourceTier: string,
+  reserved: number,
+  used: number,
+): Promise<void> {
+  const day = utcDay();
+  await db
+    .prepare(
+      'UPDATE ai_budget_days SET reserved_neurons = MAX(0, reserved_neurons - ?), used_neurons = used_neurons + ?, updated_at = ? WHERE day = ? AND tier = ?',
+    )
+    .bind(reserved, used, nowIso(), day, sourceTier)
+    .run();
+}
+
+export interface AiUsageRow {
+  tier: string;
+  budget_neurons: number;
+  reserved_neurons: number;
+  used_neurons: number;
+}
+
+export async function aiUsage(db: D1Database, env: ModelEnv): Promise<{ day: string; pool: number; tiers: AiUsageRow[] }> {
+  const day = utcDay();
+  const { results } = await db
+    .prepare('SELECT tier, reserved_neurons, used_neurons FROM ai_budget_days WHERE day = ?')
+    .bind(day)
+    .all<{ tier: string; reserved_neurons: number; used_neurons: number }>();
+  const byTier = new Map(results.map((r) => [r.tier, r]));
+  const tiers = ['worker', 'supervisor', 'coordinator', 'reserve'].map((tier) => ({
+    tier,
+    budget_neurons: tierBudget(env, tier),
+    reserved_neurons: byTier.get(tier)?.reserved_neurons ?? 0,
+    used_neurons: byTier.get(tier)?.used_neurons ?? 0,
+  }));
+  return { day, pool: neuronPool(env), tiers };
+}
+
+// ------------------------------------------------------------ the gated model step
+export interface ModelStepResult {
+  status: 'completed' | 'blocked' | 'failed';
+  provider?: string;
+  model?: string;
+  tier?: PyramidTier;
+  text?: string;
+  output?: Record<string, unknown>;
+  error?: string;
+  failureId?: string;
+  escalatedTo?: PyramidTier | null;
+}
+
+function classifyModelError(err: unknown): ModelErrorClass {
+  const msg = err instanceof Error ? err.message : String(err);
+  if (/timeout|timed out|deadline/i.test(msg)) return 'timeout';
+  if (/unavailable|network|fetch failed|HTTP 5\d\d/i.test(msg)) return 'provider_unavailable';
+  return 'provider_error';
+}
+
+export async function runModelStep(
+  db: D1Database,
+  env: ModelEnv,
+  input: {
+    organizationId: string;
+    missionId: string;
+    stepId: string;
+    agentId: string;
+    tier: PyramidTier;
+    prompt: string;
+    dataClass: DataClass;
+    track?: 'workers-ai' | 'meta-muse';
+    /** Verification call: the result must be checked by the NEXT
+     * tier up (producer != verifier, design §4.7). */
+    forVerification?: boolean;
+  },
+): Promise<ModelStepResult> {
+  const track = input.track ?? 'workers-ai';
+  const tier = input.tier;
+  const modelId =
+    track === 'workers-ai' ? WORKERS_AI_MODELS[tier].id : META_MUSE_MODELS[tier];
+  const testMode = env.CF_TEST_MODE === '1';
+  const adapter: ModelAdapter =
+    track === 'workers-ai'
+      ? testMode
+        ? new FakeModelAdapter('workers-ai', modelId)
+        : new WorkersAiAdapter(env.AI, modelId)
+      : testMode
+        ? new FakeModelAdapter('meta-muse', modelId)
+        : new MetaMuseAdapter(env.META_MODEL_API_KEY, modelId);
+
+  const contract = getContract(input.agentId);
+  const promptHash = await sha256Hex(input.prompt);
+  const callBase = {
+    organizationId: input.organizationId,
+    missionId: input.missionId,
+    stepId: input.stepId,
+    agentId: input.agentId,
+    tier,
+    provider: adapter.provider,
+    model: modelId,
+    dataClass: input.dataClass,
+    promptHash,
+  };
+
+  // Ledger statuses are the migration's closed set: ok / error /
+  // blocked_policy / blocked_budget / blocked_anti_repeat /
+  // blocked_no_model.
+  const ledgerStatus = (s: string): string =>
+    s === 'completed' ? 'ok' : s === 'failed' ? 'error' : s === 'blocked_no_provider' ? 'blocked_no_model' : s;
+  const ledger = async (row: {
+    status: string;
+    neuronsReserved?: number;
+    neuronsUsed?: number;
+    errorClass?: string | null;
+  }): Promise<void> => {
+    await db
+      .prepare(
+        `INSERT INTO model_calls (id, org_id, mission_id, step_id, agent_id, tier, track, provider, model, data_class,
+           est_neurons, actual_neurons, est_cost_usd, status, error_class, prompt_hash, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?)`,
+      )
+      .bind(
+        newId(),
+        callBase.organizationId,
+        callBase.missionId,
+        callBase.stepId,
+        callBase.agentId,
+        callBase.tier,
+        track,
+        callBase.provider,
+        callBase.model,
+        callBase.dataClass,
+        row.neuronsReserved ?? 0,
+        row.neuronsUsed ?? null,
+        ledgerStatus(row.status),
+        row.errorClass ?? null,
+        callBase.promptHash,
+        nowIso(),
+      )
+      .run();
+  };
+
+  // Gate 1 — configured.
+  if (!adapter.configured) {
+    await ledger({ status: 'blocked_no_provider' });
+    return {
+      status: 'blocked',
+      provider: adapter.provider,
+      model: modelId,
+      tier,
+      error:
+        track === 'meta-muse'
+          ? 'unconfigured: Meta Model API key is not set (owner decision 2026-12-14: key later); nothing was called'
+          : 'blocked/no_provider: the Workers AI binding is not available in this environment',
+    };
+  }
+
+  // Gate 2 — Failure Memory anti-repeat for this (provider, model).
+  const anti = await checkModelAntiRepeat(db, {
+    organizationId: input.organizationId,
+    agentId: input.agentId,
+    provider: adapter.provider,
+    model: modelId,
+  });
+  if (anti.blocked) {
+    await ledger({ status: 'blocked_anti_repeat' });
+    return { status: 'blocked', provider: adapter.provider, model: modelId, tier, error: anti.reason, failureId: anti.failureId };
+  }
+
+  // Gate 3 — model policy (seeded platform defaults per org; the
+  // seed approves nothing for confidential data).
+  await ensureModelPolicies(db, input.organizationId);
+  const policy = await loadPolicy(db, input.organizationId, adapter.provider, modelId, input.dataClass);
+  const verdict = policyVerdict(policy, input.dataClass);
+  if (!verdict.allowed) {
+    await ledger({ status: 'blocked_policy' });
+    return { status: 'blocked', provider: adapter.provider, model: modelId, tier, error: `blocked_policy: ${verdict.reason}` };
+  }
+
+  // Paid track: the USD budget gate (0 by owner decision = no calls).
+  if (track === 'meta-muse') {
+    const budgetUsd = Number(env.META_MUSE_BUDGET_USD ?? '0');
+    if (!Number.isFinite(budgetUsd) || budgetUsd <= 0) {
+      await ledger({ status: 'blocked_policy' });
+      return {
+        status: 'blocked',
+        provider: adapter.provider,
+        model: modelId,
+        tier,
+        error: 'blocked_policy: the Meta Muse paid budget is 0 USD (owner decision 2026-12-14); paid calls are disabled',
+      };
+    }
+  }
+
+  // Gate 4 — neuron budget reservation (platform track only).
+  const reserveCap = contract?.limits.maxNeuronsPerCall ?? 1000;
+  let sourceTier: string | null = null;
+  if (track === 'workers-ai') {
+    const reservation = await reserveNeurons(db, env, tier, reserveCap);
+    if (!reservation.ok) {
+      await ledger({ status: 'blocked_budget' });
+      return {
+        status: 'blocked',
+        provider: adapter.provider,
+        model: modelId,
+        tier,
+        error: `blocked_budget: the ${tier} tier neuron budget for today is exhausted; no call was made`,
+      };
+    }
+    sourceTier = reservation.sourceTier;
+  }
+
+  // Gate 5 — the call.
+  try {
+    const response = await adapter.complete({ prompt: input.prompt });
+    if (sourceTier) await settleNeurons(db, sourceTier, reserveCap, response.usage.neurons);
+    await ledger({
+      status: 'completed',
+      neuronsReserved: reserveCap,
+      neuronsUsed: response.usage.neurons,
+    });
+    await appendAudit(db, {
+      organizationId: input.organizationId,
+      actorType: 'system',
+      action: 'model.call_completed',
+      entityType: 'mission_step',
+      entityId: input.stepId,
+      metadata: {
+        provider: adapter.provider,
+        model: modelId,
+        tier,
+        neurons: response.usage.neurons,
+        unverified_live: adapter.unverifiedLive && !testMode,
+      },
+    }).catch(() => undefined);
+    return {
+      status: 'completed',
+      provider: adapter.provider,
+      model: modelId,
+      tier,
+      text: response.text,
+      output: {
+        model: modelId,
+        provider: adapter.provider,
+        tier,
+        neurons_used: response.usage.neurons,
+        unverified_live: adapter.unverifiedLive && !testMode,
+        text: response.text,
+      },
+    };
+  } catch (err) {
+    if (sourceTier) await settleNeurons(db, sourceTier, reserveCap, 0);
+    const errorClass = classifyModelError(err);
+    const message = err instanceof Error ? err.message : String(err);
+    const escalatedTo = escalateTier(tier);
+    const recorded = await recordModelFailure(db, {
+      organizationId: input.organizationId,
+      agentId: input.agentId,
+      provider: adapter.provider,
+      model: modelId,
+      tier,
+      errorClass,
+      errorMessage: message,
+      missionId: input.missionId,
+      escalatedFromTier: tier,
+      escalatedToTier: escalatedTo,
+    });
+    await ledger({ status: 'failed', neuronsReserved: reserveCap, errorClass });
+    return {
+      status: 'failed',
+      provider: adapter.provider,
+      model: modelId,
+      tier,
+      error: `${errorClass}: ${message}`,
+      failureId: recorded.failureId,
+      escalatedTo,
+    };
+  }
+}

@@ -17,7 +17,14 @@ import { buildSync } from 'esbuild';
 import { Miniflare } from 'miniflare';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { runDueChecks, runWatchCheck } from '../src/watch.js';
-import { notifyMissionTerminal, notifyWatchAlert } from '../src/pushqueue.js';
+import {
+  fanOutPushEvent,
+  getQueueBudget,
+  handlePushQueueBatch,
+  notifyMissionTerminal,
+  notifyWatchAlert,
+  type PushQueueMessage,
+} from '../src/pushqueue.js';
 import {
   assertPublicUrl,
   fetchDaneGovPl,
@@ -28,11 +35,23 @@ import {
   fetchWikipedia,
   ProviderError,
   reserveProviderBudget,
+  safeFetch,
   validateWatchTarget,
 } from '../src/providers.js';
+import { appendAudit, verifyAuditChain } from '../src/db.js';
 import type { Env } from '../src/providers.js';
-import { createMissionRecord, loadSteps } from '../src/missions.js';
+import { createMissionRecord, loadSteps, reconcileMission } from '../src/missions.js';
 import { driveMissionInProcess, selectExecutor } from '../src/executor.js';
+import { AGENT_CONTRACTS, validateAgentContract } from '../src/agents.js';
+import {
+  checkAntiRepeat,
+  failureFingerprint,
+  recordFailure,
+  sweepStaleStrategies,
+} from '../src/learning.js';
+import { MetaMuseAdapter, runModelStep } from '../src/models.js';
+import { recordFinding } from '../src/findings.js';
+import { draftPackage } from '../src/guardian.js';
 
 /**
  * Miniflare tests for the RADAR Cloudflare slice, on the Miniflare v5
@@ -228,6 +247,10 @@ const ALL_SCOPES = [
   'missions:approve',
   'push:read',
   'push:write',
+  'agents:read',
+  'learning:read',
+  'learning:write',
+  'ai:read',
 ];
 
 async function seedKey(raw: string, org: string, scopes: string[], revoked = false, rateLimitPerMinute = 600): Promise<void> {
@@ -334,9 +357,22 @@ beforeAll(async () => {
     } else if (req.url === '/page') {
       res.writeHead(200, { 'content-type': 'text/html' });
       res.end(`<html><head><title>Fixture Page</title></head><body><p>${pageText}</p></body></html>`);
+    } else if (req.url?.startsWith('/redirect')) {
+      // CF audit fixture: 302 to the `to` query param, so tests can
+      // prove redirect targets pass the SSRF guard even when the
+      // initial URL was operator-trusted (skipSsrf provider mode).
+      const to = new URL(req.url, 'http://fixture.local').searchParams.get('to') ?? '/page';
+      res.writeHead(302, { location: to });
+      res.end();
     } else if (req.url?.startsWith('/krsapi/OdpisAktualny/')) {
       res.writeHead(200, { 'content-type': 'application/json' });
       res.end(krsJson());
+    } else if (req.url?.startsWith('/eli409/')) {
+      // CF-7 fixture: an upstream that answers 409 Conflict — the
+      // ambiguous outcome the engine must park in needs_reconciliation
+      // instead of retrying.
+      res.writeHead(409, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ message: 'conflict: state unknown' }));
     } else if (req.url?.startsWith('/gdelt/doc')) {
       res.writeHead(200, { 'content-type': 'application/json' });
       res.end(
@@ -855,6 +891,25 @@ describe('SSRF guard (URL rules — Workers has no DNS API)', () => {
       'https://service.internal/',
       'ftp://example.com/file',
       'https://example.com:8080/non-default-port',
+      // CF audit (area 5): IPv4 shorthand spellings — the WHATWG URL
+      // parser normalizes these to dotted quads before the guard
+      // reads the hostname, and the guard must catch the result.
+      'http://0x7f.0.0.1/',
+      'http://127.1/',
+      'http://2130706433/',
+      'http://0177.0.0.1/',
+      // CF audit (area 5): IPv4-mapped IPv6. The parser normalizes
+      // the dotted spelling to hex hextets ([::ffff:127.0.0.1] ->
+      // [::ffff:7f00:1]); the pre-audit guard only decoded the dotted
+      // form and let every one of these through.
+      'http://[::ffff:127.0.0.1]/',
+      'http://[::ffff:7f00:1]/',
+      'http://[::ffff:a00:1]/',
+      'http://[::ffff:169.254.169.254]/',
+      'http://[0:0:0:0:0:ffff:10.0.0.1]/',
+      // Link-local beyond the fe80 literal the old prefix check had.
+      'http://[fe90::1]/',
+      'http://[febf::1]/',
     ]) {
       expect(() => assertPublicUrl(url, env), url).toThrow();
     }
@@ -862,6 +917,9 @@ describe('SSRF guard (URL rules — Workers has no DNS API)', () => {
   it('allows ordinary public URLs', () => {
     expect(assertPublicUrl('https://example.com/feed.xml', env).hostname).toBe('example.com');
     expect(assertPublicUrl('http://news.example.org/rss', env).hostname).toBe('news.example.org');
+    // A public IPv4-mapped IPv6 address is not private and must not
+    // be caught by the mapped-form decoding.
+    expect(assertPublicUrl('http://[::ffff:808:808]/', env).hostname).toBe('[::ffff:808:808]');
   });
 });
 
@@ -1553,6 +1611,40 @@ describe('web push (CF-3, WebCrypto VAPID + aes128gcm)', () => {
     const list = await apiPush('/v1/push/subscriptions', KEY_A);
     expect((list.body['items'] as unknown[]).length).toBe(0);
     expect(subId).toBeTruthy();
+  });
+
+  it('isolates subscriptions per organization (CF audit, area 2)', async () => {
+    await seedKeyTo(dbPush, KEY_B, 'org-b', ALL_SCOPES);
+    const created = await apiPush('/v1/push/subscriptions', KEY_A, {
+      method: 'POST',
+      body: JSON.stringify({ endpoint: `${fixtureBase}/push/device-audit`, keys: { p256dh: UA_P256DH, auth: UA_AUTH } }),
+    });
+    expect(created.status).toBe(201);
+    const idA = String(created.body['id']);
+
+    // The other organization's list contains none of org-a's rows,
+    // and the list payload carries no key material or full endpoint.
+    const listB = await apiPush('/v1/push/subscriptions', KEY_B);
+    expect((listB.body['items'] as Record<string, unknown>[]).every((i) => i['id'] !== idA)).toBe(true);
+    const listA = await apiPush('/v1/push/subscriptions', KEY_A);
+    const rawList = JSON.stringify(listA.body);
+    expect(rawList).not.toContain(UA_P256DH);
+    expect(rawList).not.toContain(UA_AUTH);
+    expect(rawList).not.toContain('/push/device-audit');
+
+    // Cross-organization delete and unsubscribe are honest no-ops.
+    const delB = await apiPush(`/v1/push/subscriptions/${idA}`, KEY_B, { method: 'DELETE' });
+    expect(delB.status).toBe(404);
+    const unsubB = await apiPush('/v1/push/unsubscribe', KEY_B, {
+      method: 'POST',
+      body: JSON.stringify({ endpoint: `${fixtureBase}/push/device-audit` }),
+    });
+    expect(unsubB.body['deleted']).toBe(false);
+    const stillThere = await apiPush('/v1/push/subscriptions', KEY_A);
+    expect((stillThere.body['items'] as Record<string, unknown>[]).some((i) => i['id'] === idA)).toBe(true);
+
+    const delA = await apiPush(`/v1/push/subscriptions/${idA}`, KEY_A, { method: 'DELETE' });
+    expect(delA.status).toBe(200);
   });
 });
 
@@ -2650,4 +2742,850 @@ describe('web push fan-out via Queues (CF-6)', () => {
       .first<{ metadata: string }>();
     expect(JSON.parse(audit!.metadata)['fanout_mode']).toBe('sync_fallback');
   }, 60_000);
+});
+
+// ============================================================ CF audit
+// Whole-edition audit (CF-1..CF-6 as ONE system): the slices were
+// built incrementally, so this block re-verifies the seams between
+// them — scope coverage on the surfaces added after CF-1, the
+// cross-organization matrix for sub-resources and mutations, the
+// audit hash chain under genuinely parallel writers, SSRF redirect
+// handling in provider mode, queue-producer/consumer failure
+// accounting, the cron invocation's fetch budget, and a from-zero
+// migration run. Findings referenced as (area N) map to
+// docs/CLOUDFLARE_ARCHITECTURE.md section 11.
+
+describe('CF audit (whole edition)', () => {
+  it('enforces scopes on the surfaces added after CF-1 (area 1)', async () => {
+    // KEY_READONLY holds only watch:read.
+    expect((await api('/v1/missions', KEY_READONLY)).status).toBe(403);
+    expect((await api('/v1/missions', KEY_READONLY, { method: 'POST', body: '{}' })).status).toBe(403);
+    expect((await api('/v1/usage/steps', KEY_READONLY)).status).toBe(403);
+    expect((await api('/v1/push/deliveries', KEY_READONLY)).status).toBe(403);
+    expect((await api('/v1/push/subscriptions', KEY_READONLY, { method: 'POST', body: '{}' })).status).toBe(403);
+    expect((await api('/v1/audit/verify', KEY_READONLY)).status).toBe(403);
+  });
+
+  it('rejects an expired key (area 1)', async () => {
+    const raw = 'rdr_99990008.secret-x-0123456789abcdef0123456789';
+    const hash = createHash('sha256').update(raw).digest('hex');
+    await db
+      .prepare(
+        `INSERT INTO api_keys (id, organization_id, name, key_prefix, key_hash, scopes, rate_limit_per_minute, expires_at, created_at)
+         VALUES (?, 'org-a', 'expired', 'rdr_99990008', ?, '["sources:read"]', 600, '2020-01-01T00:00:00.000Z', '2026-12-14T00:00:00.000Z')`,
+      )
+      .bind(crypto.randomUUID(), hash)
+      .run();
+    expect((await api('/v1/sources', raw)).status).toBe(401);
+  });
+
+  it('isolates watch sub-resources and mutations per organization (area 2)', async () => {
+    const created = await api('/v1/watch', KEY_A, {
+      method: 'POST',
+      body: JSON.stringify({ type: 'rss', target_ref: `${fixtureBase}/feed.xml`, title: 'Audit isolation feed' }),
+    });
+    expect(created.status).toBe(201);
+    const id = String(created.body['id']);
+    expect((await api(`/v1/watch/${id}/check`, KEY_A, { method: 'POST' })).status).toBe(200);
+    // Every sub-resource and mutation with the other org's key: 404.
+    expect((await api(`/v1/watch/${id}/snapshots`, KEY_B)).status).toBe(404);
+    expect((await api(`/v1/watch/${id}/pause`, KEY_B, { method: 'POST' })).status).toBe(404);
+    expect((await api(`/v1/watch/${id}/check`, KEY_B, { method: 'POST' })).status).toBe(404);
+    expect((await api(`/v1/watch/${id}`, KEY_B, { method: 'DELETE' })).status).toBe(404);
+    // The owner's view is untouched by the foreign attempts.
+    const own = await api(`/v1/watch/${id}`, KEY_A);
+    expect(own.status).toBe(200);
+    expect(own.body['status']).toBe('active');
+    const snaps = await api(`/v1/watch/${id}/snapshots`, KEY_A);
+    expect((snaps.body['items'] as unknown[]).length).toBe(1);
+    expect((await api(`/v1/watch/${id}`, KEY_A, { method: 'DELETE' })).status).toBe(200);
+  });
+
+  it('keeps alert lists disjoint across organizations (area 2)', async () => {
+    const a = await api('/v1/alerts', KEY_A);
+    const b = await api('/v1/alerts', KEY_B);
+    const aItems = a.body['items'] as Record<string, unknown>[];
+    const bIds = new Set((b.body['items'] as Record<string, unknown>[]).map((i) => i['id']));
+    expect(aItems.length).toBeGreaterThan(0);
+    expect(aItems.every((i) => !bIds.has(i['id']))).toBe(true);
+  });
+
+  it('guards redirect targets even when the initial provider URL was trusted (area 5)', async () => {
+    const strictEnv = { ALLOW_PRIVATE_TARGETS: 'false' } as unknown as Env;
+    // skipSsrf (provider mode) trusts the operator-configured first
+    // URL only; the fixture's 302 to the cloud metadata address must
+    // be refused by the guard on the redirect hop.
+    await expect(
+      safeFetch(`${fixtureBase}/redirect?to=${encodeURIComponent('http://169.254.169.254/latest/meta-data')}`, strictEnv, { skipSsrf: true }),
+    ).rejects.toMatchObject({ code: 'blocked_private_ip' });
+    const ok = await safeFetch(`${fixtureBase}/page`, strictEnv, { skipSsrf: true });
+    expect(ok.status).toBe(200);
+  });
+
+  it('audit chain survives parallel writers without forks or lost entries (area 3)', async () => {
+    const count = async (): Promise<number> =>
+      (await db.prepare('SELECT COUNT(*) AS n FROM audit_logs').first<{ n: number }>())!.n;
+    const before = await count();
+    const settled = await Promise.allSettled(
+      Array.from({ length: 40 }, (_, i) =>
+        appendAudit(db, {
+          organizationId: 'org-a',
+          actorType: 'system',
+          action: 'audit.concurrency_probe',
+          entityType: 'audit',
+          entityId: `probe-${i}`,
+          metadata: { i },
+        }),
+      ),
+    );
+    expect(settled.filter((s) => s.status === 'rejected')).toEqual([]);
+    expect((await count()) - before).toBe(40);
+    const verification = await verifyAuditChain(db);
+    expect(verification.ok).toBe(true);
+    expect(verification.head_matches).toBe(true);
+
+    // Same property through real parallel HTTP invocations.
+    const creates = await Promise.all(
+      Array.from({ length: 12 }, (_, i) =>
+        api('/v1/watch', KEY_A, {
+          method: 'POST',
+          body: JSON.stringify({ type: 'rss', target_ref: `${fixtureBase}/feed.xml`, title: `Audit parallel ${i}` }),
+        }),
+      ),
+    );
+    expect(creates.every((r) => r.status === 201)).toBe(true);
+    const verifyRes = await api('/v1/audit/verify', KEY_A);
+    expect(verifyRes.status).toBe(200);
+    expect(verifyRes.body['ok']).toBe(true);
+  }, 120_000);
+
+  it('queue consumer refuses a delivery on another organization\u2019s subscription (area 2)', async () => {
+    const now = new Date().toISOString();
+    const subId = crypto.randomUUID();
+    const deliveryId = crypto.randomUUID();
+    await db
+      .prepare(
+        `INSERT INTO push_subscriptions (id, organization_id, api_key_id, endpoint, p256dh_key, auth_key, user_agent, created_at, updated_at)
+         VALUES (?, 'org-b', NULL, ?, ?, ?, '', ?, ?)`,
+      )
+      .bind(subId, `${fixtureBase}/push/mismatch`, UA_P256DH, UA_AUTH, now, now)
+      .run();
+    await db
+      .prepare(
+        `INSERT INTO push_deliveries (id, organization_id, event_kind, event_id, event_type, subscription_id, endpoint_host, status, attempts, created_at, updated_at)
+         VALUES (?, 'org-a', 'watch_alert', 'audit-mismatch-event', 'watch_alert', ?, 'fixture.local', 'queued', 0, ?, ?)`,
+      )
+      .bind(deliveryId, subId, now, now)
+      .run();
+    let acked = false;
+    let retried = false;
+    const message = {
+      body: { delivery_id: deliveryId, subscription_id: subId, type: 'watch_alert' } satisfies PushQueueMessage,
+      attempts: 1,
+      ack: () => {
+        acked = true;
+      },
+      retry: () => {
+        retried = true;
+      },
+    };
+    const env = {
+      DB: db,
+      VAPID_PUBLIC_KEY: VAPID_PUBLIC,
+      VAPID_PRIVATE_KEY_JWK: VAPID_JWK_JSON,
+      VAPID_SUBJECT,
+    } as unknown as Env;
+    const wiresBefore = pushRequests.filter((r) => r.url === '/push/mismatch').length;
+    await handlePushQueueBatch(env, { messages: [message], queue: 'radar-push' } as unknown as MessageBatch<PushQueueMessage>);
+    expect(acked).toBe(true);
+    expect(retried).toBe(false);
+    expect(pushRequests.filter((r) => r.url === '/push/mismatch').length).toBe(wiresBefore);
+    const row = await db.prepare('SELECT status, last_error FROM push_deliveries WHERE id = ?').bind(deliveryId).first<{ status: string; last_error: string }>();
+    expect(row!.status).toBe('dead');
+    expect(row!.last_error).toBe('organization_mismatch');
+  });
+
+  it('fan-out settles only the un-enqueued deliveries when a later sendBatch chunk fails (area 9)', async () => {
+    const now = new Date().toISOString();
+    const statements = Array.from({ length: 101 }, (_, i) =>
+      db
+        .prepare(
+          `INSERT INTO push_subscriptions (id, organization_id, api_key_id, endpoint, p256dh_key, auth_key, user_agent, created_at, updated_at)
+           VALUES (?, 'org-a', NULL, ?, ?, ?, '', ?, ?)`,
+        )
+        .bind(crypto.randomUUID(), `${fixtureBase}/push/bulk-${i}`, UA_P256DH, UA_AUTH, now, now),
+    );
+    await db.batch(statements);
+    let batchCalls = 0;
+    const fakeQueue = {
+      sendBatch: async (_messages: unknown): Promise<void> => {
+        batchCalls += 1;
+        if (batchCalls >= 2) throw new Error('queue unavailable (audit fixture)');
+      },
+    };
+    const env = {
+      DB: db,
+      VAPID_PUBLIC_KEY: VAPID_PUBLIC,
+      VAPID_PRIVATE_KEY_JWK: VAPID_JWK_JSON,
+      VAPID_SUBJECT,
+      PUSH_QUEUE: fakeQueue,
+      PUSH_QUEUE_OPS_DAILY_LIMIT: '100000',
+    } as unknown as Env;
+    const result = await fanOutPushEvent(env, {
+      organizationId: 'org-a',
+      type: 'watch_alert',
+      eventKind: 'watch_alert',
+      eventId: 'audit-fanout-event',
+    });
+    expect(result.mode).toBe('queue');
+    expect(result.queued).toBe(100);
+    expect(result.failed).toBe(1);
+    const counts = await db
+      .prepare("SELECT status, COUNT(*) AS n FROM push_deliveries WHERE event_id = 'audit-fanout-event' GROUP BY status")
+      .all<{ status: string; n: number }>();
+    const byStatus = Object.fromEntries(counts.results.map((r) => [r.status, r.n]));
+    expect(byStatus['queued']).toBe(100);
+    expect(byStatus['failed']).toBe(1);
+    // Only the accepted messages keep their ops reservation.
+    expect((await getQueueBudget(env)).ops_reserved).toBe(300);
+  }, 120_000);
+
+  it('cron invocation budgets fetches and reports deferred targets (areas 6+9)', async () => {
+    // Park every existing target far in the future so `due` counts
+    // only this test's targets.
+    await db.prepare("UPDATE watch_targets SET next_run_at = '3000-01-01T00:00:00.000Z'").run();
+    for (let i = 0; i < 15; i++) {
+      const created = await api('/v1/watch', KEY_B, {
+        method: 'POST',
+        body: JSON.stringify({ type: 'github', target_ref: 'fixture/repo', title: `Audit cron budget ${i}` }),
+      });
+      expect(created.status).toBe(201);
+    }
+    const env = { DB: db, ALLOW_PRIVATE_TARGETS: 'true', GITHUB_BASE_URL: `${fixtureBase}/github` } as unknown as Env;
+    const summary = await runDueChecks(env);
+    // 15 composite GitHub targets x 3 fetches = 45 > the 40-fetch
+    // invocation budget: 13 run (39 fetches), 2 are deferred — and
+    // the deferral is reported, not silent.
+    expect(summary.due).toBe(15);
+    expect(summary.processed).toBe(13);
+    expect(summary.deferred).toBe(2);
+  }, 120_000);
+
+  it('fresh database: migrations 0001-0007 build the full schema; empty chain verifies; hostile push endpoints refused at creation (areas 5+7)', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'radar-cf-audit-fresh-'));
+    const outdir = join(appDir, '.test-dist');
+    const fresh = new Miniflare({
+      workers: [
+        {
+          config: {
+            name: 'radar-cf-fresh',
+            compatibilityDate: '2025-09-01',
+            env: {
+              DB: { type: 'd1', id: 'radar-cf-fresh' },
+              APP_VERSION: { type: 'text', value: 'test' },
+              VAPID_PUBLIC_KEY: { type: 'text', value: VAPID_PUBLIC },
+              VAPID_PRIVATE_KEY_JWK: { type: 'text', value: VAPID_JWK_JSON },
+              VAPID_SUBJECT: { type: 'text', value: VAPID_SUBJECT },
+            },
+            manifest: {
+              mainModule: 'worker.mjs',
+              modulesRoot: outdir,
+              modules: {
+                'worker.mjs': { type: 'esm', contents: readFileSync(join(outdir, 'worker.mjs'), 'utf8') },
+              },
+            },
+          },
+        },
+      ],
+      resourcePersistencePath: dir,
+      isolatedResourcePersistencePath: dir,
+      enableDevRegistry: false,
+      logRequests: false,
+    });
+    try {
+      await fresh.ready;
+      const freshDb = await fresh.getD1Database('DB');
+      const migrationsDir = join(appDir, 'migrations');
+      const files = readdirSync(migrationsDir).filter((f) => f.endsWith('.sql')).sort();
+      expect(files.length).toBe(8);
+      for (const file of files) {
+        for (const statement of splitSqlStatements(readFileSync(join(migrationsDir, file), 'utf8'))) {
+          await freshDb.prepare(statement).run();
+        }
+      }
+      const readyRes = await fresh.dispatchFetch('http://radar.local/readyz');
+      expect(readyRes.status).toBe(200);
+      expect(((await readyRes.json()) as Record<string, unknown>)['schema_tables']).toBe(14);
+
+      await seedKeyTo(freshDb, KEY_A, 'org-a', ALL_SCOPES);
+      const auth = { authorization: `Bearer ${KEY_A}`, 'content-type': 'application/json' };
+      const verifyRes = await fresh.dispatchFetch('http://radar.local/v1/audit/verify', { headers: auth });
+      const verifyBody = (await verifyRes.json()) as Record<string, unknown>;
+      expect(verifyRes.status).toBe(200);
+      expect(verifyBody['ok']).toBe(true);
+      expect(verifyBody['entries']).toBe(0);
+
+      // No ALLOW_PRIVATE_TARGETS on this instance: the subscribe path
+      // must refuse what the sender would refuse, at creation time.
+      const subscribe = (endpoint: string): Promise<Response> =>
+        fresh.dispatchFetch('http://radar.local/v1/push/subscriptions', {
+          method: 'POST',
+          headers: auth,
+          body: JSON.stringify({ endpoint, keys: { p256dh: UA_P256DH, auth: UA_AUTH } }),
+        });
+      expect((await subscribe('http://127.0.0.1:9999/push')).status).toBe(400);
+      expect((await subscribe('https://[::ffff:7f00:1]/push')).status).toBe(400);
+      expect((await subscribe('https://push.example.com:8443/device')).status).toBe(400);
+      const good = await subscribe('https://push.example.com/device');
+      expect(good.status).toBe(201);
+      const listRes = await fresh.dispatchFetch('http://radar.local/v1/push/subscriptions', { headers: auth });
+      const listBody = (await listRes.json()) as Record<string, unknown>;
+      const items = listBody['items'] as Record<string, unknown>[];
+      expect(items.length).toBe(1);
+      expect(items[0]!['endpoint_host']).toBe('push.example.com');
+      expect(JSON.stringify(listBody)).not.toContain('/device');
+    } finally {
+      await fresh.dispose();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 120_000);
+});
+
+// ============================================================ CF-7
+// The self-learning agent pyramid: 21 union contracts, Failure Memory
+// with anti-repeat, gated model calls on a deterministic FAKE adapter
+// (Miniflare has no Workers AI — the fake implements the same adapter
+// interface; the production binding code is complete but honestly
+// unverified_live), per-tier neuron budgets, findings as the one
+// result semantics, the GUARDIAN verdict gate with one-time PCAFE
+// execution tokens, needs_reconciliation, and the learning cycle.
+// Engine scenarios drive the engine directly with a hand-built env
+// (CF_TEST_MODE=1, a high step-budget limit — the shared main
+// instance's day counter is already spent by the CF-2 budget test).
+
+describe('agent pyramid CF-7', () => {
+  const envCf7 = (extra: Record<string, unknown> = {}): Env =>
+    ({
+      DB: db,
+      ALLOW_PRIVATE_TARGETS: 'true',
+      CF_TEST_MODE: '1',
+      WORKFLOW_STEPS_DAILY_LIMIT: '5000',
+      KRS_BASE_URL: `${fixtureBase}/krsapi`,
+      GDELT_BASE_URL: `${fixtureBase}/gdelt`,
+      HN_BASE_URL: `${fixtureBase}/hn`,
+      NBP_BASE_URL: `${fixtureBase}/nbp`,
+      ELI_BASE_URL: `${fixtureBase}/eli409`,
+      ...extra,
+    }) as unknown as Env;
+
+  const keyCtx = { keyId: 'cf7-test-key', organizationId: 'org-a', scopes: ALL_SCOPES, keyName: 'cf7' };
+
+  function localStep(key: string, agentId: string, input: Record<string, unknown> = {}, extra: Record<string, unknown> = {}): Record<string, unknown> {
+    return {
+      key,
+      agent_id: agentId,
+      kind: 'local',
+      title: `CF-7 ${key}`,
+      requires_approval: false,
+      input,
+      depends_on: [],
+      retry: { max_attempts: 1, backoff_ms: 0 },
+      ...extra,
+    };
+  }
+
+  async function modelCallsFor(missionId: string): Promise<Record<string, unknown>[]> {
+    const { results } = await db
+      .prepare('SELECT agent_id, tier, provider, model, status, error_class, actual_neurons FROM model_calls WHERE mission_id = ? ORDER BY created_at ASC, rowid ASC')
+      .bind(missionId)
+      .all<Record<string, unknown>>();
+    return results;
+  }
+
+  async function findingsFor(missionId: string): Promise<Record<string, unknown>[]> {
+    const res = await api(`/v1/findings?mission_id=${missionId}`, KEY_A);
+    expect(res.status).toBe(200);
+    return res.body['items'] as Record<string, unknown>[];
+  }
+
+  it('ships 21 union contracts (12/6/3), canExecute always false, SECURITY is not an agent', async () => {
+    expect(AGENT_CONTRACTS).toHaveLength(21);
+    const byTier = { worker: 0, supervisor: 0, coordinator: 0 } as Record<string, number>;
+    for (const c of AGENT_CONTRACTS) {
+      byTier[c.pyramidTier] = (byTier[c.pyramidTier] ?? 0) + 1;
+      expect(c.canExecute, c.id).toBe(false);
+      expect(validateAgentContract(c), c.id).toEqual([]);
+    }
+    expect(byTier).toEqual({ worker: 12, supervisor: 6, coordinator: 3 });
+    expect(AGENT_CONTRACTS.some((c) => c.id === 'SECURITY')).toBe(false);
+    // The validator enforces the union rules.
+    const base = AGENT_CONTRACTS.find((c) => c.id === 'SEARCH')!;
+    expect(validateAgentContract({ ...base, canExecute: true as never }).join(' ')).toContain('canExecute');
+    expect(validateAgentContract({ ...base, permissions: [...base.permissions, 'external:send'] }).join(' ')).toContain('forbidden permission');
+
+    const res = await api('/v1/agents', KEY_A);
+    expect(res.status).toBe(200);
+    const items = res.body['items'] as Record<string, unknown>[];
+    expect(items).toHaveLength(21);
+    expect(items.every((i) => i['can_execute'] === false)).toBe(true);
+    expect(items.filter((i) => i['pyramid_tier'] === 'coordinator').map((i) => i['id']).sort()).toEqual(['CRITIC', 'ORCHESTRATOR', 'PLANNER']);
+    const one = await api('/v1/agents/VERIFY', KEY_A);
+    expect(one.status).toBe(200);
+    expect(one.body['pyramid_tier']).toBe('supervisor');
+    expect((await api('/v1/agents/SECURITY', KEY_A)).status).toBe(404);
+    expect((await api('/v1/agents', KEY_READONLY)).status).toBe(403);
+  });
+
+  it('failure fingerprint is deterministic and matches the monolith port rules', async () => {
+    const a = await failureFingerprint({ agentId: 'DATA', stepKey: 's1', errorClass: 'execution_error', errorMessage: "Boom at 'x' for 42 items", context: { token: 'drop-me', keep: 'v' } });
+    const b = await failureFingerprint({ agentId: 'DATA', stepKey: 's1', errorClass: 'execution_error', errorMessage: "boom at 'y' for 7 items", context: { keep: 'v', other: 1 } });
+    // Numbers and quoted text normalize away; the sanitized context
+    // KEY SET is part of the fingerprint (monolith rule), so a
+    // different key set is a different fingerprint.
+    expect(a).not.toBe(b);
+    const c = await failureFingerprint({ agentId: 'DATA', stepKey: 's1', errorClass: 'execution_error', errorMessage: "BOOM at 'zzz' for 1000 items", context: { keep: 'v' } });
+    expect(c).toBe(a);
+  });
+
+  it('anti-repeat blocks the 3rd run of a failing strategy (2 recorded failures) without executing the step; SECURITY is exempt', async () => {
+    for (let i = 0; i < 2; i++) {
+      await recordFailure(db, {
+        organizationId: 'org-a',
+        agentId: 'DATA',
+        stepKey: 'analyze',
+        kind: 'local',
+        errorClass: 'execution_error',
+        errorMessage: 'fixture failure 1',
+      });
+    }
+    const verdict = await checkAntiRepeat(db, { organizationId: 'org-a', agentId: 'DATA', stepKey: 'analyze', kind: 'local' });
+    expect(verdict.blocked).toBe(true);
+
+    const { mission } = await createMissionRecord(envCf7(), keyCtx, {
+      templateDef: { intent: 'cf7-anti-repeat', steps: [localStep('analyze', 'DATA')] },
+      goal: 'cf7 anti-repeat',
+    });
+    const outcome = await driveMissionInProcess(envCf7(), mission.id);
+    expect(outcome).toBe('failed');
+    const steps = await loadSteps(db, mission.id);
+    expect(steps[0]!.status).toBe('blocked');
+    expect(steps[0]!.error).toContain('anti_repeat');
+    expect(steps[0]!.attempts).toBe(0); // the blocked attempt never executed
+
+    // SECURITY is exempt: the same failure history does not block it.
+    for (let i = 0; i < 2; i++) {
+      await recordFailure(db, {
+        organizationId: 'org-a',
+        agentId: 'SECURITY',
+        stepKey: 'gate',
+        kind: 'local',
+        errorClass: 'execution_error',
+        errorMessage: 'fixture failure 1',
+      });
+    }
+    const sec = await createMissionRecord(envCf7(), keyCtx, {
+      templateDef: { intent: 'cf7-security-exempt', steps: [localStep('gate', 'SECURITY')] },
+      goal: 'cf7 security exempt',
+    });
+    expect(await driveMissionInProcess(envCf7(), sec.mission.id)).toBe('done');
+  }, 60_000);
+
+  it('a model mission on the fake adapter passes tiers, verifies producer != verifier, and lands findings', async () => {
+    const { mission } = await createMissionRecord(envCf7(), keyCtx, {
+      templateDef: {
+        intent: 'cf7-model-mission',
+        steps: [
+          localStep('research', 'SEARCH', { use_model: true, verify: true }),
+          localStep('verify', 'VERIFY'),
+          localStep('report', 'REPORT'),
+          localStep('ceo', 'ORCHESTRATOR'),
+        ],
+      },
+      goal: 'cf7 model mission',
+    });
+    expect(await driveMissionInProcess(envCf7(), mission.id)).toBe('done');
+    const steps = await loadSteps(db, mission.id);
+    const research = steps.find((s) => s.step_key === 'research')!;
+    const output = JSON.parse(research.output!) as Record<string, unknown>;
+    expect(output['model']).toBe('@cf/meta/llama-3.1-8b-instruct-fp8-fast');
+    expect(output['tier']).toBe('worker');
+    const verification = output['verification'] as Record<string, unknown>;
+    expect(verification['method']).toBe('model');
+    expect(verification['verifier_tier']).toBe('supervisor'); // strictly above the worker producer
+    expect(verification['verdict']).toBe('pass');
+    expect(research.model_id).toBe('@cf/meta/llama-3.1-8b-instruct-fp8-fast');
+
+    const calls = await modelCallsFor(mission.id);
+    expect(calls.filter((c) => c['status'] === 'ok')).toHaveLength(2); // producer + verifier
+    expect(calls.some((c) => c['agent_id'] === 'VERIFY' && c['tier'] === 'supervisor')).toBe(true);
+    // The ledger holds hashes and counts only — never prompt content.
+    expect(JSON.stringify(calls)).not.toContain('cf7 model mission');
+
+    const findings = await findingsFor(mission.id);
+    const modelFinding = findings.find((f) => f['kind'] === 'model_output');
+    expect(modelFinding).toBeTruthy();
+    expect(modelFinding!['status']).toBe('verified'); // the VERIFY step verified it deterministically
+    expect(findings.some((f) => f['kind'] === 'ceo_synthesis')).toBe(true);
+    const report = steps.find((s) => s.step_key === 'report')!;
+    expect((JSON.parse(report.output!) as Record<string, unknown>)['report']).toMatchObject({ from_findings: true });
+
+    const usage = await api('/v1/ai/usage', KEY_A);
+    expect(usage.status).toBe(200);
+    const tiers = usage.body['tiers'] as Record<string, unknown>[];
+    expect(tiers.find((t) => t['tier'] === 'worker')!['budget_neurons']).toBe(5000);
+    expect(tiers.find((t) => t['tier'] === 'reserve')!['budget_neurons']).toBe(500);
+  }, 60_000);
+
+  it('a rejected verification escalates the producer and records a validation_rejected model failure', async () => {
+    const { mission } = await createMissionRecord(envCf7(), keyCtx, {
+      templateDef: {
+        intent: 'cf7-verify-fail',
+        steps: [localStep('research', 'SEARCH', { use_model: true, verify: true, marker: 'FORCE_FAIL' })],
+      },
+      goal: 'cf7 verify fail',
+    });
+    expect(await driveMissionInProcess(envCf7(), mission.id)).toBe('done');
+    const steps = await loadSteps(db, mission.id);
+    const output = JSON.parse(steps[0]!.output!) as Record<string, unknown>;
+    expect((output['verification'] as Record<string, unknown>)['verdict']).toBe('fail');
+    expect(output['escalated_after_rejection']).toBe(true);
+    expect(output['tier']).toBe('supervisor');
+    expect(output['model']).toBe('@cf/meta/llama-3.1-8b-instruct-fp8');
+    const failure = await db
+      .prepare("SELECT id FROM failures WHERE org_id = 'org-a' AND error_class = 'validation_rejected' LIMIT 1")
+      .first<{ id: string }>();
+    expect(failure).toBeTruthy();
+  }, 60_000);
+
+  it('model failures escalate tier by tier, land in Failure Memory, and anti-repeat blocks the model afterwards', async () => {
+    // Distinct step keys per mission: the STEP strategy differs each
+    // time (its own failures must not gate the step), while the MODEL
+    // strategy (agent + provider/model) is shared — that is the one
+    // anti-repeat must catch.
+    const template = (stepKey: string) => ({
+      intent: 'cf7-model-fail',
+      steps: [localStep(stepKey, 'MARKET', { use_model: true, prompt: 'FAIL:provider analyze the market' })],
+    });
+    const first = await createMissionRecord(envCf7(), keyCtx, { templateDef: template('analyze'), goal: 'cf7 model fail 1' });
+    expect(await driveMissionInProcess(envCf7(), first.mission.id)).toBe('failed');
+    const calls1 = await modelCallsFor(first.mission.id);
+    expect(calls1.filter((c) => c['status'] === 'error').map((c) => c['tier'])).toEqual(['worker', 'supervisor', 'coordinator']);
+    const modelFailures = await db
+      .prepare("SELECT COUNT(*) AS n FROM failures WHERE org_id = 'org-a' AND kind = 'model_call' AND agent_id = 'MARKET'")
+      .first<{ n: number }>();
+    expect(modelFailures!.n).toBe(3);
+
+    // Second identical mission: each tier's model fails a 2nd time.
+    const second = await createMissionRecord(envCf7(), keyCtx, { templateDef: template('analyze2'), goal: 'cf7 model fail 2' });
+    expect(await driveMissionInProcess(envCf7(), second.mission.id)).toBe('failed');
+
+    // Third: the worker model is now anti-repeat blocked — the step
+    // completes with an honest blocked output, no model call happens.
+    const third = await createMissionRecord(envCf7(), keyCtx, { templateDef: template('analyze3'), goal: 'cf7 model fail 3' });
+    expect(await driveMissionInProcess(envCf7(), third.mission.id)).toBe('done');
+    const calls3 = await modelCallsFor(third.mission.id);
+    expect(calls3).toHaveLength(1);
+    expect(calls3[0]!['status']).toBe('blocked_anti_repeat');
+    const steps3 = await loadSteps(db, third.mission.id);
+    expect((JSON.parse(steps3[0]!.output!) as Record<string, unknown>)['model_blocked']).toBe(true);
+    const findings3 = await findingsFor(third.mission.id);
+    expect(findings3.some((f) => f['kind'] === 'model_blocked')).toBe(true);
+  }, 120_000);
+
+  it('an exhausted tier neuron budget refuses the call honestly (blocked_budget, no call made)', async () => {
+    const tinyPool = envCf7({ WORKERS_AI_NEURONS_DAILY_LIMIT: '100' }); // worker tier budget = 50 < 600 reservation
+    const { mission } = await createMissionRecord(tinyPool, keyCtx, {
+      templateDef: { intent: 'cf7-budget', steps: [localStep('analyze-budget', 'DATA', { use_model: true })] },
+      goal: 'cf7 budget',
+    });
+    expect(await driveMissionInProcess(tinyPool, mission.id)).toBe('done');
+    const calls = await modelCallsFor(mission.id);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]!['status']).toBe('blocked_budget');
+    const steps = await loadSteps(db, mission.id);
+    expect(String((JSON.parse(steps[0]!.output!) as Record<string, unknown>)['reason'])).toContain('blocked_budget');
+  }, 60_000);
+
+  it('policy gates: confidential data is refused for unapproved models; meta-muse is unconfigured without a key', async () => {
+    const { mission } = await createMissionRecord(envCf7(), keyCtx, {
+      templateDef: {
+        intent: 'cf7-policy',
+        steps: [localStep('research', 'BUSINESS', { use_model: true, data_class: 'confidential' })],
+      },
+      goal: 'cf7 policy',
+    });
+    expect(await driveMissionInProcess(envCf7(), mission.id)).toBe('done');
+    const calls = await modelCallsFor(mission.id);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]!['status']).toBe('blocked_policy');
+
+    // Direct adapter-level checks (no test mode): the production
+    // adapters report their honest states.
+    const noKey = await runModelStep(db, {} as Env, {
+      organizationId: 'org-a',
+      missionId: mission.id,
+      stepId: 'direct',
+      agentId: 'SEARCH',
+      tier: 'worker',
+      prompt: 'hello',
+      dataClass: 'public',
+      track: 'meta-muse',
+    });
+    expect(noKey.status).toBe('blocked');
+    expect(noKey.error).toContain('unconfigured');
+    const noBinding = await runModelStep(db, {} as Env, {
+      organizationId: 'org-a',
+      missionId: mission.id,
+      stepId: 'direct',
+      agentId: 'SEARCH',
+      tier: 'worker',
+      prompt: 'hello',
+      dataClass: 'public',
+    });
+    expect(noBinding.status).toBe('blocked');
+    expect(noBinding.error).toContain('blocked/no_provider');
+    expect(new MetaMuseAdapter('some-key', 'muse-spark-1.3-contributor').configured).toBe(false);
+    expect(new MetaMuseAdapter(undefined, 'muse-ember-1.1').configured).toBe(false);
+  }, 60_000);
+
+  it('GUARDIAN gates draft approvals and the PCAFE execution token is one-time and package-bound', async () => {
+    // Suite hygiene: the CF-2 budget scenario deliberately spent the
+    // main instance's day counter (limit 50) earlier in this file;
+    // its assertions are complete by now, and the API-level CF-7
+    // scenarios below need room on the same shared counter. Budget
+    // enforcement itself stays covered by CF-2 and by the CF-7
+    // engine tests (their own env limits).
+    const today = new Date().toISOString().slice(0, 10);
+    await db.prepare('UPDATE step_budget_days SET consumed = 0, reserved = 0 WHERE day = ?').bind(today).run();
+    const draftTemplate = (action: string) => ({
+      intent: 'cf7-guardian',
+      steps: [
+        {
+          key: 'send',
+          agent_id: 'COMMS',
+          kind: 'external_draft',
+          title: 'Draft external message',
+          requires_approval: true,
+          input: { action, channel: 'email' },
+          depends_on: [],
+          retry: { max_attempts: 1, backoff_ms: 0 },
+        },
+      ],
+    });
+    async function createDraftMission(action: string, goal: string, idem: string): Promise<string> {
+      const res = await api('/v1/missions', KEY_A, {
+        method: 'POST',
+        headers: { 'idempotency-key': idem },
+        body: JSON.stringify({ template: draftTemplate(action), goal }),
+      });
+      expect(res.status, JSON.stringify(res.body)).toBe(201);
+      const id = String(res.body['id']);
+      await waitForMission(id, KEY_A, ['waiting_approval', 'done', 'failed']);
+      return id;
+    }
+
+    const missionA = await createDraftMission('send_email', 'cf7 guardian goal', 'cf7-guardian-a');
+    const approved = await api(`/v1/missions/${missionA}/approve`, KEY_A, { method: 'POST', body: '{}' });
+    expect(approved.status, JSON.stringify(approved.body)).toBe(200);
+    const tokenInfo = approved.body['execution_token'] as Record<string, unknown>;
+    expect(typeof tokenInfo['token']).toBe('string');
+    const stepA = (approved.body['steps'] as Record<string, unknown>[]).find((s) => s['step_key'] === 'send')!;
+    expect((stepA['guardian_verdict'] as Record<string, unknown>)['verdict']).toBe('pass');
+
+    // The identical package cannot be approved twice (GUARDIAN
+    // duplicate_package check blocks it).
+    const missionB = await createDraftMission('send_email', 'cf7 guardian goal', 'cf7-guardian-b');
+    const blocked = await api(`/v1/missions/${missionB}/approve`, KEY_A, { method: 'POST', body: '{}' });
+    expect(blocked.status).toBe(409);
+    expect((blocked.body['error'] as Record<string, unknown>)['code']).toBe('guardian_blocked');
+
+    // Token consumption: correct package works exactly once.
+    const rowsA = await loadSteps(db, missionA);
+    const pkgA = draftPackage(rowsA[0]!);
+    const consumed = await api('/v1/execution-tokens/consume', KEY_A, {
+      method: 'POST',
+      body: JSON.stringify({ token: tokenInfo['token'], package: pkgA }),
+    });
+    expect(consumed.status, JSON.stringify(consumed.body)).toBe(200);
+    expect(consumed.body['consumed']).toBe(true);
+    const again = await api('/v1/execution-tokens/consume', KEY_A, {
+      method: 'POST',
+      body: JSON.stringify({ token: tokenInfo['token'], package: pkgA }),
+    });
+    expect(again.status).toBe(409);
+
+    // A different package cannot spend another mission's token.
+    const missionC = await createDraftMission('send_sms', 'cf7 guardian goal c', 'cf7-guardian-c');
+    const approvedC = await api(`/v1/missions/${missionC}/approve`, KEY_A, { method: 'POST', body: '{}' });
+    expect(approvedC.status).toBe(200);
+    const tokenC = (approvedC.body['execution_token'] as Record<string, unknown>)['token'];
+    const tampered = await api('/v1/execution-tokens/consume', KEY_A, {
+      method: 'POST',
+      body: JSON.stringify({ token: tokenC, package: pkgA }),
+    });
+    expect(tampered.status).toBe(409);
+    expect((tampered.body['error'] as Record<string, unknown>)['code']).toBe('token_rejected');
+  }, 120_000);
+
+  it('an ambiguous provider outcome parks the mission in needs_reconciliation — no blind retry — until a human resolves it', async () => {
+    const template = {
+      intent: 'cf7-ambiguous',
+      steps: [
+        {
+          key: 'eli',
+          agent_id: 'BUSINESS',
+          kind: 'provider',
+          title: 'ELI lookup',
+          requires_approval: false,
+          input: { q: 'fixture' },
+          depends_on: [],
+          retry: { max_attempts: 3, backoff_ms: 0 },
+        },
+      ],
+    };
+    const { mission } = await createMissionRecord(envCf7(), keyCtx, { templateDef: template, goal: 'cf7 ambiguous act' });
+    const outcome = await driveMissionInProcess(envCf7(), mission.id);
+    expect(outcome).toBe('blocked'); // the driver stops; the mission is parked, not failed
+    const parked = await api(`/v1/missions/${mission.id}`, KEY_A);
+    expect(parked.body['status']).toBe('needs_reconciliation');
+    const steps = await loadSteps(db, mission.id);
+    expect(steps[0]!.status).toBe('needs_reconciliation');
+    expect(steps[0]!.attempts).toBe(1); // max_attempts was 3 — no blind retry happened
+
+    const resolved = await api(`/v1/missions/${mission.id}/reconcile`, KEY_A, {
+      method: 'POST',
+      body: JSON.stringify({ resolution: 'fail' }),
+    });
+    expect(resolved.status, JSON.stringify(resolved.body)).toBe(200);
+    expect(resolved.body['status']).toBe('failed');
+
+    // Requeue path: the step goes back to queued for a deliberate
+    // retry. Exercised through the engine directly — the API route
+    // would hand the mission to the production Workflow (main
+    // instance env, real network), which is the correct production
+    // behaviour but not a fixture-controlled one.
+    const second = await createMissionRecord(envCf7(), keyCtx, { templateDef: template, goal: 'cf7 ambiguous act 2' });
+    await driveMissionInProcess(envCf7(), second.mission.id);
+    const requeued = await reconcileMission(envCf7(), keyCtx, second.mission.id, 'requeue');
+    expect(requeued.mission.status).toBe('queued');
+    expect(requeued.steps[0]!.status).toBe('queued');
+    // The deliberate retry runs once and parks again — still no
+    // blind loop (attempts 2 of 3, parked, not dead).
+    await driveMissionInProcess(envCf7(), second.mission.id);
+    const steps2 = await loadSteps(db, second.mission.id);
+    expect(steps2[0]!.status).toBe('needs_reconciliation');
+    expect(steps2[0]!.attempts).toBe(2);
+    const failed = await reconcileMission(envCf7(), keyCtx, second.mission.id, 'fail');
+    expect(failed.mission.status).toBe('failed');
+  }, 60_000);
+
+  it('the learning cycle enforces its evidence gates end to end, deploys a versioned strategy and rolls back', async () => {
+    const create = (evidence: unknown[], extra: Record<string, unknown> = {}) =>
+      api('/v1/learning/proposals', KEY_A, {
+        method: 'POST',
+        body: JSON.stringify({
+          scope: 'prompts',
+          strategy_key: 'SEARCH:research:local',
+          payload: { priority_adjustment: 5 },
+          evidence,
+          ...extra,
+        }),
+      });
+    const transition = (id: string, to: string, extra: Record<string, unknown> = {}) =>
+      api(`/v1/learning/proposals/${id}/transition`, KEY_A, { method: 'POST', body: JSON.stringify({ to, ...extra }) });
+
+    // Evidence gate: 1 item is not enough to leave `proposed`.
+    const weak = await create([{ ref: 'finding:1' }]);
+    expect(weak.status).toBe(201);
+    const weakId = String(weak.body['id']);
+    expect((await transition(weakId, 'reviewed')).status).toBe(409);
+
+    // Forbidden scope is rejected at creation, with the reason stored.
+    const forbidden = await api('/v1/learning/proposals', KEY_A, {
+      method: 'POST',
+      body: JSON.stringify({ scope: 'pricing', strategy_key: 'x:y:z', payload: {}, evidence: [1, 2, 3] }),
+    });
+    expect(forbidden.status).toBe(201);
+    expect(forbidden.body['stage']).toBe('rejected');
+
+    const strong = await create([{ ref: 'a' }, { ref: 'b' }, { ref: 'c' }]);
+    const id = String(strong.body['id']);
+    expect((await transition(id, 'reviewed')).status).toBe(200);
+    // Backtest gate: no backtest yet.
+    expect((await transition(id, 'tested')).status).toBe(409);
+    const backtest = await api(`/v1/learning/proposals/${id}/backtest`, KEY_A, { method: 'POST', body: '{}' });
+    expect(backtest.status).toBe(200);
+    // Earlier CF-7 missions produced decided (verified) findings, so
+    // the shadow backtest has material and passes.
+    expect((backtest.body['backtest'] as Record<string, unknown>)['verdict']).toBe('pass');
+    expect((await transition(id, 'tested')).status).toBe(200);
+    expect((await transition(id, 'approved')).status).toBe(200);
+    const deployed = await transition(id, 'deployed');
+    expect(deployed.status).toBe(200);
+    expect(deployed.body['stage']).toBe('deployed');
+    expect(deployed.body['strategy_version']).toBe(1);
+    const active = await db
+      .prepare("SELECT status FROM strategy_versions WHERE org_id = 'org-a' AND strategy_key = 'SEARCH:research:local' AND version = 1")
+      .first<{ status: string }>();
+    expect(active!.status).toBe('active');
+
+    const rolledBack = await transition(id, 'rolled_back');
+    expect(rolledBack.status).toBe(200);
+    const after = await db
+      .prepare("SELECT status FROM strategy_versions WHERE org_id = 'org-a' AND strategy_key = 'SEARCH:research:local' AND version = 1")
+      .first<{ status: string }>();
+    expect(after!.status).toBe('rolled_back');
+
+    const scorecards = await api('/v1/learning/scorecards', KEY_A);
+    expect(scorecards.status).toBe(200);
+    expect(Array.isArray(scorecards.body['items'])).toBe(true);
+  }, 60_000);
+
+  it('CEO synthesis deduplicates findings, flags conflicts and never demotes a critical finding', async () => {
+    const { mission } = await createMissionRecord(envCf7(), keyCtx, {
+      templateDef: { intent: 'cf7-ceo', steps: [localStep('ceo', 'ORCHESTRATOR')] },
+      goal: 'cf7 ceo',
+    });
+    const base = { organizationId: 'org-a', missionId: mission.id, stepId: null, evidence: [{ type: 'source', ref: 'fixture' }] };
+    const first = await recordFinding(db, { ...base, agentId: 'SEARCH', kind: 'claim', title: 'Critical fixture claim', severity: 'critical', dedupeKey: 'claim:fixture' });
+    const dupe = await recordFinding(db, { ...base, agentId: 'SEARCH', kind: 'claim', title: 'Critical fixture claim', severity: 'critical', dedupeKey: 'claim:fixture' });
+    expect(first.created).toBe(true);
+    expect(dupe.created).toBe(false); // same rule key — no duplicate row
+    expect(dupe.finding.id).toBe(first.finding.id);
+    await recordFinding(db, { ...base, agentId: 'MARKET', kind: 'claim', title: 'Same prefix, low severity', severity: 'low', dedupeKey: 'claim:other' });
+
+    expect(await driveMissionInProcess(envCf7(), mission.id)).toBe('done');
+    const steps = await loadSteps(db, mission.id);
+    const ceo = (JSON.parse(steps[0]!.output!) as Record<string, unknown>)['ceo'] as Record<string, unknown>;
+    expect(ceo['findings_total']).toBe(2); // the 2 seeded findings (the ceo_synthesis finding is recorded after synthesis runs)
+    const top3 = ceo['top3'] as Record<string, unknown>[];
+    expect(top3[0]!['severity']).toBe('critical');
+    expect(top3[0]!['score']).toBeGreaterThanOrEqual(100);
+    expect(String(ceo['decision_package'])).toContain('Top priorities');
+  }, 60_000);
+
+  it('strategies unused for 90 days go stale in the sweep', async () => {
+    const old = new Date(Date.now() - 100 * 24 * 3600 * 1000).toISOString();
+    await db
+      .prepare(
+        `INSERT INTO strategy_versions (org_id, strategy_key, version, config_json, status, created_at, updated_at, last_used_at)
+         VALUES ('org-a', 'STALE:test:local', 1, '{}', 'active', ?, ?, ?)`,
+      )
+      .bind(old, old, old)
+      .run();
+    const swept = await sweepStaleStrategies(db);
+    expect(swept).toBeGreaterThanOrEqual(1);
+    const row = await db
+      .prepare("SELECT status FROM strategy_versions WHERE strategy_key = 'STALE:test:local'")
+      .first<{ status: string }>();
+    expect(row!.status).toBe('stale');
+  });
+
+  it('pyramid data is organization-scoped: org B sees none of org A\u2019s findings or failures', async () => {
+    const failuresB = await api('/v1/failures', KEY_B);
+    expect(failuresB.status).toBe(200);
+    expect((failuresB.body['items'] as Record<string, unknown>[]).every((f) => f['org_id'] === 'org-b')).toBe(true);
+    const findingsB = await api('/v1/findings', KEY_B);
+    expect((findingsB.body['items'] as Record<string, unknown>[])).toHaveLength(0);
+  });
 });

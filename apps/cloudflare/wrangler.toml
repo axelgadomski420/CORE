@@ -1,4 +1,4 @@
-# RADAR — Cloudflare edition (Stages CF-1 + CF-2 + CF-3 + CF-4 + CF-5 + CF-6).
+# RADAR — Cloudflare edition (Stages CF-1 + CF-2 + CF-3 + CF-4 + CF-5 + CF-6 + CF-7).
 # Local development/testing only until the owner creates a Cloudflare
 # account: database_id below is a placeholder; `wrangler deploy` requires
 # a real D1 database id from the owner's account (see
@@ -63,6 +63,16 @@ max_concurrency = 5
 retry_delay = 60
 dead_letter_queue = "radar-push-dlq"
 
+# CF-7 agent pyramid: the Workers AI binding (src/models.ts). Free
+# plan: 10,000 Neurons/day per account, split per pyramid tier
+# (worker 50% / supervisor 30% / coordinator 15% / reserve 5%) and
+# enforced in D1 (ai_budget_days) with reservation before every call.
+# Status: unverified_live — Miniflare has no Workers AI, so the test
+# suite runs a deterministic fake adapter behind the same interface;
+# the first live call can only happen after deploy.
+[ai]
+binding = "AI"
+
 # WATCH checks: every 15 minutes the scheduled() handler runs due active
 # watch targets (free Cron Triggers: 5 triggers per account, min interval
 # 1 minute — one trigger is enough for the whole slice).
@@ -75,7 +85,7 @@ crons = ["*/15 * * * *"]
 # cannot reach private ranges from the edge anyway, and this flag exists
 # solely so Miniflare tests can use a local HTTP fixture server.
 ALLOW_PRIVATE_TARGETS = "false"
-APP_VERSION = "0.6.0-cf6"
+APP_VERSION = "0.7.0-cf7"
 # CF-6 daily Queues operation budget enforced in D1 (queue_budget_days).
 # Default in code: 9000 = the Free plan's 10,000 ops/day minus a 10%
 # margin for redeliveries and other account queue traffic.
@@ -106,6 +116,23 @@ WORKFLOW_STEPS_DAILY_LIMIT = "3000"
 #                           a token. Exhaustion skips checks with an
 #                           audit entry (watch.check_skipped).
 # GITHUB_HOURLY_BUDGET = "50"
+# CF-7 model plane — all optional operator settings:
+#   META_MODEL_API_KEY          -> SECRET, never a var in this file:
+#                                  `wrangler secret put META_MODEL_API_KEY`
+#                                  Absent = the meta-muse track is
+#                                  unconfigured (owner decision
+#                                  2026-12-14: key later). Contributor
+#                                  models are blocked in code (they
+#                                  train on content).
+#   META_MUSE_BUDGET_USD        -> plain var: paid-track budget.
+#                                  Default in code "0" — every paid
+#                                  call is blocked_policy until the
+#                                  owner raises it.
+#   WORKERS_AI_NEURONS_DAILY_LIMIT -> plain var: the daily neuron
+#                                  pool. Default in code 10000 = the
+#                                  Free plan's Workers AI allowance.
+# META_MUSE_BUDGET_USD = "0"
+# WORKERS_AI_NEURONS_DAILY_LIMIT = "10000"
 # CF-5 watch adapters — all optional operator vars:
 #   WIKIDATA_BASE_URL   -> default https://www.wikidata.org
 #   WIKIPEDIA_API_URL   -> URL template with {lang},

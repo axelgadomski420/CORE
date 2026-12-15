@@ -606,3 +606,356 @@ Named CF-6 limits/degradations:
   an audit of the whole CF edition, or deployment once the owner
   creates the Cloudflare account (real D1 id, domain, VAPID and
   Wikimedia contact are the operator inputs still outstanding).
+
+## 11. Whole-edition audit (CF-1..CF-6 as one system, 2026-12-15)
+
+The slices were built incrementally; this audit re-verified them as
+ONE system, from code and tests, not from the slice reports.
+Baseline before fixes: **60/60 Miniflare tests green**. After fixes
+and new audit tests: **71/71 green**, typecheck green,
+`wrangler deploy --dry-run` green (APP_VERSION 0.6.1-cf6).
+11 new tests: 1 subscription-isolation test in the CF-3 block and a
+10-test `CF audit (whole edition)` block at the end of
+`test/worker.test.ts`.
+
+### Findings fixed (with tests)
+
+- **HIGH — SSRF: IPv4-mapped IPv6 bypass.** The URL parser
+  normalizes `[::ffff:127.0.0.1]` to the hex form
+  `[::ffff:7f00:1]`; the guard only decoded the dotted form, so
+  every mapped private address passed. The guard now decodes both
+  forms numerically, and evaluates link-local/ULA ranges numerically
+  (fe80::/10, fc00::/7) instead of by string prefix (fe90::/febf::
+  slipped through). IPv4 shorthand spellings (hex/octal/integer,
+  `127.1`) were already caught via parser normalization — now
+  locked by tests. A public mapped address (`[::ffff:808:808]` =
+  8.8.8.8) is still allowed.
+- **HIGH — SSRF: redirect hops skipped the guard in provider
+  mode.** With `skipSsrf` (operator-configured provider base), the
+  redirect chain was followed unguarded. Now only the first URL is
+  trusted; every redirect target passes `assertPublicUrl`. Proven
+  by a fixture 302 to `169.254.169.254` being refused.
+- **HIGH — audit append was not atomic.** The entry INSERT and the
+  chain-head UPSERT were separate statements; a failure between
+  them wedged the chain permanently (stale head → every later
+  append collided on UNIQUE(prev_hash)). Both now go in one
+  `db.batch()` (a D1 transaction).
+- **MEDIUM — audit append starved under parallel writers.** At 40
+  parallel appends, tail writers exhausted the 10-attempt retry
+  budget (honest UNIQUE rejections — the chain never forked and
+  never lost a committed entry, but a caller like the queue
+  consumer would turn the throw into a redelivery). Retry budget
+  is now 30 attempts with decorrelated jittered backoff; the audit
+  test drives 40 parallel direct appends plus 12 parallel HTTP
+  creates: zero rejections, chain verifies.
+- **MEDIUM — cron invocation could exceed the subrequest limit,
+  silently.** The old comment claimed 20 targets fit in 50
+  subrequests; composite adapters break that (GitHub 3 fetches,
+  Sejm 2). The cron now has an explicit fetch budget
+  (40/invocation, per-type cost) and deferred targets are counted
+  in the run result, written to the cron audit entry and logged —
+  previously targets past the limit were skipped with no record.
+  Test: 15 composite GitHub targets → 13 processed, 2 deferred.
+- **MEDIUM — error responses leaked internals.** Non-HttpError
+  exceptions returned their raw message (D1/SQLite text) in the
+  API body, and unauthenticated `/readyz` returned error detail.
+  Both now return a generic body; details stay in server logs.
+- **MEDIUM — push subscriptions accepted undeliverable
+  endpoints.** Creation validated shape only; in a production
+  config (private targets disallowed) a private/loopback endpoint
+  was stored and then failed on every send forever. Creation now
+  runs the same `assertPublicUrl` guard as the sender (400 at
+  creation). Proven on a fresh instance without the fixture flag.
+- **MEDIUM — queue producer mis-settled partial failures.** If a
+  later `sendBatch` chunk threw, the producer released the WHOLE
+  ops reservation and marked ALL deliveries of the event
+  `failed` — including chunks already enqueued, which the consumer
+  then delivered anyway (state lied, budget under-counted). It now
+  settles only the un-enqueued deliveries and releases only their
+  ops. Test: 101 subscriptions, second chunk fails → 100 `queued`,
+  1 `failed`, reservation exactly 300 ops.
+- **LOW — consumer org check (defense in depth).** The queue
+  consumer now verifies the subscription's organization matches
+  the delivery's before sending; a mismatch settles the delivery
+  `dead` with an audit entry and sends nothing. Test included.
+
+### Verified sound (evidence, no fix needed)
+
+- **Route inventory / auth:** every route except `/healthz` and
+  `/readyz` requires an API key; scope checks verified by test on
+  the post-CF-1 surfaces (missions, usage, push, deliveries, audit
+  verify) with a `watch:read`-only key (403s), plus revoked (CF-1
+  tests) and expired (new test) keys → 401. Keys are looked up by
+  SHA-256 hash; raw keys never stored or compared.
+- **No secret leakage in responses:** subscription and delivery
+  payloads expose `endpoint_host` only; tests assert the raw
+  `p256dh`/`auth` material, key hashes and full endpoint paths
+  never appear in list responses.
+- **Organization isolation matrix:** watch get/snapshots/pause/
+  check/delete cross-key → 404; alerts lists disjoint across
+  organizations; subscriptions list/delete/unsubscribe cross-key
+  are honest no-ops; missions/deliveries isolation from CF-2/CF-6
+  tests still green.
+- **Migrations from zero:** a fresh Miniflare instance applying
+  0001→0007 in filename order yields the complete schema
+  (`/readyz` 200, 14 tables) and an empty audit chain that
+  verifies. Production applies them via `wrangler d1 migrations`,
+  which tracks applied migrations itself.
+- **Configuration:** every binding used in code exists in
+  `wrangler.toml` (D1, rate-limit Durable Object, Workflow, Queue
+  + DLQ, vars); no secret value in the toml or the repo (VAPID key
+  material and provider tokens are Worker secrets / env only);
+  dry-run validates all bindings.
+- **Failure semantics:** D1 error mid-fan-out settles per-chunk
+  (above); queue is at-least-once — a consumer crash after send
+  but before settle can duplicate one push, bounded by the
+  per-event claim markers and terminal-state acking; Workflow
+  step persistence is platform-managed and mission side effects
+  are keyed by the step state machine + create idempotency.
+
+### Capacity of the edition (arithmetic from code, Free plan)
+
+Per-operation D1 write cost (statements; the 100k rows-written/day
+quota also counts index entries, so treat these as lower bounds):
+
+| Operation | D1 writes | Notes |
+|---|---|---|
+| Watch check, no change | 3 (GitHub 5) | snapshot + target + health upsert; GitHub adds 2 for the hourly budget reservation |
+| Watch check, changed | 6 (GitHub 8) + fan-out | + alert insert, audit append (2 rows), push claim |
+| Audit append | 2 rows | entry + chain head, one batch = 1 query |
+| Mission step | ~4 | step/mission updates + step-budget counter; transitions add audit |
+| Push delivery (queue mode) | 2 | delivery insert + settle update; fan-out audit (2) is per event |
+
+Daily envelope (100k D1 rows written/day is ONE shared pool —
+snapshots, alerts, audit, deliveries, steps and counters all draw
+from it; there is **no global governor**, each slice budgets only
+itself: workflow steps 3000/day, queue ops 9000/day, GitHub
+50 req/h):
+
+| Resource | Ceiling on Free | Binding limit |
+|---|---|---|
+| Watch targets (≥60 min interval → ≤24 checks/day each) | ~1,300 arithmetic max if watch were the only writer; **≤ ~400 sustained** with half the write pool reserved for missions/push/audit | D1 writes/day |
+| Cron fetches | ≤40 per invocation × 96 runs = ≤3,840/day | 50 subrequests/invocation (fetch budget 40 + push headroom) |
+| Missions | ≤3,000 steps/day → e.g. 300 missions/day at 10 steps | code step budget (binds before D1 writes) |
+| Push deliveries | ≤3,000/day (3 queue ops each of the 9,000 code budget) | queue ops budget; e.g. 100 subscriptions × 30 alerting events/day |
+| Audit verify | full-chain scan: reads = chain length per call | operator-only; at 100k entries ≈ 100k rows read ≈ 2% of the 5M/day read quota per call |
+| Storage | snapshots ≈ 24 rows/target/day (~0.3–1 KB each) | 500 MB per database: ~100 targets reach the cap in roughly a year — **no retention exists** |
+
+**Top platform risk (unresolved, by design decision):** D1
+documents **50 queries per Worker invocation** on Free, while
+independent measurements (Dec 2026) show enforcement at 1,000 and
+`db.batch()` counting as one query. A full cron invocation is
+~160 queries (20 targets × ~8). If Cloudflare ever enforces the
+documented 50, cron processing must be split (≤5 targets per
+invocation, more frequent triggers) — the test deploy should run
+with a handful of targets first and observe. All other
+per-invocation limits (50 subrequests, 10 ms CPU) are respected
+by construction: the heaviest CPU path is one push encryption
+(WebCrypto, sub-ms) per send, and the audit append is O(1) —
+only the on-demand verify is O(n).
+
+### Deferred decisions (not fixed — owner's call)
+
+1. Global D1 write governor / alerting across slices (today each
+   slice budgets only itself against the shared 100k/day pool).
+2. Retention for snapshots and audit rows (500 MB/database cap;
+   see storage row above).
+3. Cron splitting if the documented 50 D1 queries/invocation is
+   ever enforced (see top platform risk).
+4. Pagination beyond 100 rows for watch/missions/alerts lists
+   (deliveries already paginate).
+
+### Verdict
+
+**GO for a test deploy** once the owner creates the Cloudflare
+account and supplies the outstanding operator inputs (real D1
+`database_id`, domain, VAPID secrets, a real Wikimedia contact in
+the User-Agent). Start with a few watch targets and observe the
+D1 queries-per-invocation behavior before scaling targets.
+Production-grade operation additionally wants decisions 1–2
+above. No push of this audit was made; it lands with the next
+approved snapshot.
+
+## 12. What CF-7 built (the self-learning agent pyramid, 2026-12-15)
+
+Design: `docs/CF7_PYRAMID_DESIGN.md` — an inventory of SALDO's
+collective (21 agents, GUARDIAN/RED TEAM/PCAFE, scorecards) against
+RADAR's monolith (22 Zod contracts, tier pyramid, Failure Memory),
+a per-capability matrix, and CF-7 as the union of both plus named
+improvements. Migration D1 `0008_pyramid.sql`; APP_VERSION
+0.7.0-cf7; **85/85 Miniflare v5 tests green** (71 regression from
+CF-1..CF-6 + the audit, 14 new), typecheck green, `wrangler deploy
+--dry-run` green. No push, no deploy.
+
+### Contracts (7b) — `src/agents.ts`
+
+21 contracts = the union of both parents' fields (RADAR's
+machine-validated shape, closed permission/tool lists, forbidden
+permissions, success criteria + SALDO's input/output kinds,
+`own-organization-only` data scope, typed evidence kinds,
+errorPolicy, `canExecute`). Composition: **12 workers / 6
+supervisors / 3 coordinators** (ORCHESTRATOR, PLANNER, CRITIC). The
+monolith's 22nd contract, SECURITY, is not an agent here — it is
+the deterministic layer-0 policy gate (design §4.2). `canExecute`
+is **always false** in this edition and the validator rejects
+`canExecute: true`. Contracts are code (source of truth) and are
+registered as versioned rows in `agent_contracts` (INSERT OR
+IGNORE — a change is a new version, never an edit).
+
+### Failure Memory (7a) — `src/learning.ts`
+
+A 1:1 port of the monolith's learning core (fingerprint,
+sanitization, anti-repeat) onto D1/WebCrypto; the test suite pins
+the port with a determinism vector. Every failed step attempt and
+every model failure is recorded with a deterministic fingerprint,
+deduplicated per organization. **Anti-repeat**: a strategy with
+≥2 failed attempts in the same error class is not executed again
+until a human records a retry justification
+(`POST /v1/failures/:id/justify`, ≥10 chars of what changed);
+SECURITY is exempt — learning never suppresses security work. The
+gate runs in the mission engine BEFORE step-budget consumption, so
+a blocked attempt costs no Workflow step.
+
+### Model plane (7b) — `src/models.ts`
+
+One adapter interface, two tracks:
+
+- **workers-ai** (free platform track): the `AI` binding, tier
+  mapped to the three Llama 3.1 8B variants (worker
+  `llama-3.1-8b-instruct-fp8-fast`, supervisor `-fp8`, coordinator
+  full). Status: **`unverified_live`** — Miniflare has no Workers
+  AI, so the suite runs a deterministic fake adapter behind the
+  SAME interface (`CF_TEST_MODE=1`, tests only); the production
+  binding code is complete, and no live call has ever been observed
+  from this edition. The ledger and API say so in those words.
+- **meta-muse** (paid track): mirrors the monolith — unconfigured
+  without `META_MODEL_API_KEY` (owner decision 2026-12-14: key
+  later), Contributor models blocked globally in code (they train
+  on content), paid budget 0 USD by default = every paid call
+  `blocked_policy`.
+
+Gates around every call, in order: configured → Failure Memory
+anti-repeat for the (provider, model) pair → per-organization model
+policy (seeded defaults: workers-ai approved for public data only,
+**nothing approved for confidential data**; confidential requires an
+approved row with a DPA reference) → **neuron budget** → the call.
+Budgets: the 10,000 Neurons/day account pool split worker 50% /
+supervisor 30% / coordinator 15% / reserve 5% (`ai_budget_days`,
+account-global like the step budget); the reserve serves only the
+coordinator and only for verification/escalation. Reservation is a
+conditional UPDATE before the call, settled with real usage after.
+The ledger (`model_calls`) stores counts and the prompt's SHA-256
+hash only — never prompt content. **Producer != verifier** is
+enforced: verification runs on a different model strictly above
+the producer tier; coordinator output has no higher tier, so the
+deterministic VERIFY module is its verifier (named ceiling, as in
+the monolith). A rejected verification records a
+`validation_rejected` model failure and escalates the producer
+once; provider failures escalate tier by tier (worker →
+supervisor → coordinator), each escalation a Failure Memory
+attempt.
+
+### Missions with the pyramid (7c)
+
+Steps carry their agent and tier (`mission_steps.agent_tier`,
+`model_provider`, `model_id`). A local step with `input.use_model`
+goes through the gated model path; provider steps are unchanged.
+**Findings are the one result semantics** (`findings` table):
+provider results, step errors, drafts, model outputs and blocks,
+and the CEO synthesis all land as findings with typed evidence and
+a rule `dedupe_key` — `UNIQUE(org, mission, dedupe_key)` is the
+deduplication mechanism. VERIFY (deterministic module) verifies
+findings against step outputs and records finding experiences;
+REPORT composes the report FROM findings when they exist; MEMORY
+reports findings as the mission's typed memory.
+
+**GUARDIAN + execution tokens** (`src/guardian.ts`): approving an
+external draft first runs the deterministic GUARDIAN over the
+frozen package (the step's input — the draft is a deterministic
+function of it): typed checks `evidence_complete`,
+`duplicate_package`, `budget` (warn), `package_frozen`. A `block`
+refuses the approval (409 `guardian_blocked`); the verdict is
+stored on the step either way. On approval the engine issues a
+**one-time PCAFE execution token** (TTL 5 min) bound to the
+SHA-256 of the frozen package; only the token's hash is stored.
+Consuming it (`POST /v1/execution-tokens/consume`) requires
+presenting the package — a hash mismatch, a second use, or an
+expired token fails closed. Nothing is ever sent: the token proves
+the binding for a send path this edition deliberately does not
+have.
+
+**needs_reconciliation**: an upstream HTTP 409 is classified
+`ambiguous_result` (the action may or may not have happened);
+step and mission park in `needs_reconciliation` and are NEVER
+retried blindly — a human resolves via
+`POST /v1/missions/:id/reconcile` (`requeue` = one deliberate
+retry, `fail` = dead + mission failed).
+
+### Learning and CEO (7d) — `src/learning.ts`, `src/findings.ts`
+
+- **Proposal cycle** in D1: proposed → reviewed → tested →
+  approved → deployed → monitored → rolled_back (+ rejected), with
+  the design's evidence gates: ≥3 evidence items to be reviewed; a
+  shadow backtest (on the organization's decided findings) before
+  `tested`; approval requires a passing backtest AND an explicit
+  `acknowledge_error_cost` when the strategy's agent has refuted
+  critical findings. Forbidden scopes (union of both parents:
+  security, permissions, tax-rules, pricing, providers,
+  external-data-sharing, irreversible-finance, budgets, approvals,
+  model-policies) are stored as rejected with the reason. Deploy =
+  a new `strategy_versions` row becomes active (versioning, never
+  an in-place edit); rollback reactivates the previous version.
+- **Scorecards** (LEARNING): findings verified/rejected, experience
+  confirmed/refuted rates, drift, and CF-7's addition — **error
+  cost** (refuted critical findings). Below the sample floor the
+  honest value is `insufficient_data`, never a number.
+- **Forgetting**: active strategies unused for 90 days go `stale`
+  in the cron sweep and stop influencing priorities.
+- **CEO mode** (ORCHESTRATOR synthesis step): dedupe count,
+  conflict detection (same finding family, different severities →
+  `conflicted`), Top 3 by severity with the bounded (±15)
+  experience adjustment — a critical finding is never lowered —
+  and a decision package naming the active strategy versions it
+  ran under.
+
+### API additions
+
+`GET /v1/agents`, `GET /v1/agents/:id` (scope `agents:read`);
+`GET /v1/findings` (`missions:read`); `GET /v1/failures`,
+`GET /v1/failures/:id`, `POST /v1/failures/:id/justify`
+(`learning:read`/`learning:write`); `GET|POST
+/v1/learning/proposals`, `POST /v1/learning/proposals/:id/backtest`,
+`POST /v1/learning/proposals/:id/transition`,
+`GET /v1/learning/scorecards`; `GET /v1/ai/usage` (`ai:read`) —
+per-tier neuron budgets vs reserved/used plus today's call counts,
+with both tracks' honest statuses; `POST
+/v1/execution-tokens/consume` (`missions:approve`);
+`POST /v1/missions/:id/reconcile` (`missions:approve`).
+
+### Deviations from the design (with reasons)
+
+1. **21 contracts, not 22** (§4.8's test sketch says 22): the
+   tasking and §4.2 fix the composition at 12/6/3 = 21, with
+   SECURITY as the layer-0 gate rather than an agent.
+2. **Coordinator per-call neuron cap 1400, not 2400**: the
+   coordinator tier budget is 15% of 10,000 = 1,500 neurons; a
+   2,400 cap would make every coordinator call unreservable.
+3. **Execution-token TTL 5 min** (the migration sketch's SALDO
+   parity), and the token is returned once in the approval
+   response (the sketch's comment said it never leaves the server;
+   the consume-by-package-hash proof needs a bearer artifact, and
+   only its hash is stored).
+4. **Backtest material** is the organization's decided findings
+   (the CF edition has no separate regression-case store); with no
+   decided findings the verdict is honestly `insufficient_data`
+   and the approve gate stays shut.
+
+### Verdict
+
+**CF-7 GO (code)** — the pyramid is complete and proven on the
+fake adapter and the deterministic paths. **Live Workers AI is
+unverified by construction** until the owner's test deploy: the
+first real `AI` binding call, real neuron metering vs the pricing
+table, and the meta-muse track (key + budget are the owner's)
+remain open. Next step: push the whole pending snapshot (CF audit
++ CF-7) on the owner's approval, then the test deploy from §11.

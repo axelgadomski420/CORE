@@ -264,25 +264,59 @@ export async function runWatchCheck(env: Env, watchId: string): Promise<WatchChe
   }
 }
 
-/** Cron entry point: process due active targets, bounded per run. Each
- * check costs ~1 subrequest (+ D1 calls); 20 targets stay well inside
- * the Free plan's 50 subrequests per invocation. */
+/** Estimated upstream fetches one check of this type performs. The
+ * composite adapters are the reason a bare target count is not a
+ * budget: GitHub without a #feed suffix makes 3 requests per check
+ * and Sejm makes 2 — 20 such targets in one cron invocation would be
+ * 40-60 fetches against the Free plan's 50 subrequests per invocation
+ * (CF audit, area 6; the pre-audit comment here claimed 20 targets
+ * "stay well inside" 50, which is only true for 1-fetch types). */
+export function watchFetchCost(row: { type: string; target_ref: string }): number {
+  if (row.type === 'github') return row.target_ref.includes('#') ? 1 : 3;
+  if (row.type === 'sejm') return 2;
+  return 1;
+}
+
+/** Fetch budget for one cron invocation: 40 of the Free plan's 50
+ * subrequests, leaving headroom for the invocation's own non-fetch
+ * calls and redirect hops. */
+export const CRON_FETCH_BUDGET = 40;
+
+/** Cron entry point: process due active targets, bounded per run by
+ * BOTH the target cap and the fetch budget above. Targets that do
+ * not fit are NOT silently dropped (CF audit, area 9): they are
+ * counted in `due`/`deferred` and flow into the cron audit entry the
+ * scheduled handler writes, so an overloaded edition is visible. */
 export async function runDueChecks(
   env: Env,
   limit = 20,
-): Promise<{ processed: number; alerts: number; errors: number; skipped: number }> {
+): Promise<{ processed: number; alerts: number; errors: number; skipped: number; due: number; deferred: number }> {
+  const now = nowIso();
+  const dueRow = await env.DB
+    .prepare("SELECT COUNT(*) AS n FROM watch_targets WHERE status = 'active' AND next_run_at <= ?")
+    .bind(now)
+    .first<{ n: number }>();
+  const due = dueRow?.n ?? 0;
   const { results } = await env.DB
-    .prepare("SELECT id FROM watch_targets WHERE status = 'active' AND next_run_at <= ? ORDER BY next_run_at ASC LIMIT ?")
-    .bind(nowIso(), limit)
-    .all<{ id: string }>();
+    .prepare("SELECT id, type, target_ref FROM watch_targets WHERE status = 'active' AND next_run_at <= ? ORDER BY next_run_at ASC LIMIT ?")
+    .bind(now, limit)
+    .all<{ id: string; type: string; target_ref: string }>();
   let alerts = 0;
   let errors = 0;
   let skipped = 0;
+  let processed = 0;
+  let fetchSpent = 0;
   for (const row of results) {
+    const cost = watchFetchCost(row);
+    // Always process at least one target per run, even if its own
+    // cost exceeds the budget — otherwise a costly type could starve.
+    if (processed > 0 && fetchSpent + cost > CRON_FETCH_BUDGET) break;
+    fetchSpent += cost;
     const result = await runWatchCheck(env, row.id);
+    processed += 1;
     if (result.alert_id) alerts += 1;
     if (result.status === 'error') errors += 1;
     if (result.status === 'skipped') skipped += 1;
   }
-  return { processed: results.length, alerts, errors, skipped };
+  return { processed, alerts, errors, skipped, due, deferred: Math.max(0, due - processed) };
 }

@@ -1131,3 +1131,181 @@ edycji CF albo deploy po założeniu konta Cloudflare przez
 właściciela (prawdziwe database_id D1, domena, VAPID, kontakt
 Wikimedia). CF-6 czeka na zgodę właściciela na push
 (CF-1..CF-5 wypchnięte jako 35f62a2).
+
+### Audyt całej edycji CF (CF-1..CF-6 jako jeden system, 2026-12-15)
+
+Plastry budowano przyrostowo, więc audyt zweryfikował edycję jako
+JEDEN system, z dowodami z kodu i testów, nie z raportów plastrów.
+**Baseline: 60/60 testów Miniflare zielonych; po naprawach i nowych
+testach audytowych: 71/71**, typecheck zielony, `wrangler deploy
+--dry-run` zielony (APP_VERSION 0.6.1-cf6). Pełna sekcja z tabelą
+pojemności: `docs/CLOUDFLARE_ARCHITECTURE.md` §11.
+
+**Naprawione (każda z testem):**
+- **SSRF (HIGH)**: IPv4-mapped IPv6 w formie hex (`[::ffff:7f00:1]`
+  = 127.0.0.1) przechodził przez guard — parser URL normalizuje
+  zapis kropkowy do hex, a guard dekodował tylko kropkowy; zakresy
+  fe80::/10 i fc00::/7 liczono prefiksami stringowymi (fe90/feBF
+  przechodziły). Guard liczy teraz numerycznie; publiczny mapped
+  (8.8.8.8) nadal dozwolony.
+- **SSRF (HIGH)**: w trybie providera (`skipSsrf`) łańcuch
+  redirectów szedł bez guarda — teraz guard przechodzi każdy hop
+  poza pierwszym, zaufanym URL-em operatora (test: 302 na
+  169.254.169.254 odrzucony).
+- **Hash-chain (HIGH)**: INSERT wpisu i UPSERT głowy łańcucha były
+  osobnymi zapytaniami — awaria pomiędzy klinowała łańcuch na
+  zawsze; teraz jeden `db.batch()`. Przy 40 równoległych zapisach
+  limit 10 prób głodził ostatnich pisarzy (uczciwe odrzucenia
+  UNIQUE, bez rozwidleń i bez utraty wpisów) — teraz 30 prób
+  z jitterowanym backoffem; test: 40 zapisów bezpośrednich + 12
+  równoległych HTTP, zero odrzuceń, łańcuch się weryfikuje.
+- **Cron (MEDIUM)**: komentarz „20 celów mieści się w 50
+  subrequestów" był fałszywy dla adapterów composite (GitHub 3
+  fetche, Sejm 2) — teraz jawny budżet 40 fetchy/invocation
+  z kosztem per typ, a odroczone cele trafiają do audytu i logu
+  (wcześniej pomijane po cichu). Test: 15 celów GitHub → 13
+  przetworzonych, 2 odroczone.
+- **Wycieki (MEDIUM)**: odpowiedzi 500 zwracały surowy tekst
+  błędów D1/SQLite, a nieuwierzytelniony `/readyz` zwracał
+  szczegół błędu — teraz generyczny body, szczegóły tylko w logu.
+- **Push (MEDIUM)**: tworzenie subskrypcji przyjmowało endpointy,
+  które nadawca i tak by odrzucił (hosty prywatne przy konfiguracji
+  produkcyjnej) — teraz walidacja `assertPublicUrl` przy tworzeniu
+  (400). Producent kolejki przy częściowej porażce `sendBatch`
+  zwalniał całą rezerwację budżetu i oznaczał `failed` także
+  dostawy już zakolejkowane (konsument je potem dostarczał) —
+  teraz rozlicza tylko niedostarczone (test: 101 subskrypcji,
+  pada drugi chunk → 100 queued / 1 failed / rezerwacja 300 ops).
+  Konsument dodatkowo weryfikuje zgodność organizacji subskrypcji
+  i dostawy (mismatch → `dead` + audyt, bez wysyłki).
+- **Macierz izolacji uzupełniona testami**: scope na powierzchniach
+  po CF-1 (missions/usage/push/deliveries/audit → 403 dla klucza
+  watch:read), klucz wygasły → 401, watch snapshots/pause/check/
+  delete cross-key → 404, listy alertów rozłączne między
+  organizacjami, subskrypcje cross-key (lista/delete/unsubscribe),
+  skan wycieków (brak `p256dh`/`auth`/hashy kluczy/pełnych
+  endpointów w odpowiedziach — tylko host).
+- **Migracje od zera**: świeża instancja, 0001→0007 → schemat
+  kompletny (readyz 200, 14 tabel), pusty łańcuch audytu się
+  weryfikuje.
+
+**Pojemność edycji (arytmetyka z kodu, Free)**: pula 100k zapisów
+D1/dzień jest WSPÓLNA (snapshoty, alerty, audyt = 2 wiersze/wpis,
+dostawy, kroki, liczniki), a globalnego rozliczania brak — każdy
+plaster liczy tylko siebie (kroki 3000/dzień, kolejka 9000
+ops/dzień, GitHub 50/h). Watch check = 3 zapisy (GitHub 5), ze
+zmianą 6 (GitHub 8) + fan-out; krok misji ~4; dostawa push 2.
+Progi: **≤ ~400 celów watch** trwale (arytmetyczny sufit ~1300
+przy połowie puli zarezerwowanej dla reszty), **≤ 3000 kroków
+misji/dzień** (np. 300 misji × 10 kroków), **≤ 3000 dostaw
+push/dzień** (np. 100 subskrypcji × 30 zdarzeń). Verify łańcucha
+jest O(n) — tylko na żądanie operatora, append jest O(1).
+
+**Główne ryzyko platformowe**: D1 dokumentuje 50 zapytań/
+invocation na Free, a niezależne pomiary (XII 2026) pokazują
+egzekwowanie na 1000 (`db.batch()` = 1 zapytanie). Pełna
+invocation cronu to ~160 zapytań — gdyby Cloudflare egzekwował
+dokumentację, cron trzeba dzielić (≤5 celów/invocation). Deploy
+testowy z kilkoma celami ma to pokazać przed skalowaniem.
+
+**Decyzje odłożone (właściciel)**: (1) globalny governor zapisów
+D1 z alertowaniem, (2) retencja snapshotów/audytu (cap 500 MB na
+bazę; ~100 celów osiąga go w ok. rok), (3) ewentualny podział
+cronu wg powyższego ryzyka, (4) paginacja list powyżej 100
+wierszy (dostawy już mają).
+
+**Werdykt audytu CF: GO do deploya testowego** po założeniu konta
+Cloudflare przez właściciela i podaniu brakujących danych
+operatorskich (prawdziwe `database_id` D1, domena, sekrety VAPID,
+prawdziwy kontakt Wikimedia w User-Agent — dziś placeholder).
+Zacząć od kilku celów watch i obserwować zachowanie limitu
+zapytań D1. Audyt wykonany lokalnie, bez pusha — wejdzie
+z następnym zatwierdzonym snapshotem.
+
+### CF-7: PIRAMIDA AGENTÓW SAMOUCZĄCYCH SIĘ (2026-12-15)
+
+Zbudowana wg `docs/CF7_PYRAMID_DESIGN.md` (inwentaryzacja SALDO
+kolektyw kontra RADAR monolit, macierz per zdolność, projekt jako
+suma obu + ulepszenia). Jeden przyrost, podplastry 7a–7d, lokalnie
+bez pusha i deploya. **85/85 testów Miniflare v5 zielonych** (71
+regresji CF-1..CF-6 + audyt, 14 nowych CF-7), typecheck zielony,
+`wrangler deploy --dry-run` zielony, APP_VERSION 0.7.0-cf7,
+migracja D1 0008.
+
+- **7a Failure Memory bez modeli**: port 1:1 logiki monolitu
+  (fingerprint/sanityzacja/anty-powtórka) na D1/WebCrypto; test
+  determinizmu fingerprintu względem reguł monolitu. Anty-powtórka:
+  ≥2 nieudane próby tej samej strategii w tej samej klasie błędu =
+  blokada do czasu `retry_justification` człowieka; SECURITY
+  zwolniony. Bramka w silniku misji PRZED konsumpcją budżetu
+  kroków — zablokowana próba nie kosztuje kroku Workflow.
+- **7b Adapter modeli i bramki**: jeden interfejs adaptera, dwa
+  tory. Workers AI (binding `AI`, mapowanie warstw na 3 warianty
+  Llama 3.1 8B) ze statusem **`unverified_live`** — Miniflare nie
+  ma Workers AI, testy jadą na fałszywym adapterze o tym samym
+  interfejsie (`CF_TEST_MODE=1`), kod bindingu produkcyjnego
+  kompletny, żadne żywe wywołanie nie padło i nic tego nie udaje.
+  Slot meta-muse jak w monolicie: `unconfigured` bez klucza
+  (decyzja właściciela: klucz później), Contributor zablokowany
+  globalnie, budżet płatny 0 USD = `blocked_policy`. Bramki w
+  kolejności: konfiguracja → anty-powtórka (provider, model) →
+  polityki per organizacja (seed: nic zatwierdzonego do danych
+  poufnych; poufne wymaga decyzji approved + referencji DPA) →
+  budżet Neuronów per warstwa 50/30/15/5 z puli 10 000/dzień,
+  rezerwacja warunkowym UPDATE przed wywołaniem, rozliczenie po;
+  rezerwa 5% tylko dla koordynatora (weryfikacja/eskalacja).
+  Ledger `model_calls` bez treści promptów (tylko hash SHA-256).
+  Kontrakty = suma pól RADAR+SALDO, **21 kontraktów (12/6/3)**;
+  SECURITY to bramka warstwy 0, nie agent; `canExecute` zawsze
+  false, walidator odrzuca true. Producent != weryfikator
+  egzekwowane (weryfikator ściśle wyższa warstwa; nad
+  koordynatorem moduł deterministyczny VERIFY — nazwany sufit);
+  odrzucona weryfikacja = failure `validation_rejected` + eskalacja
+  producenta; błędy providera eskalują warstwa po warstwie.
+- **7c Misje z piramidą**: kroki mają agenta i warstwę; wywołania
+  modeli tylko przez bramki; kroki providerowe bez zmian. Findings
+  = jedna semantyka wyników i claimów (dedupe regułowym kluczem,
+  UNIQUE w D1). GUARDIAN jako bramka werdyktu przy akceptacji
+  draftu (kontrole typowane: evidence_complete, duplicate_package,
+  budget=warn, package_frozen) — block = 409 `guardian_blocked`,
+  werdykt zapisany na kroku. Token wykonania PCAFE: jednorazowy,
+  TTL 5 min, powiązany z hashem zamrożonego pakietu (wejście kroku),
+  w D1 tylko hash tokenu; konsumpcja wymaga prezentacji pakietu.
+  `needs_reconciliation` zamiast ślepego retry: HTTP 409 upstream =
+  `ambiguous_result`, krok i misja parkują, człowiek rozstrzyga
+  (`requeue`/`fail`).
+- **7d Uczenie i CEO**: cykl PROPOSE→REVIEW→TEST→APPROVE→DEPLOY→
+  MONITOR→ROLLBACK jako stany w D1 z bramkami dowodowymi (min. 3
+  dowody do review; shadow backtest na zdecydowanych findings
+  organizacji przed tested; approve wymaga backtestu `pass` oraz —
+  przy koszcie błędu krytycznego — `acknowledge_error_cost`);
+  scope'y zakazane (suma SALDO+RADAR) odrzucane przy tworzeniu z
+  zapisanym powodem. Deploy = nowa wersja strategii (nigdy edycja
+  w miejscu), rollback reaktywuje poprzednią. Scorecardy z
+  kosztem błędu (odrzucone findings krytyczne), `insufficient_data`
+  poniżej progu próby. Zapominanie strategii po 90 dniach (sweep w
+  cronie). Tryb CEO w ORCHESTRATORZE: dedupe, konflikty, Top 3 z
+  ograniczoną (±15) korektą doświadczenia — krytyczny finding
+  nigdy nie jest obniżany — pakiet decyzyjny z wersjami strategii.
+  API: `/v1/agents`, `/v1/findings`, `/v1/failures` (+justify),
+  `/v1/learning/proposals` (+backtest/transition),
+  `/v1/learning/scorecards`, `/v1/ai/usage`,
+  `/v1/execution-tokens/consume`, `/v1/missions/:id/reconcile`.
+
+**Odchyłki od projektu (z powodami)**: (1) 21 kontraktów zamiast
+22 ze szkicu testu §4.8 — §4.2 i zadanie właściciela ustalają
+12/6/3, a SECURITY jest bramką warstwy 0; (2) limit rezerwacji
+koordynatora 1400 zamiast 2400 neuronów — budżet warstwy to 1500
+(15% z 10 000), cap 2400 blokowałby każde wywołanie koordynatora;
+(3) token wykonania zwracany raz w odpowiedzi approve (konsumpcja
+przez hash pakietu wymaga artefaktu nośnego; w D1 tylko hash);
+(4) materiał backtestu = zdecydowane findings organizacji (brak
+osobnego magazynu przypadków regresyjnych w edycji CF); bez nich
+werdykt `insufficient_data` i bramka approve zostaje zamknięta.
+
+**Werdykt CF-7: GO (kod)**. Dowód jest na fałszywym adapterze i
+ścieżkach deterministycznych; na żywe Workers AI czeka po deployu:
+pierwsze prawdziwe wywołanie bindingu `AI`, rzeczywisty pomiar
+neuronów wobec cennika oraz tor meta-muse (klucz i budżet po
+stronie właściciela). Następny krok: push całości (audyt CF +
+CF-7) po zatwierdzeniu właściciela, potem deploy testowy.

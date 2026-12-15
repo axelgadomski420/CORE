@@ -8,9 +8,25 @@ import {
   loadMission,
   loadSteps,
   missionDto,
+  reconcileMission,
   type MissionRow,
 } from './missions.js';
+import { AGENT_CONTRACTS, contractDto, ensureAgentContracts, getContract } from './agents.js';
 import {
+  computeScorecards,
+  createProposal,
+  loadProposal,
+  proposalDto,
+  runProposalBacktest,
+  sweepStaleStrategies,
+  transitionProposal,
+  type ProposalStage,
+} from './learning.js';
+import { aiUsage } from './models.js';
+import { findingDto, listFindings } from './findings.js';
+import { consumeExecutionToken } from './guardian.js';
+import {
+  assertPublicUrl,
   EURLEX_PROBE_QUERY,
   fetchBzp,
   fetchDaneGovPl,
@@ -36,7 +52,7 @@ export { MissionWorkflow } from './workflow.js';
 export { RateLimiter } from './ratelimit.js';
 
 /**
- * RADAR — Cloudflare edition (Stages CF-1 + CF-2 + CF-3 + CF-4 + CF-5 + CF-6).
+ * RADAR — Cloudflare edition (Stages CF-1 + CF-2 + CF-3 + CF-4 + CF-5 + CF-6 + CF-7).
  *
  * RADAR's monitoring heart and mission engine as a single Worker:
  *  - scheduled() (Cron Trigger): due WATCH checks -> snapshot/diff/alert;
@@ -55,7 +71,17 @@ export { RateLimiter } from './ratelimit.js';
  *    synchronous sender is the named fallback (fanout_mode);
  *  - watch adapters (CF-4): Sejm proceedings/votings, dane.gov.pl and
  *    GitHub promoted from registry-only to real watch types, GitHub
- *    behind a hard D1 hourly budget guard (src/providers.ts).
+ *    behind a hard D1 hourly budget guard (src/providers.ts);
+ *  - agent pyramid (CF-7): 21 union contracts (12 workers / 6
+ *    supervisors / 3 coordinators), Failure Memory with anti-repeat,
+ *    gated model calls (Workers AI binding — unverified_live; the
+ *    meta-muse slot unconfigured), per-tier neuron budgets, findings
+ *    as the one result semantics, the GUARDIAN verdict gate with
+ *    one-time PCAFE execution tokens, needs_reconciliation for
+ *    ambiguous provider outcomes, and the PROPOSE->...->ROLLBACK
+ *    learning cycle with evidence gates (src/agents.ts,
+ *    src/learning.ts, src/models.ts, src/findings.ts, src/guardian.ts;
+ *    design: docs/CF7_PYRAMID_DESIGN.md).
  *
  * There are NO user sessions in this slice (named degradation): key
  * creation/revocation is out of band (wrangler d1 / the main stack's
@@ -75,8 +101,11 @@ function json(body: unknown, status = 200, headers: Record<string, string> = {})
 
 function errorResponse(e: unknown): Response {
   if (e instanceof HttpError) return json({ error: { code: e.code, message: e.message } }, e.status, e.headers ?? {});
-  const message = e instanceof Error ? e.message : String(e);
-  return json({ error: { code: 'internal_error', message } }, 500);
+  // Unexpected failures are logged with detail but answered generically:
+  // raw D1/SQLite error text would leak schema internals to any key
+  // holder (CF audit, area 1).
+  console.error('radar-cf internal error:', e instanceof Error ? (e.stack ?? e.message) : String(e));
+  return json({ error: { code: 'internal_error', message: 'Internal error' } }, 500);
 }
 
 const WATCH_TYPES = ['url', 'rss', 'krs', 'eli', 'bzp', 'gdelt', 'nbp', 'hackernews', 'sejm', 'dane-gov-pl', 'github', 'wikidata', 'wikipedia', 'eur-lex'] as const;
@@ -187,7 +216,9 @@ async function handleFetch(req: Request, env: Env, ctx?: ExecutionContext): Prom
           ready ? 200 : 503,
         );
       } catch (e) {
-        return json({ status: 'not_ready', db: false, error: e instanceof Error ? e.message : String(e) }, 503);
+        // readyz is unauthenticated: no error detail in the body.
+        console.error('radar-cf readyz failed:', e instanceof Error ? e.message : String(e));
+        return json({ status: 'not_ready', db: false }, 503);
       }
     }
 
@@ -413,7 +444,7 @@ async function handleFetch(req: Request, env: Env, ctx?: ExecutionContext): Prom
       await executor.start(env, mission.id, ctx ? (p) => ctx.waitUntil(p) : undefined);
       return json(created, 201);
     }
-    const missionMatch = /^\/v1\/missions\/([0-9a-f-]{36})(?:\/(approve|reject))?$/.exec(path);
+    const missionMatch = /^\/v1\/missions\/([0-9a-f-]{36})(?:\/(approve|reject|reconcile))?$/.exec(path);
     if (missionMatch) {
       const missionId = missionMatch[1]!;
       const action = missionMatch[2];
@@ -439,8 +470,223 @@ async function handleFetch(req: Request, env: Env, ctx?: ExecutionContext): Prom
         const steps = await loadSteps(db, missionId);
         const dto = missionDto(mission, steps) as Record<string, unknown>;
         dto['resume'] = { executor: executor.kind, resumed: resume.resumed, ...(resume.error ? { error: resume.error } : {}) };
+        // CF-7: an approved draft carries the one-time execution
+        // token (PCAFE) — shown here once; D1 stores only its hash.
+        if (result.executionToken) {
+          dto['execution_token'] = {
+            token: result.executionToken.token,
+            token_id: result.executionToken.token_id,
+            package_hash: result.executionToken.package_hash,
+            expires_at: result.executionToken.expires_at,
+          };
+        }
         return json(dto);
       }
+      if (method === 'POST' && action === 'reconcile') {
+        const key = await requireApiKey(env, req, 'missions:approve');
+        const body = (await req.json().catch(() => ({}))) as Record<string, unknown>;
+        const resolution = body['resolution'];
+        if (resolution !== 'requeue' && resolution !== 'fail') {
+          throw new HttpError(400, 'invalid_resolution', "resolution must be 'requeue' or 'fail'");
+        }
+        const result = await reconcileMission(env, key, missionId, resolution);
+        if (resolution === 'requeue') {
+          const executor = selectExecutor(env);
+          await executor.start(env, missionId, ctx ? (p) => ctx.waitUntil(p) : undefined).catch(() => undefined);
+          const mission = await loadMission(db, key.organizationId, missionId);
+          const steps = await loadSteps(db, missionId);
+          return json(missionDto(mission, steps));
+        }
+        return json(missionDto(result.mission, result.steps));
+      }
+    }
+
+    // ---------------------------------------------------------- CF-7 pyramid: agents
+    if (path === '/v1/agents' && method === 'GET') {
+      await requireApiKey(env, req, 'agents:read');
+      await ensureAgentContracts(db);
+      const { results } = await db
+        .prepare('SELECT agent_id, version, tier FROM agent_contracts ORDER BY agent_id ASC')
+        .all<{ agent_id: string; version: string; tier: string }>();
+      const registered = new Map(results.map((r) => [r.agent_id, r]));
+      return json({
+        items: AGENT_CONTRACTS.map((c) => ({
+          ...contractDto(c),
+          registered_version: registered.get(c.id)?.version ?? null,
+        })),
+        tiers: { worker: 12, supervisor: 6, coordinator: 3 },
+        note: 'SECURITY is not an agent in the CF edition: it is the deterministic layer-0 policy gate (design §4.2). can_execute is false for every agent — the CF edition executes nothing externally.',
+      });
+    }
+    const agentMatch = /^\/v1\/agents\/([A-Z_]+)$/.exec(path);
+    if (agentMatch && method === 'GET') {
+      await requireApiKey(env, req, 'agents:read');
+      const contract = getContract(agentMatch[1]!);
+      if (!contract) throw new HttpError(404, 'not_found', `Agent '${agentMatch[1]}' not found`);
+      return json(contractDto(contract));
+    }
+
+    // ---------------------------------------------------------- CF-7 findings
+    if (path === '/v1/findings' && method === 'GET') {
+      const key = await requireApiKey(env, req, 'missions:read');
+      const missionId = url.searchParams.get('mission_id') ?? undefined;
+      const rows = await listFindings(db, key.organizationId, missionId);
+      return json({ items: rows.map(findingDto) });
+    }
+
+    // ---------------------------------------------------------- CF-7 Failure Memory
+    if (path === '/v1/failures' && method === 'GET') {
+      const key = await requireApiKey(env, req, 'learning:read');
+      const { results } = await db
+        .prepare(
+          `SELECT f.*, (SELECT COUNT(*) FROM failure_attempts fa WHERE fa.failure_id = f.id) AS attempts,
+                  (SELECT COUNT(*) FROM retry_justifications rj WHERE rj.failure_id = f.id) AS justifications
+             FROM failures f WHERE f.org_id = ? ORDER BY f.last_seen_at DESC LIMIT 100`,
+        )
+        .bind(key.organizationId)
+        .all<Record<string, unknown>>();
+      return json({
+        items: results.map((r) => ({ ...r, context: JSON.parse(String(r['context_json'] ?? '{}')), context_json: undefined })),
+      });
+    }
+    const failureMatch = /^\/v1\/failures\/([0-9a-f-]{36})(\/justify)?$/.exec(path);
+    if (failureMatch) {
+      const failureId = failureMatch[1]!;
+      if (method === 'GET' && !failureMatch[2]) {
+        const key = await requireApiKey(env, req, 'learning:read');
+        const failure = await db
+          .prepare('SELECT * FROM failures WHERE org_id = ? AND id = ?')
+          .bind(key.organizationId, failureId)
+          .first<Record<string, unknown>>();
+        if (!failure) throw new HttpError(404, 'not_found', 'Failure not found');
+        const { results: attempts } = await db
+          .prepare('SELECT * FROM failure_attempts WHERE failure_id = ? ORDER BY created_at ASC')
+          .bind(failureId)
+          .all<Record<string, unknown>>();
+        const { results: justifications } = await db
+          .prepare('SELECT * FROM retry_justifications WHERE failure_id = ? ORDER BY created_at ASC')
+          .bind(failureId)
+          .all<Record<string, unknown>>();
+        return json({ ...failure, context: JSON.parse(String(failure['context_json'] ?? '{}')), context_json: undefined, attempts, justifications });
+      }
+      if (method === 'POST' && failureMatch[2] === '/justify') {
+        const key = await requireApiKey(env, req, 'learning:write');
+        const failure = await db
+          .prepare('SELECT * FROM failures WHERE org_id = ? AND id = ?')
+          .bind(key.organizationId, failureId)
+          .first<{ id: string; strategy_key: string; error_class: string }>();
+        if (!failure) throw new HttpError(404, 'not_found', 'Failure not found');
+        const body = (await req.json().catch(() => null)) as Record<string, unknown> | null;
+        const justification = String(body?.['justification'] ?? '').trim();
+        if (justification.length < 10) {
+          throw new HttpError(400, 'invalid_justification', 'justification must explain what changed (>= 10 chars) — anti-repeat is lifted by evidence, not by a click');
+        }
+        const id = newId();
+        await db
+          .prepare(
+            'INSERT INTO retry_justifications (id, org_id, strategy_key, error_class, justification, failure_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+          )
+          .bind(id, key.organizationId, failure.strategy_key, failure.error_class, justification, failure.id, nowIso())
+          .run();
+        await appendAudit(db, {
+          organizationId: key.organizationId,
+          actorType: 'api_key',
+          action: 'learning.retry_justified',
+          entityType: 'failure',
+          entityId: failure.id,
+          metadata: { strategy_key: failure.strategy_key, error_class: failure.error_class },
+        });
+        return json({ id, failure_id: failure.id, strategy_key: failure.strategy_key, error_class: failure.error_class, anti_repeat_lifted: true }, 201);
+      }
+    }
+
+    // ---------------------------------------------------------- CF-7 learning proposals
+    if (path === '/v1/learning/proposals' && method === 'GET') {
+      const key = await requireApiKey(env, req, 'learning:read');
+      const { results } = await db
+        .prepare('SELECT * FROM learning_proposals WHERE org_id = ? ORDER BY created_at DESC LIMIT 100')
+        .bind(key.organizationId)
+        .all<Parameters<typeof proposalDto>[0]>();
+      return json({ items: results.map(proposalDto) });
+    }
+    if (path === '/v1/learning/proposals' && method === 'POST') {
+      const key = await requireApiKey(env, req, 'learning:write');
+      const body = (await req.json().catch(() => null)) as Record<string, unknown> | null;
+      if (!body) throw new HttpError(400, 'invalid_body', 'JSON body required');
+      const scope = String(body['scope'] ?? '');
+      const strategyKey = String(body['strategy_key'] ?? '');
+      if (!scope || !strategyKey) throw new HttpError(400, 'invalid_proposal', 'scope and strategy_key are required');
+      const proposal = await createProposal(db, {
+        organizationId: key.organizationId,
+        scope,
+        strategyKey,
+        payload: (body['payload'] ?? {}) as Record<string, unknown>,
+        evidence: Array.isArray(body['evidence']) ? body['evidence'] : [],
+      });
+      return json(proposalDto(proposal), 201);
+    }
+    const proposalMatch = /^\/v1\/learning\/proposals\/([0-9a-f-]{36})(\/backtest|\/transition)?$/.exec(path);
+    if (proposalMatch) {
+      const proposalId = proposalMatch[1]!;
+      const action = proposalMatch[2];
+      if (method === 'POST' && action === '/backtest') {
+        const key = await requireApiKey(env, req, 'learning:write');
+        const proposal = await loadProposal(db, key.organizationId, proposalId);
+        if (!proposal) throw new HttpError(404, 'not_found', 'Proposal not found');
+        const result = await runProposalBacktest(db, proposal);
+        await db
+          .prepare('UPDATE learning_proposals SET backtest_json = ?, updated_at = ? WHERE id = ?')
+          .bind(JSON.stringify(result), nowIso(), proposalId)
+          .run();
+        return json({ proposal_id: proposalId, backtest: result });
+      }
+      if (method === 'POST' && action === '/transition') {
+        const key = await requireApiKey(env, req, 'learning:write');
+        const proposal = await loadProposal(db, key.organizationId, proposalId);
+        if (!proposal) throw new HttpError(404, 'not_found', 'Proposal not found');
+        const body = (await req.json().catch(() => ({}))) as Record<string, unknown>;
+        const to = String(body['to'] ?? '') as ProposalStage;
+        try {
+          const { proposal: updated } = await transitionProposal(db, proposal, to, {
+            acknowledgeErrorCost: body['acknowledge_error_cost'] === true,
+          });
+          return json(proposalDto(updated));
+        } catch (e) {
+          const message = e instanceof Error ? e.message : String(e);
+          if (message.startsWith('invalid_transition') || message.includes('_gate:')) {
+            throw new HttpError(409, 'proposal_gate', message);
+          }
+          throw e;
+        }
+      }
+    }
+    if (path === '/v1/learning/scorecards' && method === 'GET') {
+      const key = await requireApiKey(env, req, 'learning:read');
+      return json({ items: await computeScorecards(db, key.organizationId) });
+    }
+
+    // ---------------------------------------------------------- CF-7 AI usage + execution tokens
+    if (path === '/v1/ai/usage' && method === 'GET') {
+      await requireApiKey(env, req, 'ai:read');
+      const usage = await aiUsage(db, env);
+      const { results } = await db
+        .prepare(
+          `SELECT provider, model, status, COUNT(*) AS calls, COALESCE(SUM(actual_neurons), 0) AS neurons
+             FROM model_calls WHERE created_at >= ? GROUP BY provider, model, status ORDER BY provider, model, status`,
+        )
+        .bind(`${usage.day}T00:00:00.000Z`)
+        .all<Record<string, unknown>>();
+      return json({ ...usage, calls_today: results, tracks: { 'workers-ai': 'unverified_live (binding code complete; no live call observed yet)', 'meta-muse': 'unconfigured (no API key; paid budget 0 USD)' } });
+    }
+    if (path === '/v1/execution-tokens/consume' && method === 'POST') {
+      const key = await requireApiKey(env, req, 'missions:approve');
+      const body = (await req.json().catch(() => null)) as Record<string, unknown> | null;
+      const token = String(body?.['token'] ?? '');
+      const pkg = (body?.['package'] ?? null) as Record<string, unknown> | null;
+      if (!token || !pkg) throw new HttpError(400, 'invalid_body', 'token and package are required');
+      const result = await consumeExecutionToken(db, { organizationId: key.organizationId, token, package: pkg });
+      if (!result.ok) throw new HttpError(409, 'token_rejected', result.reason);
+      return json({ consumed: true, token_id: result.token_id, step_id: result.step_id });
     }
 
     // ---------------------------------------------------------- push (CF-3 + CF-6)
@@ -523,6 +769,18 @@ async function handleFetch(req: Request, env: Env, ctx?: ExecutionContext): Prom
       }
       if (endpointUrl.protocol !== 'https:' && endpointUrl.protocol !== 'http:') {
         throw new HttpError(400, 'invalid_subscription', 'endpoint must be an http(s) URL');
+      }
+      // The endpoint is stored now and fetched later by the sender /
+      // queue consumer (which re-validates), but creation must not
+      // accept what the sender would refuse: run the same SSRF guard
+      // here so a private/loopback/non-default-port endpoint is a 400
+      // at subscribe time, not a permanently failing delivery
+      // (CF audit, area 5).
+      try {
+        assertPublicUrl(endpoint, env);
+      } catch (e) {
+        if (e instanceof ProviderError) throw new HttpError(400, 'invalid_subscription', `endpoint rejected: ${e.message}`);
+        throw e;
       }
       const p256dhBytes = base64UrlDecode(p256dh);
       if (!p256dhBytes || p256dhBytes.length !== 65 || p256dhBytes[0] !== 0x04) {
@@ -627,7 +885,7 @@ export default {
       (async () => {
         const summary = await runDueChecks(env);
         console.log(
-          `radar-cf cron: processed=${summary.processed} alerts=${summary.alerts} errors=${summary.errors} skipped=${summary.skipped}`,
+          `radar-cf cron: processed=${summary.processed} alerts=${summary.alerts} errors=${summary.errors} skipped=${summary.skipped} due=${summary.due} deferred=${summary.deferred}`,
         );
         if (summary.processed > 0) {
           await appendAudit(env.DB, {
@@ -637,6 +895,23 @@ export default {
             entityId: 'watch',
             metadata: { ...summary },
           }).catch((e: unknown) => console.error('radar-cf cron audit failed:', e instanceof Error ? e.message : String(e)));
+        }
+        // CF-7: strategy forgetting — active strategies unused for
+        // 90 days go stale and stop influencing priorities until
+        // revalidated (design §4.6 pkt 4). Best-effort, like the rest
+        // of the cron path.
+        const stale = await sweepStaleStrategies(env.DB).catch((e: unknown) => {
+          console.error('radar-cf cron strategy sweep failed:', e instanceof Error ? e.message : String(e));
+          return 0;
+        });
+        if (stale > 0) {
+          await appendAudit(env.DB, {
+            actorType: 'system',
+            action: 'cron.strategy_sweep',
+            entityType: 'cron',
+            entityId: 'learning',
+            metadata: { stale },
+          }).catch(() => undefined);
         }
       })(),
     );

@@ -1,4 +1,4 @@
-# @radar/cloudflare — RADAR Cloudflare edition (slices CF-1 + CF-2 + CF-3 + CF-4 + CF-5 + CF-6)
+# @radar/cloudflare — RADAR Cloudflare edition (slices CF-1 + CF-2 + CF-3 + CF-4 + CF-5 + CF-6 + CF-7)
 
 The monitoring heart and the mission engine of RADAR as a single
 Cloudflare Worker + D1:
@@ -291,3 +291,100 @@ deliveries with an audit entry — the monolith's honest behaviour.
 Deploying requires the owner's Cloudflare account and a real D1
 `database_id` in `wrangler.toml` (the committed id is a placeholder).
 Nothing in this package deploys itself.
+
+## Agent pyramid (CF-7): self-learning agents, Failure Memory, gated models
+
+Design: `docs/CF7_PYRAMID_DESIGN.md`. Migration `0008_pyramid.sql`,
+modules `src/agents.ts`, `src/learning.ts`, `src/models.ts`,
+`src/findings.ts`, `src/guardian.ts`.
+
+**Pyramid.** 21 agent contracts — the union of RADAR's monolith
+contracts and SALDO's brain contracts — in three tiers:
+**12 workers** (SEARCH, WEB, SOCIAL, BUSINESS, MARKET, PRICE, DATA,
+DOCUMENTS, VISION, DUPLICATE, WATCH, MONITOR), **6 supervisors**
+(VERIFY, SOURCE, DEEP_RESEARCH, REPORT, MEMORY, LEARNING),
+**3 coordinators** (ORCHESTRATOR, PLANNER, CRITIC). SECURITY is not
+an agent: it is the deterministic layer-0 policy gate. Every
+contract has `can_execute: false` — this edition executes nothing
+externally; the validator rejects `canExecute: true`. Contracts are
+code (source of truth) and register as versioned rows in
+`agent_contracts`. `GET /v1/agents` lists them with tiers and
+honest runtime statuses (`active` / `skeleton` / `planned`).
+
+**Failure Memory.** Every failed step attempt and model failure is
+recorded with a deterministic fingerprint (a 1:1 port of the
+monolith's learning core) and deduplicated per organization. A
+strategy with ≥2 failed attempts in the same error class is
+**blocked** until a human posts a retry justification
+(`POST /v1/failures/:id/justify`); SECURITY is exempt. The gate runs
+before step-budget consumption, so a blocked attempt costs nothing.
+
+**Models — two tracks, both honestly labelled.**
+
+- `workers-ai`: the `AI` binding, tier-mapped to Llama 3.1 8B
+  variants (worker `…-fp8-fast`, supervisor `…-fp8`, coordinator
+  full). **Status: `unverified_live`.** Miniflare has no Workers
+  AI, so the test suite uses a deterministic fake adapter behind
+  the same interface (`CF_TEST_MODE=1`, tests only); the
+  production binding code is complete, but no live call has been
+  observed yet — the first one can only happen after deploy.
+- `meta-muse`: `unconfigured` without the `META_MODEL_API_KEY`
+  secret (owner decision: key later); Contributor models are
+  blocked in code (they train on content); `META_MUSE_BUDGET_USD`
+  defaults to `0`, so every paid call is `blocked_policy`.
+
+Every call passes gates in order: configured → anti-repeat →
+per-organization policy (seed: workers-ai approved for public data
+only; **nothing is approved for confidential data** — that needs an
+approved policy row with a DPA reference) → neuron budget → call.
+**Neuron budgets**: the Free plan's 10,000 Neurons/day pool
+(`WORKERS_AI_NEURONS_DAILY_LIMIT`) split worker 5,000 / supervisor
+3,000 / coordinator 1,500 / reserve 500; the reserve serves only
+the coordinator (verification/escalation). Reservation happens
+before the call and settles with real usage; exhaustion is an
+honest `blocked_budget` with no call made. The ledger
+(`model_calls`, see `GET /v1/ai/usage`) stores counts and prompt
+hashes only — never prompt content. **Producer != verifier**: a
+model output is verified by a different model strictly above its
+tier; above the coordinator the deterministic VERIFY module is the
+verifier (named ceiling). Failures escalate tier by tier and land
+in Failure Memory.
+
+**Findings** are the one result semantics: provider results, step
+errors, drafts, model outputs/blocks and the CEO synthesis all land
+in `findings` with typed evidence and a rule dedupe key
+(`GET /v1/findings`). VERIFY checks findings against step outputs;
+REPORT composes reports from findings.
+
+**GUARDIAN + execution tokens.** Approving an external draft runs
+the deterministic GUARDIAN over the frozen package first — a
+`block` verdict refuses the approval (409 `guardian_blocked`); the
+verdict is stored on the step. An approved draft gets a one-time
+execution token (TTL 5 min) bound to the frozen package's SHA-256;
+only the token hash is stored, and consuming it
+(`POST /v1/execution-tokens/consume`) requires presenting the exact
+package. Drafts are still never sent — the token proves the
+binding for a send path this edition does not have.
+
+**needs_reconciliation.** An upstream HTTP 409 is an ambiguous
+outcome: step and mission park in `needs_reconciliation` instead of
+retrying. A human resolves with
+`POST /v1/missions/:id/reconcile` (`requeue` | `fail`).
+
+**Learning cycle.** Proposals (`/v1/learning/proposals`) move
+proposed → reviewed → tested → approved → deployed → monitored →
+rolled_back behind evidence gates: ≥3 evidence items, a shadow
+backtest on the organization's decided findings, a passing
+backtest to approve, and an explicit error-cost acknowledgement
+when the strategy's agent has refuted critical findings. Forbidden
+scopes (security, permissions, tax-rules, pricing, providers,
+external-data-sharing, irreversible-finance, budgets, approvals,
+model-policies) are rejected at creation with the reason stored.
+Deployment creates a new active `strategy_versions` row; rollback
+reactivates the previous one; strategies unused for 90 days go
+`stale` in the cron sweep. Scorecards (`/v1/learning/scorecards`)
+carry findings/experience rates, drift and error cost, with
+`insufficient_data` below the sample floor. The ORCHESTRATOR's CEO
+synthesis step deduplicates findings, flags conflicts and produces
+a Top 3 + decision package (critical findings are never demoted by
+experience adjustments).

@@ -27,6 +27,25 @@ export interface Env {
   // config response and the push.fanout audit entry), never a silent
   // degradation.
   PUSH_QUEUE?: Queue<PushQueueMessage>;
+  // CF-7: the Workers AI binding (src/models.ts). Optional in the
+  // type: Miniflare has no Workers AI, so tests substitute a fake
+  // adapter behind CF_TEST_MODE and the production adapter reports
+  // unverified_live until a real post-deploy call is observed.
+  AI?: { run(model: string, inputs: Record<string, unknown>): Promise<unknown> };
+  /** CF-7 test mode: '1' swaps the model adapters for deterministic
+   * fakes implementing the same interface (tests only — production
+   * never sets it; model_calls rows record the fake's provider/model
+   * exactly like a real call would). */
+  CF_TEST_MODE?: string;
+  /** CF-7: Meta Model API key (secret). Absent = the meta-muse track
+   * is unconfigured (owner decision 2026-12-14: key later). */
+  META_MODEL_API_KEY?: string;
+  /** CF-7: paid-track budget in USD for meta-muse. Default '0' —
+   * every paid call is blocked_policy until the owner raises it. */
+  META_MUSE_BUDGET_USD?: string;
+  /** CF-7: daily Workers AI neuron pool (Free plan: 10,000/day per
+   * account), split per pyramid tier 50/30/15/5 in src/models.ts. */
+  WORKERS_AI_NEURONS_DAILY_LIMIT?: string;
   /** Daily Cloudflare Queues operation budget enforced in D1
    * (queue_budget_days). The Free plan allows 10,000 operations/day
    * per account; the default enforced limit is 9,000 — a 1,000-op
@@ -129,23 +148,50 @@ function base(override: string | undefined, fallback: string): string {
  * ALLOW_PRIVATE_TARGETS=true exists ONLY for local Miniflare tests with
  * fixture servers and must never be set in production.
  */
+function isPrivateIpv4(a: number, b: number): boolean {
+  if (a === 10 || a === 127 || a === 0) return true;
+  if (a === 172 && b >= 16 && b <= 31) return true;
+  if (a === 192 && b === 168) return true;
+  if (a === 169 && b === 254) return true;
+  if (a === 100 && b >= 64 && b <= 127) return true;
+  if (a >= 224) return true;
+  return false;
+}
+
 export function isPrivateIpLiteral(host: string): boolean {
   const v4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
-  if (v4) {
-    const a = Number(v4[1]);
-    const b = Number(v4[2]);
-    if (a === 10 || a === 127 || a === 0) return true;
-    if (a === 172 && b >= 16 && b <= 31) return true;
-    if (a === 192 && b === 168) return true;
-    if (a === 169 && b === 254) return true;
-    if (a === 100 && b >= 64 && b <= 127) return true;
-    if (a >= 224) return true;
-    return false;
-  }
+  if (v4) return isPrivateIpv4(Number(v4[1]), Number(v4[2]));
   const lower = host.toLowerCase().replace(/^\[|\]$/g, '');
   if (lower === '::1' || lower === '::') return true;
-  if (lower.startsWith('fe80:') || lower.startsWith('fc') || lower.startsWith('fd')) return true;
-  if (lower.startsWith('::ffff:')) return isPrivateIpLiteral(lower.slice(7));
+  // IPv4-mapped IPv6. The WHATWG URL parser normalizes the dotted
+  // spelling away — new URL('http://[::ffff:127.0.0.1]/').hostname is
+  // '[::ffff:7f00:1]' — so the mapped tail arrives either dotted
+  // (when this function is called on a raw string) or as two hex
+  // hextets. Decode BOTH spellings and judge the embedded IPv4
+  // address; the pre-audit code only handled the dotted form, which
+  // let [::ffff:7f00:1] (= 127.0.0.1) and [::ffff:a00:1] (= 10.0.0.1)
+  // straight through the guard (CF audit, area 5).
+  if (lower.startsWith('::ffff:')) {
+    const tail = lower.slice('::ffff:'.length);
+    if (tail.includes('.')) return isPrivateIpLiteral(tail);
+    const hex = /^([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(tail);
+    if (hex) {
+      // Embedded IPv4 = hi.hi lo.lo byte order; every private-range
+      // rule above is decided by the first two octets.
+      const hi = parseInt(hex[1]!, 16);
+      return isPrivateIpv4(hi >> 8, hi & 0xff);
+    }
+    return true; // unparseable mapped form — fail closed
+  }
+  // Link-local fe80::/10 and ULA fc00::/7, judged on the first hextet
+  // numerically (a string prefix would both miss fe90::/febf:: and
+  // false-positive public hextets like 0x0fc1).
+  const firstHextet = /^[0-9a-f]{1,4}/.exec(lower)?.[0];
+  if (firstHextet && !lower.startsWith('::')) {
+    const h = parseInt(firstHextet, 16);
+    if (h >= 0xfe80 && h <= 0xfebf) return true;
+    if (h >= 0xfc00 && h <= 0xfdff) return true;
+  }
   return false;
 }
 
@@ -199,7 +245,12 @@ export async function safeFetch(
   const started = Date.now();
   let current = rawUrl;
   for (let hop = 0; hop <= 3; hop++) {
-    const url = opts.skipSsrf ? new URL(current) : assertPublicUrl(current, env);
+    // skipSsrf trusts only the FIRST URL (an operator-configured
+    // provider base). Redirect targets are untrusted whoever sent
+    // them, so every hop after the first passes the full guard —
+    // before the CF audit, a provider response could redirect a
+    // skipSsrf request at an internal address unchecked (area 5).
+    const url = opts.skipSsrf && hop === 0 ? new URL(current) : assertPublicUrl(current, env);
     let res: Response;
     try {
       res = await fetch(url.toString(), {
@@ -294,6 +345,14 @@ async function jsonRequest(
       /* non-JSON error body — status alone is the evidence */
     }
     if (res.status === 404) throw new ProviderError('not_found', `HTTP 404 from ${host}${detail}`);
+    // CF-7: HTTP 409 Conflict from an upstream write-ish endpoint is
+    // an AMBIGUOUS outcome — the action may or may not have been
+    // applied. It is classified separately so the mission engine can
+    // park the step in needs_reconciliation instead of retrying
+    // blindly (PCAFE pattern, design §4.6 pkt 3).
+    if (res.status === 409) {
+      throw new ProviderError('ambiguous_result', `HTTP 409 from ${host} — ambiguous_result: the upstream outcome is unknown and must be reconciled by a human${detail}`);
+    }
     // GitHub signals primary-rate-limit exhaustion as 403 with
     // x-ratelimit-remaining: 0 (429 is the secondary-limit shape);
     // both are rate limiting, not generic HTTP errors.

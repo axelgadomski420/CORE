@@ -9,6 +9,28 @@ import {
   type Env,
 } from './providers.js';
 import { notifyMissionTerminal, notifyStepApproval } from './pushqueue.js';
+import { escalateTier, getContract, tierForAgent, type PyramidTier } from './agents.js';
+import {
+  checkAntiRepeat,
+  computeScorecards,
+  listActiveStrategies,
+  modelStepKey,
+  recordAttempt,
+  recordExperience,
+  recordFailure,
+  recordModelFailure,
+  recordSuccessAttempt,
+  strategyKeyFor,
+} from './learning.js';
+import { runModelStep } from './models.js';
+import {
+  extractFindingsFromStepOutput,
+  listFindings,
+  recordFinding,
+  setFindingStatus,
+  synthesizeCeo,
+} from './findings.js';
+import { guardianCheckDraft, issueExecutionToken, type IssuedToken } from './guardian.js';
 
 /**
  * Mission engine for the Cloudflare edition (Stage CF-2) — a port of
@@ -35,8 +57,23 @@ import { notifyMissionTerminal, notifyStepApproval } from './pushqueue.js';
  * draft (`sent: false`). Nothing in this engine sends anything.
  */
 
-export type StepStatus = 'queued' | 'running' | 'waiting_approval' | 'blocked' | 'done' | 'failed' | 'dead';
-export type MissionStatus = 'queued' | 'running' | 'waiting_approval' | 'blocked' | 'done' | 'failed';
+export type StepStatus =
+  | 'queued'
+  | 'running'
+  | 'waiting_approval'
+  | 'blocked'
+  | 'done'
+  | 'failed'
+  | 'dead'
+  | 'needs_reconciliation';
+export type MissionStatus =
+  | 'queued'
+  | 'running'
+  | 'waiting_approval'
+  | 'blocked'
+  | 'done'
+  | 'failed'
+  | 'needs_reconciliation';
 export type AdvanceOutcome = 'advanced' | 'waiting_approval' | 'done' | 'failed' | 'blocked';
 
 export interface TemplateStepDef {
@@ -95,6 +132,10 @@ export interface MissionStepRow {
   decision: 'approved' | 'rejected' | null;
   decided_at: string | null;
   decided_by_key_id: string | null;
+  agent_tier: string | null;
+  model_provider: string | null;
+  model_id: string | null;
+  guardian_verdict: string | null;
   started_at: string | null;
   finished_at: string | null;
   created_at: string;
@@ -275,6 +316,10 @@ export function stepDto(s: MissionStepRow): Record<string, unknown> {
     max_attempts: s.max_attempts,
     decision: s.decision,
     decided_at: s.decided_at,
+    agent_tier: s.agent_tier,
+    model_provider: s.model_provider,
+    model_id: s.model_id,
+    guardian_verdict: s.guardian_verdict ? (JSON.parse(s.guardian_verdict) as unknown) : null,
     started_at: s.started_at,
     finished_at: s.finished_at,
   };
@@ -415,8 +460,8 @@ export async function createMissionRecord(
       db
         .prepare(
           `INSERT INTO mission_steps (id, mission_id, organization_id, seq, step_key, agent_id, kind, title, status,
-             requires_approval, depends_on, input, attempts, max_attempts, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?, 0, ?, ?, ?)`,
+             requires_approval, depends_on, input, attempts, max_attempts, agent_tier, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?, 0, ?, ?, ?, ?)`,
         )
         .bind(
           newId(),
@@ -431,6 +476,7 @@ export async function createMissionRecord(
           JSON.stringify(step.depends_on),
           JSON.stringify({ ...step.input, goal, ...missionInput }),
           step.retry.max_attempts,
+          tierForAgent(step.agent_id),
           now,
           now,
         ),
@@ -551,12 +597,259 @@ async function executeProviderStep(env: Env, step: MissionStepRow, ctx: StepExec
   }
 }
 
+// ------------------------------------------------------------ CF-7 pyramid steps
+/** The model prompt for a step: the mission goal, the step's own
+ * prompt (input.prompt wins), and the prior step outputs as context.
+ * The prompt itself is never stored — the ledger keeps only its hash
+ * (src/models.ts). */
+function buildModelPrompt(step: MissionStepRow, ctx: StepExecutionContext): string {
+  const input = JSON.parse(step.input) as Record<string, unknown>;
+  const parts = [
+    `Goal: ${ctx.goal}`,
+    `Step: ${step.step_key} (agent ${step.agent_id})`,
+    typeof input['prompt'] === 'string' ? String(input['prompt']) : `Task: ${step.title}`,
+  ];
+  if (ctx.prior.length > 0) {
+    parts.push(`Prior step outputs: ${JSON.stringify(ctx.prior).slice(0, 4000)}`);
+  }
+  return parts.join('\n');
+}
+
+/**
+ * A model step (design §4.7): the step's agent must hold the `model`
+ * tool in its contract; the call goes through every gate in
+ * src/models.ts (configuration, anti-repeat, policy, neuron budget).
+ * A provider failure escalates the call to the next tier up (the
+ * escalation itself is recorded as a Failure Memory attempt); a
+ * blocked call completes the step with an honest blocked output and a
+ * finding — the mission continues, the block is evidence, not a
+ * hidden failure. With `input.verify = true`, the output is verified
+ * by a DIFFERENT model strictly above the producer tier
+ * (producer != verifier); a rejected verification escalates the
+ * producer once and records a validation_rejected model failure.
+ */
+async function executeModelStep(
+  env: Env,
+  mission: MissionRow,
+  step: MissionStepRow,
+  ctx: StepExecutionContext,
+): Promise<Record<string, unknown>> {
+  const db = env.DB;
+  const input = JSON.parse(step.input) as Record<string, unknown>;
+  const contract = getContract(step.agent_id);
+  if (!contract || !contract.tools.includes('model')) {
+    throw new Error(`agent ${step.agent_id} has no 'model' tool in its contract — a model step is a contract violation`);
+  }
+  const dataClass = input['data_class'] === 'confidential' ? ('confidential' as const) : ('public' as const);
+  const track = input['track'] === 'meta-muse' ? ('meta-muse' as const) : ('workers-ai' as const);
+  let tier: PyramidTier =
+    (step.agent_tier as PyramidTier | null) ?? tierForAgent(step.agent_id) ?? contract.pyramidTier;
+  const prompt = buildModelPrompt(step, ctx);
+
+  let result = await runModelStep(db, env, {
+    organizationId: mission.organization_id,
+    missionId: mission.id,
+    stepId: step.id,
+    agentId: step.agent_id,
+    tier,
+    prompt,
+    dataClass,
+    track,
+  });
+  // Escalation chain: a provider failure retries on the next tier up
+  // until the coordinator — the top tier's failure is final.
+  while (result.status === 'failed' && result.escalatedTo) {
+    if (result.failureId) {
+      await recordAttempt(db, {
+        organizationId: mission.organization_id,
+        failureId: result.failureId,
+        strategyKey: strategyKeyFor(step.agent_id, modelStepKey(result.provider ?? track, result.model ?? ''), 'model_call'),
+        outcome: 'escalated',
+        note: `tier_escalation:${tier}->${result.escalatedTo}`,
+      }).catch(() => undefined);
+    }
+    tier = result.escalatedTo;
+    result = await runModelStep(db, env, {
+      organizationId: mission.organization_id,
+      missionId: mission.id,
+      stepId: step.id,
+      agentId: step.agent_id,
+      tier,
+      prompt,
+      dataClass,
+      track,
+    });
+  }
+  if (result.status === 'blocked') {
+    return { model_blocked: true, reason: result.error, provider: result.provider, model: result.model, tier };
+  }
+  if (result.status === 'failed') {
+    throw new Error(result.error ?? 'model call failed');
+  }
+
+  const output: Record<string, unknown> = { ...(result.output ?? {}), tier };
+  // Producer != verifier (design §4.7).
+  if (input['verify'] === true && typeof result.text === 'string') {
+    const verifierTier = escalateTier(tier);
+    if (verifierTier === null) {
+      // Named ceiling (monolith parity): coordinator output has no
+      // higher model tier — the deterministic module is the verifier.
+      output['verification'] = {
+        method: 'deterministic',
+        verdict: result.text.length > 0 ? 'pass' : 'fail',
+        note: 'no higher model tier exists above the coordinator; deterministic checks are the verifier (named ceiling)',
+      };
+    } else {
+      const verification = await runModelStep(db, env, {
+        organizationId: mission.organization_id,
+        missionId: mission.id,
+        stepId: step.id,
+        agentId: 'VERIFY',
+        tier: verifierTier,
+        prompt: `VERIFY_CLAIM: ${result.text}\nContext: ${JSON.stringify(input).slice(0, 1000)}\nAnswer with exactly VERDICT:PASS or VERDICT:FAIL.`,
+        dataClass,
+        track,
+        forVerification: true,
+      });
+      if (verification.status === 'completed') {
+        const verdict = (verification.text ?? '').includes('VERDICT:FAIL') ? 'fail' : 'pass';
+        output['verification'] = {
+          method: 'model',
+          verifier_tier: verifierTier,
+          verifier_model: verification.model,
+          verdict,
+        };
+        if (verdict === 'fail') {
+          await recordModelFailure(db, {
+            organizationId: mission.organization_id,
+            agentId: step.agent_id,
+            provider: result.provider ?? track,
+            model: result.model ?? '',
+            tier,
+            errorClass: 'validation_rejected',
+            errorMessage: `verification by ${verifierTier} model ${verification.model ?? ''} rejected the output`,
+            missionId: mission.id,
+          }).catch(() => undefined);
+          // Escalate the producer once and keep the escalated output.
+          const retry = await runModelStep(db, env, {
+            organizationId: mission.organization_id,
+            missionId: mission.id,
+            stepId: step.id,
+            agentId: step.agent_id,
+            tier: verifierTier,
+            prompt,
+            dataClass,
+            track,
+          });
+          if (retry.status === 'completed') {
+            Object.assign(output, retry.output ?? {}, { tier: verifierTier, escalated_after_rejection: true });
+          }
+        }
+      } else {
+        output['verification'] = {
+          method: 'model',
+          verifier_tier: verifierTier,
+          verdict: 'unavailable',
+          note: verification.error ?? 'verification call did not complete',
+        };
+      }
+    }
+  }
+  return output;
+}
+
+/** VERIFY step: the deterministic verification module (design §4.7 —
+ * the named fallback that is also a first-class path here). Every
+ * still-`new` finding of the mission is checked: it verifies when it
+ * carries source evidence AND (it makes no claim OR its claim text
+ * appears in the mission's step outputs). Verdicts land on the
+ * findings and as finding experiences (confirmed/refuted). */
+async function executeVerifyStep(env: Env, mission: MissionRow, ctx: StepExecutionContext): Promise<Record<string, unknown>> {
+  const db = env.DB;
+  const findings = await listFindings(db, mission.organization_id, mission.id);
+  const priorText = ctx.prior.map((p) => JSON.stringify(p.output)).join('\n');
+  let verified = 0;
+  let rejected = 0;
+  const verdicts: Record<string, unknown>[] = [];
+  for (const f of findings) {
+    if (f.status !== 'proposed') continue;
+    const evidence = JSON.parse(f.evidence_json) as Record<string, unknown>[];
+    const hasSourceEvidence = evidence.some(
+      (e) => e && (e['type'] === 'source' || e['type'] === 'step_output' || e['type'] === 'registry' || e['type'] === 'model_output'),
+    );
+    const claimOk = !f.claim || priorText.includes(f.claim);
+    const ok = hasSourceEvidence && claimOk;
+    await setFindingStatus(db, f.id, ok ? 'verified' : 'rejected');
+    await recordExperience(db, {
+      organizationId: mission.organization_id,
+      kind: 'finding',
+      subjectKey: f.id,
+      outcome: ok ? 'confirmed' : 'refuted',
+      verificationStatus: 'deterministic_verify',
+      payload: { agent_id: f.agent_id, severity: f.severity, mission_id: mission.id },
+    }).catch(() => undefined);
+    if (ok) verified++;
+    else rejected++;
+    verdicts.push({ finding_id: f.id, verdict: ok ? 'verified' : 'rejected', has_source_evidence: hasSourceEvidence, claim_in_outputs: claimOk });
+  }
+  return { verified, rejected, verdicts, method: 'deterministic' };
+}
+
+/** ORCHESTRATOR step = CEO synthesis (design §4.6). */
+async function executeCeoStep(env: Env, mission: MissionRow): Promise<Record<string, unknown>> {
+  const db = env.DB;
+  const strategies = await listActiveStrategies(db, mission.organization_id).catch(() => []);
+  const strategyKeys = strategies.map((s) => `${s.strategy_key}@v${s.version}`);
+  const ceo = await synthesizeCeo(db, mission.organization_id, mission.id, strategyKeys);
+  return { ceo };
+}
+
+/** REPORT step: with findings present, the report is composed FROM
+ * findings (one semantics — a claim in the report is a finding);
+ * without findings it falls back to the CF-2 section composition. */
+async function executeReportStep(env: Env, mission: MissionRow, step: MissionStepRow, ctx: StepExecutionContext): Promise<Record<string, unknown>> {
+  const db = env.DB;
+  const findings = await listFindings(db, mission.organization_id, mission.id);
+  if (findings.length === 0) return executeLocalStep(step, ctx);
+  return {
+    report: {
+      goal: mission.goal,
+      from_findings: true,
+      sections: findings.map((f) => ({
+        finding_id: f.id,
+        kind: f.kind,
+        title: f.title,
+        status: f.status,
+        severity: f.severity,
+        agent: f.agent_id,
+      })),
+    },
+  };
+}
+
+/** MEMORY step: findings are the memory — the step reports what the
+ * mission stored (the engine records findings as steps complete). */
+async function executeMemoryStep(env: Env, mission: MissionRow): Promise<Record<string, unknown>> {
+  const findings = await listFindings(env.DB, mission.organization_id, mission.id);
+  return { findings_stored: findings.length, memory: 'findings are stored as typed memory with provenance (mission findings table)' };
+}
+
+/** LEARNING step: the organization's agent scorecards. */
+async function executeLearningStep(env: Env, mission: MissionRow): Promise<Record<string, unknown>> {
+  const scorecards = await computeScorecards(env.DB, mission.organization_id);
+  return { scorecards };
+}
+
 async function executeStep(env: Env, mission: MissionRow, step: MissionStepRow, steps: MissionStepRow[]): Promise<Record<string, unknown>> {
   const ctx: StepExecutionContext = {
     goal: mission.goal,
     missionInput: JSON.parse(mission.input) as Record<string, unknown>,
     prior: priorOutputs(steps),
   };
+  const stepInput = JSON.parse(step.input) as Record<string, unknown>;
+  if (step.kind === 'local' && stepInput['use_model'] === true) {
+    return executeModelStep(env, mission, step, ctx);
+  }
   if (step.kind === 'provider') return executeProviderStep(env, step, ctx);
   if (step.kind === 'external_draft') {
     // Reached ONLY after an approved decision was recorded (the gate is
@@ -570,7 +863,20 @@ async function executeStep(env: Env, mission: MissionRow, step: MissionStepRow, 
       note: 'Draft recorded after approval. The CF edition never sends external actions itself.',
     };
   }
-  return executeLocalStep(step, ctx);
+  switch (step.agent_id) {
+    case 'VERIFY':
+      return executeVerifyStep(env, mission, ctx);
+    case 'ORCHESTRATOR':
+      return executeCeoStep(env, mission);
+    case 'REPORT':
+      return executeReportStep(env, mission, step, ctx);
+    case 'MEMORY':
+      return executeMemoryStep(env, mission);
+    case 'LEARNING':
+      return executeLearningStep(env, mission);
+    default:
+      return executeLocalStep(step, ctx);
+  }
 }
 
 async function setStep(db: D1Database, stepId: string, patch: Partial<MissionStepRow>): Promise<void> {
@@ -611,6 +917,16 @@ async function finalizeMission(
     entityId: mission.id,
     metadata: { error },
   });
+  // CF-7: the mission outcome is an experience (idempotent per
+  // mission) — the raw material of scorecards and proposals.
+  await recordExperience(db, {
+    organizationId: mission.organization_id,
+    kind: 'mission',
+    subjectKey: mission.id,
+    outcome: status === 'done' ? 'confirmed' : 'refuted',
+    verificationStatus: 'mission_terminal',
+    payload: { template_key: mission.template_key, error },
+  }).catch(() => undefined);
   // CF-3/CF-6: Web Push for the terminal state. Claim-then-fan-out
   // inside pushqueue.ts (the mission row's push_terminal_notified_at marker), so
   // Workflow replays of this finalize can never notify twice;
@@ -649,6 +965,9 @@ export async function advanceMission(env: Env, missionId: string): Promise<Advan
   if (mission.status === 'done') return 'done';
   if (mission.status === 'failed') return 'failed';
   if (mission.status === 'blocked') return 'blocked';
+  // Parked for a human decision (ambiguous provider outcome): the
+  // engine never advances it on its own — reconcileMission resolves.
+  if (mission.status === 'needs_reconciliation') return 'blocked';
 
   const steps = await loadSteps(db, missionId);
   const byKey = new Map(steps.map((s) => [s.step_key, s]));
@@ -721,13 +1040,89 @@ export async function advanceMission(env: Env, missionId: string): Promise<Advan
   return runStepAttempt(env, mission, current, steps);
 }
 
+/** Findings are the pyramid's one result semantics: every completed
+ * step's output is projected into findings here (provider results,
+ * step errors, drafts, model outputs and blocks, the CEO synthesis),
+ * deduplicated by rule key — re-execution never duplicates them. */
+async function recordStepFindings(
+  db: D1Database,
+  mission: MissionRow,
+  step: MissionStepRow,
+  output: Record<string, unknown>,
+): Promise<void> {
+  const base = { organizationId: mission.organization_id, missionId: mission.id, stepId: step.id, agentId: step.agent_id };
+  for (const f of extractFindingsFromStepOutput({ ...base, kind: step.kind, output })) {
+    await recordFinding(db, f).catch(() => undefined);
+  }
+  if (typeof output['text'] === 'string' && typeof output['model'] === 'string') {
+    await recordFinding(db, {
+      ...base,
+      kind: 'model_output',
+      title: `Model output (${String(output['model'])})`,
+      severity: 'info',
+      evidence: [{ type: 'model_output', provider: output['provider'], model: output['model'], tier: output['tier'] }],
+      dedupeKey: `model_output:${step.id}`,
+      claim: String(output['text']),
+      producerModel: String(output['model']),
+      producerTier: typeof output['tier'] === 'string' ? (output['tier'] as string) : null,
+    }).catch(() => undefined);
+  }
+  if (output['model_blocked'] === true) {
+    await recordFinding(db, {
+      ...base,
+      kind: 'model_blocked',
+      title: `Model call blocked: ${String(output['reason'] ?? 'unknown')}`,
+      severity: 'medium',
+      evidence: [{ type: 'step_output', provider: output['provider'], model: output['model'] }],
+      dedupeKey: `model_blocked:${step.id}`,
+    }).catch(() => undefined);
+  }
+  const ceo = output['ceo'] as { decision_package?: string; top3?: unknown } | undefined;
+  if (ceo && typeof ceo.decision_package === 'string') {
+    await recordFinding(db, {
+      ...base,
+      kind: 'ceo_synthesis',
+      title: 'CEO synthesis (decision package)',
+      detail: ceo.decision_package,
+      severity: 'info',
+      evidence: [{ type: 'step_output', top3: ceo.top3 }],
+      dedupeKey: 'ceo_synthesis',
+    }).catch(() => undefined);
+  }
+}
+
 async function runStepAttempt(env: Env, mission: MissionRow, step: MissionStepRow, steps: MissionStepRow[]): Promise<AdvanceOutcome> {
   const db = env.DB;
+  const fresh = await db.prepare('SELECT * FROM missions WHERE id = ?').bind(mission.id).first<MissionRow>();
+  if (!fresh) throw new Error(`mission ${mission.id} not found`);
+
+  // CF-7 Failure Memory anti-repeat gate (design §4.1): a strategy
+  // that already failed ANTI_REPEAT_THRESHOLD times in the same error
+  // class is NOT executed again without a retry justification. The
+  // gate runs before any budget consumption — a blocked attempt
+  // costs no Workflow step. SECURITY is exempt inside the check.
+  const antiRepeat = await checkAntiRepeat(db, {
+    organizationId: mission.organization_id,
+    agentId: step.agent_id,
+    stepKey: step.step_key,
+    kind: step.kind,
+  }).catch(() => ({ blocked: false }) as { blocked: boolean; reason?: string });
+  if (antiRepeat.blocked) {
+    await setStep(db, step.id, { status: 'blocked', error: (antiRepeat.reason ?? 'anti_repeat').slice(0, 1000), finished_at: nowIso() });
+    await appendAudit(db, {
+      organizationId: mission.organization_id,
+      actorType: 'system',
+      action: 'mission_step.blocked_anti_repeat',
+      entityType: 'mission',
+      entityId: mission.id,
+      metadata: { step_key: step.step_key, agent_id: step.agent_id },
+    }).catch(() => undefined);
+    return 'advanced';
+  }
+
   // Budget: the first attempt draws on the mission's reservation,
   // retries draw on the day pool. Exhaustion blocks the mission with
   // the step left untouched (queued/waiting), never half-executed.
-  const fresh = await db.prepare('SELECT * FROM missions WHERE id = ?').bind(mission.id).first<MissionRow>();
-  if (!fresh) throw new Error(`mission ${mission.id} not found`);
   const firstAttempt = step.attempts === 0;
   const consumed = firstAttempt
     ? await consumeReservedStep(db, fresh)
@@ -747,10 +1142,49 @@ async function runStepAttempt(env: Env, mission: MissionRow, step: MissionStepRo
       output: JSON.stringify(output).slice(0, 20_000),
       error: null,
       finished_at: nowIso(),
+      model_provider: typeof output['provider'] === 'string' ? (output['provider'] as string) : step.model_provider,
+      model_id: typeof output['model'] === 'string' ? (output['model'] as string) : step.model_id,
+      agent_tier: typeof output['tier'] === 'string' ? (output['tier'] as string) : step.agent_tier,
     });
+    await recordStepFindings(db, mission, step, output);
+    await recordSuccessAttempt(
+      db,
+      mission.organization_id,
+      strategyKeyFor(step.agent_id, step.step_key, step.kind),
+    ).catch(() => undefined);
     return 'advanced';
   } catch (e) {
     const message = e instanceof Error ? e.message : String(e);
+    // CF-7 needs_reconciliation (PCAFE pattern, design §4.6 pkt 3):
+    // an ambiguous provider outcome — the action may or may not have
+    // happened upstream — is NEVER retried blindly. Step and mission
+    // park in needs_reconciliation until a human resolves them via
+    // POST /v1/missions/:id/reconcile.
+    if (message.includes('ambiguous_result')) {
+      await setStep(db, step.id, { status: 'needs_reconciliation', error: message.slice(0, 1000), finished_at: nowIso() });
+      await setMission(db, mission.id, { status: 'needs_reconciliation', error: `needs_reconciliation:${step.step_key}: ${message.slice(0, 400)}` });
+      await appendAudit(db, {
+        organizationId: mission.organization_id,
+        actorType: 'system',
+        action: 'mission.needs_reconciliation',
+        entityType: 'mission',
+        entityId: mission.id,
+        metadata: { step_key: step.step_key, error: message.slice(0, 500) },
+      }).catch(() => undefined);
+      return 'blocked';
+    }
+    // CF-7 Failure Memory: EVERY failed attempt is recorded (the
+    // monolith records per attempt; anti-repeat counts attempts).
+    await recordFailure(db, {
+      organizationId: mission.organization_id,
+      agentId: step.agent_id,
+      stepKey: step.step_key,
+      kind: step.kind,
+      errorClass: step.kind === 'provider' ? 'provider_error' : 'execution_error',
+      errorMessage: message,
+      missionId: mission.id,
+      context: { template_key: mission.template_key },
+    }).catch(() => undefined);
     if (attempts < step.max_attempts) {
       // Record the failed attempt, then re-queue: the next advance (or
       // the driver's next loop iteration) retries per the template's
@@ -784,12 +1218,22 @@ export interface ApprovalResult {
   mission: MissionRow;
   steps: MissionStepRow[];
   stepKey: string;
+  /** CF-7: the one-time execution token issued for an approved draft
+   * (shown once, in this response only — D1 stores its hash). */
+  executionToken?: IssuedToken;
 }
 
 /** Record an approval decision for the mission's waiting step. The
  * executor resume happens in the caller (route) via src/executor.ts —
  * the decision itself is D1 state, so a lost wake-up signal can never
- * lose the decision: any later advance observes it. */
+ * lose the decision: any later advance observes it.
+ *
+ * CF-7 GUARDIAN gate: approving an external_draft first runs the
+ * deterministic GUARDIAN over the frozen package (src/guardian.ts).
+ * A `block` verdict refuses the approval (409 guardian_blocked) —
+ * the verdict is stored on the step either way, as evidence. On a
+ * pass/warn approval the engine issues the one-time PCAFE execution
+ * token bound to the package hash. */
 export async function decideApproval(
   env: Env,
   key: ApiKeyContext,
@@ -809,6 +1253,38 @@ export async function decideApproval(
   if (waiting.decision !== null) {
     throw new HttpError(409, 'already_decided', `Step '${waiting.step_key}' already has a decision: ${waiting.decision}`);
   }
+  let executionToken: IssuedToken | undefined;
+  if (decision === 'approved' && waiting.kind === 'external_draft') {
+    const budget = await getStepBudget(env);
+    const guardian = await guardianCheckDraft(db, {
+      organizationId: key.organizationId,
+      missionId,
+      step: waiting,
+      stepBudgetExhausted: budget.available <= 0,
+    });
+    await setStep(db, waiting.id, { guardian_verdict: JSON.stringify(guardian) });
+    await appendAudit(db, {
+      organizationId: key.organizationId,
+      actorType: 'system',
+      action: 'guardian.verdict',
+      entityType: 'mission_step',
+      entityId: waiting.id,
+      metadata: { verdict: guardian.verdict, package_hash: guardian.package_hash, checks: guardian.checks.map((c) => `${c.check}:${c.verdict}`) },
+    }).catch(() => undefined);
+    if (guardian.verdict === 'block') {
+      const reasons = guardian.checks
+        .filter((c) => c.verdict === 'block')
+        .map((c) => `${c.check}: ${c.reason}`)
+        .join('; ');
+      throw new HttpError(409, 'guardian_blocked', `GUARDIAN blocked the approval of step '${waiting.step_key}': ${reasons}`);
+    }
+    executionToken = await issueExecutionToken(db, {
+      organizationId: key.organizationId,
+      missionId,
+      stepId: waiting.id,
+      packageHash: guardian.package_hash,
+    });
+  }
   await setStep(db, waiting.id, { decision, decided_at: nowIso(), decided_by_key_id: key.keyId });
   await appendAudit(db, {
     organizationId: key.organizationId,
@@ -820,5 +1296,51 @@ export async function decideApproval(
   });
   const freshSteps = await loadSteps(db, missionId);
   const freshMission = await loadMission(db, key.organizationId, missionId);
-  return { mission: freshMission, steps: freshSteps, stepKey: waiting.step_key };
+  return { mission: freshMission, steps: freshSteps, stepKey: waiting.step_key, executionToken };
+}
+
+// ------------------------------------------------------------ reconciliation
+/** Resolve a mission parked in needs_reconciliation (CF-7, PCAFE
+ * pattern): `requeue` returns the ambiguous step to the queue for a
+ * deliberate human-chosen retry; `fail` marks it dead and finalizes
+ * the mission as failed. There is no third, automatic path. */
+export async function reconcileMission(
+  env: Env,
+  key: ApiKeyContext,
+  missionId: string,
+  resolution: 'requeue' | 'fail',
+): Promise<{ mission: MissionRow; steps: MissionStepRow[] }> {
+  const db = env.DB;
+  const mission = await loadMission(db, key.organizationId, missionId);
+  if (mission.status !== 'needs_reconciliation') {
+    throw new HttpError(409, 'not_needs_reconciliation', `Mission is '${mission.status}', not needs_reconciliation`);
+  }
+  const steps = await loadSteps(db, missionId);
+  const stuck = steps.find((s) => s.status === 'needs_reconciliation');
+  if (!stuck) {
+    throw new HttpError(409, 'not_needs_reconciliation', 'No step is waiting for reconciliation');
+  }
+  await appendAudit(db, {
+    organizationId: key.organizationId,
+    actorType: 'api_key',
+    action: 'mission.reconciled',
+    entityType: 'mission',
+    entityId: missionId,
+    metadata: { step_key: stuck.step_key, resolution },
+  });
+  if (resolution === 'requeue') {
+    await setStep(db, stuck.id, { status: 'queued', error: null, finished_at: null });
+    await setMission(db, missionId, { status: 'queued', error: null });
+  } else {
+    await setStep(db, stuck.id, { status: 'dead', finished_at: nowIso() });
+    for (const s of steps) {
+      if ((s.status === 'queued' || s.status === 'failed') && s.id !== stuck.id) {
+        await setStep(db, s.id, { status: 'blocked', error: 'mission_failed', finished_at: nowIso() });
+      }
+    }
+    await finalizeMission(env, mission, 'failed', `reconciliation_failed:${stuck.step_key}`);
+  }
+  const freshMission = await loadMission(db, key.organizationId, missionId);
+  const freshSteps = await loadSteps(db, missionId);
+  return { mission: freshMission, steps: freshSteps };
 }

@@ -325,30 +325,44 @@ export async function fanOutPushEvent(
     return result;
   }
 
+  const messages = subscriptions.map((sub, i) => ({
+    body: { delivery_id: deliveryIds[i]!, subscription_id: sub.id, type } satisfies PushQueueMessage,
+  }));
+  // Queue.sendBatch accepts at most 100 messages per call. Chunks are
+  // sent one by one and the accepted count is tracked: if a later
+  // chunk fails, only the messages the queue never accepted are
+  // settled failed and only their ops are released. The pre-audit
+  // code released the WHOLE reservation and marked ALL rows failed —
+  // including deliveries already enqueued, which the consumer then
+  // delivered anyway while their rows said 'failed' and the day's
+  // budget undercounted (CF audit, area 9).
+  let enqueued = 0;
   try {
-    const messages = subscriptions.map((sub, i) => ({
-      body: { delivery_id: deliveryIds[i]!, subscription_id: sub.id, type } satisfies PushQueueMessage,
-    }));
-    // Queue.sendBatch accepts at most 100 messages per call.
     for (let i = 0; i < messages.length; i += 100) {
-      await env.PUSH_QUEUE!.sendBatch(messages.slice(i, i + 100));
+      const chunk = messages.slice(i, i + 100);
+      await env.PUSH_QUEUE!.sendBatch(chunk);
+      enqueued += chunk.length;
     }
   } catch (e) {
-    // The queue accepted nothing: give the reservation back and
-    // settle the rows as failed (visible, retryable by an operator —
-    // the event itself stays claimed, as in CF-3).
-    await releaseQueueOps(db, day, ops);
-    await db
-      .prepare(`UPDATE push_deliveries SET status = 'failed', last_error = ?, updated_at = ? WHERE event_kind = ? AND event_id = ? AND status = 'queued'`)
-      .bind((e instanceof Error ? e.message : String(e)).slice(0, 500), nowIso(), eventKind, eventId)
-      .run();
+    const failedIds = deliveryIds.slice(enqueued);
+    if (failedIds.length > 0) {
+      await releaseQueueOps(db, day, failedIds.length * QUEUE_OPS_PER_MESSAGE);
+      const errorText = (e instanceof Error ? e.message : String(e)).slice(0, 500);
+      await db.batch(
+        failedIds.map((id) =>
+          db
+            .prepare(`UPDATE push_deliveries SET status = 'failed', last_error = ?, updated_at = ? WHERE id = ? AND status = 'queued'`)
+            .bind(errorText, nowIso(), id),
+        ),
+      );
+    }
     const result: FanOutResult = {
       mode,
       status: 'done',
-      queued: 0,
+      queued: enqueued,
       sent: 0,
       removed: 0,
-      failed: subscriptions.length,
+      failed: failedIds.length,
       skipped: 0,
     };
     await auditFanOut(env, organizationId, type, result, {
@@ -558,6 +572,27 @@ export async function handlePushQueueBatch(env: Env, batch: MessageBatch<PushQue
         .prepare('SELECT id, organization_id, endpoint, p256dh_key, auth_key FROM push_subscriptions WHERE id = ?')
         .bind(subscriptionId ?? delivery.subscription_id)
         .first<PushSubscriptionRow>();
+      if (sub && sub.organization_id !== delivery.organization_id) {
+        // Defense in depth: only the producer writes queue messages,
+        // but a delivery must never be sent on another organization's
+        // subscription even if a message is forged or misrouted
+        // (CF audit, area 2).
+        await settleDelivery(db, delivery.id, {
+          status: 'dead',
+          attempts: message.attempts,
+          lastError: 'organization_mismatch',
+        });
+        await appendAudit(db, {
+          organizationId: delivery.organization_id,
+          actorType: 'system',
+          action: 'push.delivery_dead',
+          entityType: 'push_delivery',
+          entityId: delivery.id,
+          metadata: { attempts: message.attempts, error: 'organization_mismatch' },
+        }).catch(() => undefined);
+        message.ack();
+        continue;
+      }
       if (!sub) {
         // Unsubscribed (or removed by an earlier 410) between enqueue
         // and delivery: the delivery is gone, not failed.
