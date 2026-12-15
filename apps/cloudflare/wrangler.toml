@@ -121,7 +121,7 @@ crons = ["*/15 * * * *", "30 1 * * *"]
 # cannot reach private ranges from the edge anyway, and this flag exists
 # solely so Miniflare tests can use a local HTTP fixture server.
 ALLOW_PRIVATE_TARGETS = "false"
-APP_VERSION = "0.26.0-cf25-intencje"
+APP_VERSION = "0.27.0-cf26-kolektyw"
 # CF-12 global D1 write governor (src/governor.ts). Default in code:
 # 90000 = the Free plan's 100,000 rows written/day minus a 10% margin.
 # D1_WRITES_DAILY_LIMIT = "90000"
@@ -231,6 +231,15 @@ WORKFLOW_STEPS_DAILY_LIMIT = "3000"
 # Integration auth secrets (core_integrations.auth_secret_name
 # stores only the NAME) are ordinary Worker secrets too, e.g.
 # `wrangler secret put CRM_API_TOKEN`.
+# CF-26 model collective (docs/MODEL_COLLECTIVE.md) — NO new
+# secret is required: the foundation (Qwen3-30B-A3B, QwQ-32B,
+# gpt-oss-120b) runs on the [ai] binding above with zero keys.
+# The keys that unlock capacity ABOVE the floor are the CF-11
+# chat secrets already documented in this file, in the owner's
+# unblocking order: GROQ_API_KEY first (the gpt-oss reserve +
+# Qwen3-32B quality rung + Whisper STT), then OPENROUTER_API_KEY
+# (the Qwen3-235B ceiling, DeepSeek heavy missions, GLM/Kimi
+# specialists — free `:free` endpoints only, enforced in egress).
 # CF-15 telephony (Zadarma number provisioning) — SECRETS:
 #   ZADARMA_API_KEY    -> `wrangler secret put ZADARMA_API_KEY`
 #   ZADARMA_API_SECRET -> `wrangler secret put ZADARMA_API_SECRET`

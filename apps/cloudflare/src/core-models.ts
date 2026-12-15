@@ -95,7 +95,12 @@ export const CHAT_MODELS: Record<Exclude<ChatProviderId, 'workers-ai'>, string> 
    * every earlier provider failed or is unconfigured. */
   openrouter: 'meta/muse-ember-1.1:free',
 };
-export const WORKERS_AI_CHAT_MODEL = '@cf/meta/llama-3.1-8b-instruct-fp8-fast';
+/** CF-26: the chat plane's platform model IS the collective's
+ * foundation — Qwen3-30B-A3B (docs/MODEL_COLLECTIVE.md). The
+ * Workers AI slot of the chain is therefore the family's base
+ * voice: configured by the binding alone, with no external key,
+ * so a CORE with zero provider secrets still talks. */
+export const WORKERS_AI_CHAT_MODEL = '@cf/qwen/qwen3-30b-a3b-fp8';
 
 // ------------------------------------------------------------ CORE system prompt
 /**
@@ -143,6 +148,16 @@ export async function ensureChatPolicies(db: D1Database, orgId: string): Promise
     ['nvidia', 'meta/muse-glimmer-30b'],
     ['nvidia', 'nvidia/nemotron-3.5-lightning-30b-a3b'],
     ['openrouter', CHAT_MODELS.openrouter],
+    // CF-26 model collective: the reserve family and the Qwen3
+    // rungs reachable through the chat plane's providers.
+    ['groq', 'openai/gpt-oss-120b'],
+    ['groq', 'openai/gpt-oss-20b'],
+    ['groq', 'qwen/qwen3-32b'],
+    ['openrouter', 'qwen/qwen3-32b:free'],
+    ['openrouter', 'qwen/qwen3-235b-a22b:free'],
+    ['openrouter', 'deepseek/deepseek-r1:free'],
+    ['openrouter', 'z-ai/glm-4.5-air:free'],
+    ['openrouter', 'moonshotai/kimi-k2:free'],
   ];
   await db.batch(
     rows.flatMap(([provider, model]) => [

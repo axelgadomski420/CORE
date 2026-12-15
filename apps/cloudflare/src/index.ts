@@ -124,6 +124,7 @@ import { optimizerAdminView } from './llm-optimizer.js';
 import { planMission, promoteVariant, strategiesAdminView, wakeDeferredMissions } from './strategies.js';
 import { refreshPoolForecasts } from './forecast.js';
 import { chatProviderStatus, runVisionTurn, visionConfigured, visionProviderStatus } from './core-models.js';
+import { listModelForecasts, modelCalibrationCapital, modelCollectiveStatus, recordModelForecast, settleModelForecast } from './model-collective.js';
 import { applinkLinks, exchangeApplinkToken, issueApplinkToken, renderApplinkPage } from './applink.js';
 import { resolveSessionAccount } from './accounts.js';
 import { getWriteBudget, wrapEnvDb } from './governor.js';
@@ -1311,6 +1312,10 @@ async function handleFetch(req: Request, env: Env, ctx?: ExecutionContext): Prom
         version: env.APP_VERSION ?? 'unknown',
         session_engine: coreEngine(),
         providers: chatProviderStatus(env),
+        // CF-26: the model collective — Qwen3 foundation, the
+        // emergency-floor flag and every collective entry's
+        // configuration state (docs/MODEL_COLLECTIVE.md §4.1).
+        model_collective: modelCollectiveStatus(env),
         voice: {
           stt: voiceProvider.transcribeStatus(env),
           tts: voiceProvider.synthesizeStatus(env),
@@ -1323,6 +1328,70 @@ async function handleFetch(req: Request, env: Env, ctx?: ExecutionContext): Prom
         admin: isAdminKey(env, key),
         payments: { provider: 'stripe', configured: stripeConfigured(env) },
       });
+    }
+    // ---------------------------------------------------------- CF-26 model collective
+    // The collective registry + calibration capital, and the
+    // per-model forecast surface (record with a deadline and a
+    // criterion, settle after the fact — docs/MODEL_COLLECTIVE.md
+    // §6.2). Same Brain key gate as the rest of the CORE surface.
+    if (path === '/v1/core/models' && method === 'GET') {
+      const { key } = await requireBrain(env, req, 'core:read');
+      return json({
+        product: 'CORE',
+        collective: modelCollectiveStatus(env),
+        calibration: await modelCalibrationCapital(db, key.organizationId),
+      });
+    }
+    if (path === '/v1/core/models/forecasts' && method === 'GET') {
+      const { key } = await requireBrain(env, req, 'core:read');
+      const statusParam = url.searchParams.get('status');
+      const forecasts = await listModelForecasts(
+        db,
+        key.organizationId,
+        statusParam === 'open' || statusParam === 'settled' ? statusParam : undefined,
+      );
+      return json({ forecasts });
+    }
+    if (path === '/v1/core/models/forecasts' && method === 'POST') {
+      const { key } = await requireBrain(env, req, 'core:write');
+      const body = (await req.json().catch(() => null)) as Record<string, unknown> | null;
+      if (!body) throw new HttpError(400, 'invalid_body', 'JSON body required');
+      try {
+        const forecast = await recordModelForecast(db, {
+          organizationId: key.organizationId,
+          provider: typeof body['provider'] === 'string' ? body['provider'] : '',
+          model: typeof body['model'] === 'string' ? body['model'] : '',
+          domain: typeof body['domain'] === 'string' ? body['domain'] : '',
+          claim: typeof body['claim'] === 'string' ? body['claim'] : '',
+          probability: typeof body['probability'] === 'number' ? body['probability'] : Number.NaN,
+          dueAt: typeof body['due_at'] === 'string' ? body['due_at'] : '',
+          criterion: typeof body['criterion'] === 'string' ? body['criterion'] : '',
+        });
+        return json({ forecast }, 201);
+      } catch (e) {
+        throw new HttpError(400, 'invalid_forecast', e instanceof Error ? e.message : String(e));
+      }
+    }
+    if (path === '/v1/core/models/forecasts/settle' && method === 'POST') {
+      const { key } = await requireBrain(env, req, 'core:write');
+      const body = (await req.json().catch(() => null)) as Record<string, unknown> | null;
+      if (!body || typeof body['forecast_id'] !== 'string') {
+        throw new HttpError(400, 'invalid_body', 'JSON body with forecast_id required');
+      }
+      const outcome = body['outcome'];
+      if (outcome !== 0 && outcome !== 1 && outcome !== null) {
+        throw new HttpError(400, 'invalid_outcome', 'outcome must be 0, 1 or null (settled as undecidable)');
+      }
+      try {
+        const forecast = await settleModelForecast(db, {
+          organizationId: key.organizationId,
+          forecastId: body['forecast_id'],
+          outcome: outcome as 0 | 1 | null,
+        });
+        return json({ forecast });
+      } catch (e) {
+        throw new HttpError(400, 'invalid_settle', e instanceof Error ? e.message : String(e));
+      }
     }
     // ---------------------------------------------------------- CF-22 vision (in-app video mode)
     // One camera frame -> the vision-capable models of the chat

@@ -1,0 +1,416 @@
+# MODEL COLLECTIVE — kolektyw modeli CORE: Qwen3 jako podstawa rodziny (CF-26)
+
+Dokument projektowy i kontrakt wykonawczy przyrostu CF-26, napisany na
+polecenie właściciela z 2026-12-15 22:00: „wybierz główne AI, które
+będziemy trenowali i używali; skoro Qwen3 — wpleć wszystkie AI w CORE,
+daj różne zadania, naukę na błędach i przewidywanie przyszłości; chce
+Qwen3, żeby było podstawowe i żeby wszystkie aplikacje go miały od
+podstaw, awaryjnie".
+
+Dokument jest DŁUGĄ, pełną wersją (zasada właściciela 2026-12-15):
+zawiera werdykt wyboru z uzasadnieniem, architekturę kolektywu, rejestr
+modeli, zasady routingu Router v2, dwie pętle uczenia (błędy i
+przewidywanie), kontrakt dla aplikacji rodziny, mapę wdrożenia w kodzie
+istniejącego CORE oraz uczciwe ograniczenia. Stanowi rozwinięcie — a nie
+zastępstwo — wcześniejszych warstw: CF-7 (płaszczyzna modeli misji),
+CF-11 (płaszczyzna rozmowy CORE), CF-17 (llmOptimizer: pule, telemetria,
+budżety), CF-24 (strategie i prognozy z rozliczeniami Briera). CF-26 nie
+buduje drugiej fortecy: każdy ruch modelowy nadal przechodzi przez
+bramkę polityk CF-7 (`model_policies`), fortecę egress CF-8
+(`src/egress.ts`) i księgę `model_calls` (wyłącznie liczby i hashe,
+nigdy treść promptów).
+
+---
+
+## 1. Werdykt wyboru modelu głównego (przyjęty jako dany)
+
+Badanie repozytoriów Hugging Face sześciu rodzin (DeepSeek, Qwen3,
+gpt-oss, Kimi K2, Llama 4, GLM) dało werdykt, który właściciel przyjął
+2026-12-15:
+
+- **GŁÓWNY: rodzina Qwen3** (Alibaba), licencja **Apache 2.0**.
+  - Wariant **zawsze dostępny**: **Qwen3-30B-A3B** — hostowany natywnie
+    w Cloudflare Workers AI jako `@cf/qwen/qwen3-30b-a3b-fp8`. Działa na
+    koncie właściciela **bez żadnego zewnętrznego klucza API**: to jest
+    fundament „od podstaw, awaryjnie" — CORE nigdy nie pada z braku
+    kluczy.
+  - Poziom jakościowy: **Qwen3-32B** (gęsty; najpopularniejszy model
+    rodziny, kandydat do fine-tuningu w eksperymencie wag
+    OpenThoughts3/OpenR1 — rodzina przez API dziś = ta sama rodzina na
+    własnych wagach jutro).
+  - Sufit mocy: **Qwen3-235B-A22B** (MoE, 22B aktywnych parametrów).
+- **ZAPAS: gpt-oss-120b** (OpenAI, Apache 2.0) — inny producent wag niż
+  Alibaba; produkcyjnie na Groq i natywnie w Workers AI
+  (`@cf/openai/gpt-oss-120b`). Awaria ekosystemu jednego dostawcy wag
+  nie zatrzymuje rodziny.
+- **CIĘŻKIE MISJE: DeepSeek V3.2 / R1** (MIT) — najmocniejsze
+  rozumowanie i matematyka; dostępność API jest najcieńsza z czołówki,
+  dlatego nie jest modelem głównym.
+- **ZADANIA AGENTOWE / TOOL-USE: GLM** (MIT; GLM-4.5-Air jako `:free` na
+  OpenRouter, GLM-4.7-Flash w Workers AI) oraz **Kimi K2** (Modified
+  MIT; tylko jeden, gigantyczny rozmiar 1T — najlepszy w długich
+  łańcuchach agentowych, ale bez drabinki rozmiarów nie nadaje się na
+  „zawsze dostępny").
+- **WYKLUCZONA: Llama 4** — licencja Community nie udziela praw do
+  modeli multimodalnych podmiotom z siedzibą w UE, a karta modelu nie
+  wymienia języka polskiego. Dotychczasowe modele Llama 3.1 8B w
+  płaszczyźnie misji CORE schodzą z pozycji modelu podstawowego
+  (zostają w rejestrze egress jako historyczne wpisy; żaden nowy ruch
+  ich nie wybiera).
+
+Dlaczego Qwen3 wygrywa kryterium „zawsze dostępny": (1) czysta
+licencja komercyjna Apache 2.0 bez progów skali; (2) natywny hosting
+Workers AI — zero kluczy, pula neuronów konta właściciela; (3) polski
+w deklarowanej puli 100+ języków; (4) drabinka rozmiarów 0,6B–235B
+(gęste i MoE) — degradacja w obrębie rodziny bez zmiany formatu,
+promptów ani kontraktów; (5) jeden model, dwa tryby pracy
+(thinking / non-thinking) — szybka rozmowa i głębokie rozumowanie bez
+utrzymywania dwóch modeli; (6) natywny format `<tool_call>` i wsparcie
+MCP w szablonie czatu, czyli kierunek Brain API.
+
+---
+
+## 2. Zasada nadrzędna: jeden organizm, nie zoo modeli
+
+Kolektyw nie jest listą „podpiętych API". Jest jednym organizmem o
+podziale pracy, wspólnym układzie nerwowym (Router v2) i wspólnej
+pamięci doświadczeń (Failure Memory + kapitał kalibracji):
+
+1. **Każdy model ma rolę i zadania** — żaden model nie jest „do
+   wszystkiego" i żaden nie jest podpięty bez przydziału (§3).
+2. **Router wybiera per typ zadania**, nie per przyzwyczajenie:
+   rozmowa, misja, weryfikacja, prognoza, kod i praca agentowa mają
+   osobne tabele kandydatów (§5).
+3. **Weryfikuje inny niż producent.** Treść, od której zależy decyzja,
+   sprawdza model inny niż ten, który ją wytworzył — najlepiej z innej
+   rodziny wag. To rozszerzenie zasady CF-7 „producer != verifier"
+   (dotąd: wyższy tier) o wymiar rodziny modeli.
+4. **Awaria = degradacja, nie zgon.** Błąd, limit albo brak klucza
+   przesuwa ruch w dół drabinki tej samej rodziny albo na model
+   zapasowy, a odpowiedź i audyt **jawnie nazywają degradację**
+   (który model odpowiedział, dlaczego nie pierwszy wybór).
+5. **Tryb awaryjny jest podłogą, nie opcją.** Gdy żaden zewnętrzny
+   dostawca nie odpowiada albo żaden klucz nie jest wklejony, działa
+   sam Workers AI z Qwen3-30B-A3B. CORE z zerem sekretów modelowych
+   jest w pełni rozmowny i wykonuje misje — słabiej niż z kluczami,
+   ale nigdy nie jest martwy i nigdy nie udaje odpowiedzi.
+6. **Doświadczenie zmienia routing.** Błędy i rozliczone prognozy nie
+   są tylko statystyką: Failure Memory degraduje model w domenie, w
+   której zawiódł, a kapitał kalibracji podnosi model, którego
+   przewidywania się sprawdzają (§6). Obie reguły są deterministyczne
+   i testowalne — żaden LLM nie „decyduje" o własnym awansie.
+
+---
+
+## 3. Role i zadania modeli
+
+| Model (rodzina) | Dostawcy w CORE | Rola w kolektywie | Zadania |
+|---|---|---|---|
+| **Qwen3-30B-A3B** (Qwen3) | Workers AI (natywny, bez klucza) | **PODSTAWA — zawsze dostępny** | szybka rozmowa (tryb non-thinking), kroki misji poziomu worker, klasyfikacje, ekstrakcje, pierwsze wersje, prognozy bazowe |
+| **QwQ-32B** (Qwen — linia rozumująca) | Workers AI (natywny) | rozumowanie na platformie | kroki misji poziomu supervisor, analiza, planowanie wariantów |
+| **Qwen3-32B** (Qwen3) | Groq / OpenRouter (klucz) | poziom jakościowy | trudniejsze misje, synteza, kod, rozmowy wymagające jakości; baza fine-tuningu eksperymentu wag |
+| **Qwen3-235B-A22B** (Qwen3) | OpenRouter (klucz, `:free` rotacyjnie) | sufit mocy rodziny | najcięższe rozumowanie w rodzinie, ostateczna eskalacja jakości |
+| **gpt-oss-120b** (gpt-oss) | Groq (klucz), Workers AI (natywny) | **ZAPAS rodziny + weryfikator** | przejmuje ruch przy awarii Qwen; domyślny weryfikator treści Qwen (inna rodzina wag); poziom coordinator na platformie |
+| **DeepSeek V3.2 / R1** (DeepSeek) | OpenRouter (klucz) | ciężka artyleria | misje o najwyższym ciężarze rozumowania: matematyka, dowody, głęboka analiza; destylat R1-Distill-Qwen-32B dostępny w Workers AI |
+| **GLM-4.5-Air / GLM-4.7-Flash** (GLM) | OpenRouter `:free`, Workers AI | specjalista agentowy | zadania tool-use, praca na narzędziach, kroki integracyjne |
+| **Kimi K2** (Kimi) | OpenRouter (klucz) | długie łańcuchy agentowe | wieloetapowe sekwencje narzędziowe (dziesiątki wywołań), gdy zadanie tego wymaga i budżet pozwala |
+
+Role są przydzielone w kodzie rejestru (`src/model-collective.ts`),
+nie w tym dokumencie — dokument opisuje rejestr, rejestr jest prawem
+wykonawczym. Zmiana roli = zmiana rejestru + test, nigdy edycja
+dokumentu bez kodu.
+
+### 3.1 Drabinka platformowa (zero kluczy)
+
+Poziomy piramidy CF-7 na Workers AI po CF-26:
+
+- `worker` → **Qwen3-30B-A3B** (`@cf/qwen/qwen3-30b-a3b-fp8`) —
+  podstawa; ten sam model jest modelem czatu Workers AI w płaszczyźnie
+  rozmowy (CF-11), więc cała rodzina aplikacji mówi nim „od podstaw".
+- `supervisor` → **QwQ-32B** (`@cf/qwen/qwq-32b`) — rozumowanie.
+- `coordinator` → **gpt-oss-120b** (`@cf/openai/gpt-oss-120b`) —
+  najmocniejszy model platformy i jednocześnie zapas rodziny: szczyt
+  piramidy z definicji weryfikuje pracę niższych poziomów innym
+  zestawem wag niż podstawa.
+
+Ceny neuronowe nowych modeli w `WORKERS_AI_MODELS` są szacunkami wg
+cennika Workers AI z dnia wdrożenia (przeliczenie USD→neurony jak w
+dotychczasowych wpisach) i noszą w kodzie adnotację „szacunek, do
+weryfikacji na żywej puli" — księga rozlicza zużycie z odpowiedzi
+platformy, gdy platforma je zwraca, a nie z szacunku.
+
+---
+
+## 4. Rejestr modeli (kontrakt danych)
+
+Rejestr żyje w `src/model-collective.ts` jako stała `MODEL_COLLECTIVE`.
+Każdy wpis niesie:
+
+- `key` — stabilny identyfikator wpisu (np. `qwen3-30b-a3b@workers-ai`);
+- `family` — rodzina wag (`qwen3`, `gpt-oss`, `deepseek`, `glm`,
+  `kimi`) — wymiar cross-weryfikacji i degradacji „w rodzinie";
+- `provider`, `model` — dostawca w fortecy egress i dokładny
+  identyfikator modelu u dostawcy;
+- `roles` — typy zadań, do których wpis jest kandydatem (§5);
+- `license` — licencja wag (Apache 2.0 / MIT / Modified MIT) z notą;
+- `requiresSecret` — nazwa sekretu Workera albo `null`, gdy wpis działa
+  bez klucza (Workers AI); rejestr przechowuje wyłącznie NAZWY
+  sekretów, nigdy wartości;
+- `contextTokens` — okno kontekstu wg karty modelu;
+- `cost` — szacunkowy koszt USD za 1M tokenów wejścia/wyjścia
+  (`null`, gdy brak opublikowanej ceny albo ruch jest w puli
+  platformy) — wyłącznie do wartościowania i planowania, nie do
+  rozliczania klientów;
+- `notes` — uczciwe zastrzeżenia (rotacja `:free`, warunki próbne,
+  tryb thinking itd.).
+
+Rejestr jest **zamknięty**: model spoza rejestru nie istnieje dla
+routera (ta sama zasada co rejestr egress i polityki CF-7:
+niezarejestrowany = niedozwolony). Dodanie modelu = wpis w rejestrze
++ wpis w rejestrze egress + wiersz polityki + wpis puli llmOptimizer,
+jeśli model ma nieść ruch czatu.
+
+### 4.1 Status kolektywu
+
+`GET /v1/core/status` zwraca sekcję `model_collective`: model
+podstawowy, listę wpisów z ich statusem (`ready` — skonfigurowany,
+`unverified_live` — skonfigurowany, bez zaobserwowanego żywego
+wywołania, `unconfigured` — brak sekretu) oraz flagę
+`emergency_mode_capable: true`, gdy podłoga Workers AI jest związana.
+`GET /v1/core/models` zwraca pełny rejestr z kapitałem kalibracji per
+model i domena. Żaden status nie jest zgadywany: `configured` wynika z
+obecności sekretu albo bindingu, dokładnie jak w dotychczasowych
+statusach dostawców CORE.
+
+---
+
+## 5. Router v2 — zasady wyboru
+
+Router v2 (`planModelRoute` w `src/model-collective.ts` + pętla
+kandydatów w `runModelStep`, `src/models.ts`) wybiera model **per typ
+zadania**. Typy zadań: `chat_fast` (szybka rozmowa), `chat_quality`
+(rozmowa jakościowa), `mission` (krok misji), `verify` (weryfikacja),
+`forecast` (prognoza), `code` (kod), `agent_tools` (praca na
+narzędziach), `agent_long` (długie łańcuchy agentowe).
+
+Kolejność decyzji dla zadania (deterministyczna, w tej kolejności):
+
+1. **Tabela ról** daje kolejność bazową kandydatów dla typu zadania
+   (np. `verify`: najpierw inna rodzina niż producent, potem sufit
+   jakości; `forecast`: najpierw najwyższy kapitał kalibracji w
+   domenie, potem podstawa).
+2. **Konfiguracja**: kandydat bez sekretu/bindingu wypada z listy na
+   ten przebieg (status `unconfigured` w śladzie trasy) — z wyjątkiem
+   podłogi Workers AI, która jest zawsze.
+3. **Failure Memory (domena)**: model z ≥2 porażkami w tej domenie
+   (próg `DOMAIN_DEMOTION_THRESHOLD`, zgodny z progiem anty-powtórki
+   CF-7) schodzi na koniec listy kandydatów swojej roli — nie jest
+   blokowany globalnie, traci pierwszeństwo tam, gdzie zawiódł (§6.1).
+   Twarda blokada anty-powtórki CF-7 (ta sama strategia, ten sam błąd)
+   działa bez zmian na poziomie bramki kroku.
+4. **Kapitał kalibracji** (tylko `forecast` i — jako tie-break —
+   `mission`): kandydaci z udowodnioną trafnością w domenie wyprzedza
+   kandydatów bez rozliczeń; model bez ani jednej rozliczonej prognozy
+   ma kapitał `null` (nieznany), nie zero — brak dowodu nie jest
+   dowodem słabości (§6.2).
+5. **Wybór i eskalacja**: plan WYBIERA model kroku (pierwszy
+   skonfigurowany, niezdegradowany kandydat w kolejności po regułach
+   1–4; dla weryfikacji — kolejność cross-rodzinowa planu).
+   Porażka dostawcy nadal eskaluje tierami między krokami (mechanizm
+   CF-7), a tiery platformy SĄ drabinką kolektywu (Qwen3 → QwQ →
+   gpt-oss), więc spacer eskalacji jest spacerem po drabince
+   rodziny. Wynik kroku nazywa model, który odpowiedział, ślad trasy
+   (`route`) oraz `degraded: true` z powodem, gdy wybór odbiega od
+   podstawowego kandydata planu.
+
+Płaszczyzna rozmowy (CF-11) zachowuje swój łańcuch dostawców
+(preferowany → Groq → Mistral → Gemini → Workers AI → NVIDIA →
+OpenRouter), ale jej **modelem platformowym jest od CF-26
+Qwen3-30B-A3B** (`WORKERS_AI_CHAT_MODEL`), a pula llmOptimizer zna
+nowe wpisy (gpt-oss na Groq, Qwen3/QwQ/gpt-oss na Workers AI).
+Rozmowa i misje mają więc tę samą podstawę, choć inne łańcuchy —
+zgodnie z zasadą §2.5.
+
+### 5.1 Cross-weryfikacja
+
+Dla zadania `verify` router dostaje `producerModel` (model, który
+wytworzył treść). Kolejność kandydatów: (1) modele **innej rodziny**
+niż producent, od najmocniejszego; (2) modele tej samej rodziny
+mocniejsze od producenta; (3) reszta. W misjach (CF-7/CF-24) reguła
+dokłada się do dotychczasowej eskalacji tieru: weryfikator jest
+wyższym tierem **i** — gdy drabinka platformy na to pozwala — innym
+zestawem wag (coordinator gpt-oss weryfikuje podstawę Qwen z
+definicji). Werdykt negatywny nadal zapisuje Failure Memory na
+producenta (`validation_rejected`), więc producent, który produkuje
+odrzucane treści, traci pierwszeństwo w domenie — pętla §6.1 domyka
+się także na jakości, nie tylko na awariach dostawcy.
+
+---
+
+## 6. Dwie pętle uczenia
+
+### 6.1 Nauka na błędach — Failure Memory zmienia routing
+
+Istniejąca Failure Memory (CF-7, `src/learning.ts`) zapisuje porażki
+modeli z odciskiem (dostawca, model, tier, klasa błędu) i blokuje
+powtórkę tej samej strategii po 2 porażkach. CF-26 dokłada **wymiar
+domeny**: `runModelStep` przyjmuje `taskType`, a zapis porażki niesie
+`domain = taskType` w kontekście rekordu Failure Memory
+(`recordModelFailure` z opcjonalnym polem `domain`).
+
+Reguła degradacji (deterministyczna): dla pary (model, domena)
+router liczy sumę wystąpień porażek z rekordów `kind='model_call'`
+o `model_ref = provider/model` i `domain` w kontekście. Gdy suma ≥ 2,
+model schodzi na koniec listy kandydatów dla tej domeny (flaga
+`demoted_in_domain` w śladzie trasy i w `GET /v1/core/models`).
+Reguła jest **odwracalna przez dowód przeciwny**: rekordy Failure
+Memory nie znikają, ale udane wywołania nie kasują historii — dlatego
+degradacja jest domenowa i proporcjonalna (koniec listy, nie
+wykluczenie), a twarda blokada anty-powtórki wymaga — jak dotąd —
+uzasadnienia ponowienia (`retry_justifications`) wpisanego przez
+człowieka. Model nie może sam się zrehabilitować ani sam się
+awansować.
+
+### 6.2 Przewidywanie przyszłości — kapitał kalibracji per model
+
+CF-24 zbudował prognozy systemowe (wynik misji, porażka kroku,
+wyczerpanie pul) z terminem, kryterium i rozliczeniem Briera — ale
+kalibracja liczona jest tam per **typ prognozy**, a prognozy wydaje
+heurystyka, nie model. CF-26 dokłada warstwę prognoz **modelowych**
+(tabela `model_forecasts`, migracja 0029):
+
+- **Zapis** (`recordModelForecast`): model-producent (provider/model),
+  domena, treść przewidywania, **prawdopodobieństwo** (0–1),
+  **termin** (`due_at`) i **kryterium wyniku** (tekst jednoznacznego
+  sprawdzenia) — prognoza bez terminu albo kryterium nie istnieje
+  (odrzucana na wejściu, jak w CF-24).
+- **Rozliczenie** (`settleModelForecast`): po terminie, wynik
+  `outcome` 0/1 (albo `null` = nierozstrzygalne — liczy się do
+  rozliczonych, nie do punktowanych), **wynik Briera**
+  `(p − outcome)²` tą samą funkcją `brierBinary` co CF-24.
+- **Kapitał kalibracji** (`modelCalibrationCapital`): per
+  (model, domena) i per model łącznie:
+  `kapitał = round(100 × max(0, 1 − średni_Brier / 0,25))`, gdzie
+  0,25 to Brier rzutu monetą — kapitał 100 oznacza przewidywania
+  idealne, 0 oznacza poziom monety albo gorzej. Poniżej
+  `MODEL_FORECAST_MIN_SAMPLE = 5` punktowanych rozliczeń kapitał to
+  `null` (próbka za mała, status `insufficient_data`, jak w CF-24).
+- **Użycie w routingu**: dla `forecast` kandydaci sortują się
+  malejąco po kapitale w domenie (nieznany kapitał = środek stawki,
+  nigdy kara); dla `mission` kapitał jest tie-breakiem przy równej
+  pozycji w tabeli ról. Router nigdy nie wybiera modelu **wyłącznie**
+  za kapitał — tabela ról i konfiguracja idą przed nim (§5), bo
+  kapitał mierzy trafność przewidywań, nie ogólną jakość.
+
+Prognozy modelowe wydaje się przez `POST /v1/core/models/forecasts`,
+rozlicza przez `POST /v1/core/models/forecasts/settle` (ta sama
+bramka klucza Brain co reszta powierzchni CORE). Prognoza, której
+termin minął bez rozliczenia, widnieje jako `open` po terminie —
+zaległość jest widoczna w `GET /v1/core/models`, nie zamiatana.
+
+---
+
+## 7. Kontrakt dla aplikacji rodziny
+
+Każda aplikacja rodziny — **SALDO, HALO, LUMEN** — dostaje model
+**wyłącznie przez Brain API CORE**, na tych samych zasadach co dziś
+(klucze aplikacji Brain, scope'y, limity):
+
+1. Aplikacja **nie trzyma własnych kluczy modeli** i nie woła dostawców
+   LLM bezpośrednio. Jedyny klucz modelowy w rodzinie mieszka w
+   sekretach Workera CORE („klucz mieszka tam, gdzie mieszka funkcja").
+2. Od **pierwszego wywołania** aplikacja dostaje Qwen3 jako podstawę:
+   zadanie bez wskazanego typu idzie tabelą `mission`/`chat_fast`,
+   której pierwszym skonfigurowanym kandydatem przy zerze sekretów
+   jest Qwen3-30B-A3B z Workers AI. Aplikacja nie musi wiedzieć, że
+   Qwen istnieje — dostaje go z kontraktu.
+3. Odpowiedź Brain API nazywa model, który odpowiedział
+   (provider/model w wyniku kroku i w `model_calls`), oraz degradację,
+   gdy wystąpiła. Aplikacja pokazuje to uczciwie albo wcale — nigdy
+   nie przypisuje odpowiedzi modelowi, który jej nie wytworzył.
+4. Tryb awaryjny jest częścią kontraktu: przy zerze skonfigurowanych
+   zewnętrznych dostawców Brain API nadal odpowiada (podłoga
+   Workers AI), a status aplikacji pokazuje `core_connected` z
+   działającym modelem podstawowym — degradacja jakości, nie
+   niedostępność mózgu.
+
+Drzewa SALDO/HALO/LUMEN nie są częścią CF-26 (ich deploye trwają w
+osobnych wątkach); kontrakt realizuje się w całości po stronie CORE.
+
+---
+
+## 8. Sekrety właściciela (kolejność odblokowywania)
+
+Podłoga (Qwen3 w Workers AI) nie wymaga żadnego sekretu. Kolejne
+sekrety dokłada właściciel jako sekrety Workera CORE
+(`wrangler secret put …` albo panel), nigdy przez czat ani repo:
+
+1. **`GROQ_API_KEY`** — odblokowuje zapas rodziny (gpt-oss-120b) i
+   poziom jakościowy Qwen3-32B na najszybszej inferencji oraz Whisper
+   STT. Najważniejszy sekret modelowy po podłodze.
+2. **`OPENROUTER_API_KEY`** — odblokowuje sufit Qwen3-235B-A22B,
+   ciężkie misje DeepSeek, GLM/Kimi oraz darmowe endpointy `:free`
+   (bramka egress odrzuca każdy płatny identyfikator OpenRouter —
+   zasada właściciela 2026-12-15 bez zmian).
+3. Istniejące sekrety czatu (Mistral, Gemini) działają jak dotąd;
+   kolektyw ich nie zastępuje, tylko dopisuje role.
+
+---
+
+## 9. Mapa wdrożenia (co powstało w CF-26)
+
+- `docs/MODEL_COLLECTIVE.md` — ten dokument.
+- `apps/cloudflare/migrations/0029_model_collective.sql` — tabela
+  `model_forecasts` (prognozy modelowe z producentem, terminem,
+  kryterium, Briera) + indeksy.
+- `apps/cloudflare/src/model-collective.ts` — rejestr `MODEL_COLLECTIVE`,
+  `planModelRoute` (Router v2), degradacja domenowa z Failure Memory,
+  `recordModelForecast` / `settleModelForecast` /
+  `modelCalibrationCapital`, `modelCollectiveStatus`.
+- `apps/cloudflare/src/egress.ts` — rejestr Workers AI: +Qwen3-30B-A3B,
+  +QwQ-32B, +gpt-oss-120b/20b (wpisy Llama zostają jako historyczne);
+  Groq: +gpt-oss-120b/20b; OpenRouter: +Qwen3 `:free` (rotacyjne).
+- `apps/cloudflare/src/models.ts` — drabinka tierów Workers AI na
+  Qwen3/QwQ/gpt-oss; `runModelStep`: `taskType` + `producerModel`,
+  wybór modelu kroku wg planu routera (degradacja domenowa i
+  cross-weryfikacja zmieniają wybór), ślad trasy w wyniku
+  (`route`), domena w zapisie Failure Memory.
+- `apps/cloudflare/src/learning.ts` — `recordModelFailure` przyjmuje
+  opcjonalną `domain` (kontekst rekordu).
+- `apps/cloudflare/src/core-models.ts` — `WORKERS_AI_CHAT_MODEL` =
+  Qwen3-30B-A3B; polityki czatu dla gpt-oss (Groq) i Qwen `:free`
+  (OpenRouter).
+- `apps/cloudflare/src/llm-optimizer.ts` — pule dla nowych wpisów;
+  `chatPrimary` Workers AI przechodzi na Qwen3-30B-A3B.
+- `apps/cloudflare/src/missions.ts` — kroki modelowe niosą `taskType`
+  (`mission`; weryfikacja: `verify` + `producerModel`).
+- `apps/cloudflare/src/index.ts` — `model_collective` w
+  `GET /v1/core/status`; `GET /v1/core/models`;
+  `POST /v1/core/models/forecasts` i `…/settle`.
+- `apps/cloudflare/test/model-collective.test.ts` — testy routera,
+  cross-weryfikacji, kapitału kalibracji i trybu awaryjnego
+  (osobny, lekki harness D1); oczekiwania tierów w
+  `test/worker.test.ts` zaktualizowane do nowej drabinki.
+
+## 10. Uczciwe ograniczenia
+
+- Workers AI jest dla tego wydania nadal `unverified_live`: kod
+  ścieżki platformowej jest kompletny, ale pierwsze żywe wywołanie
+  Qwen3 można zaobserwować dopiero po deployu — status do tego
+  momentu mówi to wprost.
+- Ceny neuronowe nowych modeli platformowych są szacunkami z cennika
+  (adnotacja w kodzie); rozliczenie puli opiera się na zużyciu
+  zwracanym przez platformę, gdy je zwraca.
+- Endpointy `:free` OpenRouter rotują co kilka tygodni (fakt z
+  badania): wpisy Qwen `:free` są bonusową pojemnością, nigdy
+  fundamentem — fundamentem jest podłoga Workers AI.
+- NVIDIA pozostaje kanałem próbnym (warunki API Trial: tylko testy
+  i ewaluacja) i nie wchodzi do tabel ról kolektywu.
+- Kapitał kalibracji rusza od zera rozliczeń: do pierwszych
+  `MODEL_FORECAST_MIN_SAMPLE` rozliczonych prognoz router traktuje
+  wszystkich kandydatów prognoz jako nieznanych — to uczciwy start,
+  nie wada.
+- Eksperyment wag (fine-tuning Qwen3-32B na OpenThoughts3/OpenR1) to
+  osobny tor: gdy da wdrożalny model, wejdzie do rejestru jak każdy
+  inny wpis — przez bramkę raportu i zgody właściciela, nigdy
+  automatycznie.

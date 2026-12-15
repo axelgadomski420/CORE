@@ -152,6 +152,15 @@ export const MODEL_HTTP_DESTINATIONS: Record<string, { host: string; models: rea
   'meta-muse': { host: 'api.meta.ai', models: ['muse-ember-1.1', 'muse-spark-1.3', 'muse-wonder-1.0'] },
 };
 export const WORKERS_AI_MODEL_IDS: readonly string[] = [
+  // CF-26 model collective (docs/MODEL_COLLECTIVE.md): the Qwen3
+  // foundation and the platform ladder. The Llama 3.1 ids below
+  // stay registered as historical entries — no new route selects
+  // them (owner verdict 2026-12-15: the Llama line is excluded
+  // from the foundation; Llama 4's license grants no EU rights).
+  '@cf/qwen/qwen3-30b-a3b-fp8',
+  '@cf/qwen/qwq-32b',
+  '@cf/openai/gpt-oss-120b',
+  '@cf/openai/gpt-oss-20b',
   '@cf/meta/llama-3.1-8b-instruct-fp8-fast',
   '@cf/meta/llama-3.1-8b-instruct-fp8',
   '@cf/meta/llama-3.1-8b-instruct',
@@ -892,7 +901,19 @@ interface ChatDestination {
   models: readonly string[];
 }
 
-export const GROQ_CHAT_MODELS: readonly string[] = ['llama-3.3-70b-versatile', 'llama-3.1-8b-instant'];
+export const GROQ_CHAT_MODELS: readonly string[] = [
+  'llama-3.3-70b-versatile',
+  'llama-3.1-8b-instant',
+  // CF-26: the family reserve on Groq's production tier (not a
+  // preview) — gpt-oss is the collective's fallback family and its
+  // default cross-verifier (docs/MODEL_COLLECTIVE.md §3).
+  'openai/gpt-oss-120b',
+  'openai/gpt-oss-20b',
+  // CF-26: the quality rung of the Qwen3 family on Groq. Groq's
+  // catalog rotates Qwen variants; an absent id fails honestly
+  // at the provider and the ladder moves on.
+  'qwen/qwen3-32b',
+];
 export const MISTRAL_CHAT_MODELS: readonly string[] = ['mistral-small-latest', 'mistral-large-latest'];
 /** Google Gemini via the OpenAI-compatibility endpoint (owner
  * re-admitted Google on 2026-12-15 — see the registry note above
@@ -904,7 +925,18 @@ export const GEMINI_CHAT_MODELS: readonly string[] = ['gemini-3.8-flash', 'gemin
  * only. Every id here MUST end in `:free` — enforced again in
  * callChatCompletion. Muse Ember 1.1 free is Meta's endpoint for
  * cheap agent work (listed on OpenRouter 2026-12-08). */
-export const OPENROUTER_CHAT_MODELS: readonly string[] = ['meta/muse-ember-1.1:free'];
+export const OPENROUTER_CHAT_MODELS: readonly string[] = [
+  'meta/muse-ember-1.1:free',
+  // CF-26: the Qwen3 family's free rungs on OpenRouter (quality
+  // 32B and the 235B ceiling) plus the collective's specialists.
+  // `:free` endpoints rotate every few weeks — bonus capacity,
+  // never the foundation (docs/MODEL_COLLECTIVE.md §4).
+  'qwen/qwen3-32b:free',
+  'qwen/qwen3-235b-a22b:free',
+  'deepseek/deepseek-r1:free',
+  'z-ai/glm-4.5-air:free',
+  'moonshotai/kimi-k2:free',
+];
 /** NVIDIA NIM hosted free endpoints (build.nvidia.com catalog,
  * verified against the live catalog listing 2026-11-26): the free
  * Developer Program key serves these at integrate.api.nvidia.com

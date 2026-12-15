@@ -354,6 +354,12 @@ export async function recordModelFailure(
     missionId?: string | null;
     escalatedFromTier?: string | null;
     escalatedToTier?: string | null;
+    /** CF-26: the Router v2 task domain this failure happened in
+     * (docs/MODEL_COLLECTIVE.md §6.1). Carried in the record
+     * context; the router demotes the model in exactly this
+     * domain. Absent = the failure is domain-less and demotes
+     * nobody anywhere. */
+    domain?: string;
   },
 ): Promise<RecordFailureResult> {
   const agentId = input.agentId ?? 'MODEL_ROUTER';
@@ -378,6 +384,7 @@ export async function recordModelFailure(
       provider: input.provider,
       model: input.model,
       tier: input.tier ?? 'none',
+      ...(input.domain ? { domain: input.domain } : {}),
       ...(input.escalatedToTier
         ? { escalation: `${input.escalatedFromTier ?? input.tier ?? 'none'}->${input.escalatedToTier}` }
         : {}),

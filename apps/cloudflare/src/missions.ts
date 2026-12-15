@@ -711,6 +711,9 @@ async function executeModelStep(
     dataClass,
     track,
     personLinked,
+    // CF-26: Router v2 task domain — the collective's ladder and
+    // domain-scoped Failure Memory apply to mission steps.
+    taskType: 'mission',
   });
   // Escalation chain: a provider failure retries on the next tier up
   // until the coordinator — the top tier's failure is final.
@@ -735,6 +738,7 @@ async function executeModelStep(
       dataClass,
       track,
       personLinked,
+      taskType: 'mission',
     });
   }
   if (result.status === 'blocked') {
@@ -770,6 +774,10 @@ async function executeModelStep(
         track,
         forVerification: true,
         personLinked,
+        // CF-26: cross-verification — the router prefers a
+        // different family of weights than the producer's.
+        taskType: 'verify',
+        producerModel: { provider: result.provider ?? track, model: result.model ?? '' },
       });
       if (verification.status === 'completed') {
         const verdict = (verification.text ?? '').includes('VERDICT:FAIL') ? 'fail' : 'pass';
@@ -801,6 +809,7 @@ async function executeModelStep(
             dataClass,
             track,
             personLinked,
+            taskType: 'mission',
           });
           if (retry.status === 'completed') {
             Object.assign(output, retry.output ?? {}, { tier: verifierTier, escalated_after_rejection: true });

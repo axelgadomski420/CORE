@@ -308,8 +308,26 @@ def main():
                     v = live_version()
                     if v == version:
                         st, _ = http_get(f"{LIVE}/applink")
-                        st2, body2 = http_get(f"{LIVE}/v1/core/status")
-                        ver2 = json.loads(body2).get("version")
+                        # /v1/core/status wymaga klucza API — bez niego
+                        # zwraca 401 i pole version jest puste; klucz
+                        # czytamy z pliku env łącznika core-admin
+                        # (wartość nigdy nie trafia do logów).
+                        key = ""
+                        try:
+                            for ln in open("/home/hatch/workspace/saldo-keys/core-muse-key.env"):
+                                if ln.startswith("CORE_MUSE_API_KEY="):
+                                    key = ln.split("=", 1)[1].strip()
+                        except OSError:
+                            pass
+                        if key:
+                            r = subprocess.run(
+                                ["curl", "-s", "-m", "20",
+                                 "-H", f"Authorization: Bearer {key}",
+                                 f"{LIVE}/v1/core/status"],
+                                capture_output=True, text=True)
+                            ver2 = json.loads(r.stdout).get("version")
+                        else:
+                            ver2 = None
                         return {"healthz_version": v, "applink_http": st,
                                 "status_version": ver2}
                     last = v

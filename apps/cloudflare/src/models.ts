@@ -10,6 +10,7 @@ import {
 import type { Env } from './providers.js';
 import { escalateTier, getContract, type PyramidTier } from './agents.js';
 import { checkModelAntiRepeat, recordModelFailure, type ModelErrorClass } from './learning.js';
+import { planModelRoute, type ModelRoutePlan, type ModelTaskType } from './model-collective.js';
 import { beginRun, guardRunStep, recordUsage, settleRunStep, MISSION_MAX_STEPS_PER_RUN } from './llm-optimizer.js';
 
 /**
@@ -17,8 +18,13 @@ import { beginRun, guardRunStep, recordUsage, settleRunStep, MISSION_MAX_STEPS_P
  *
  * Tracks:
  *  - `workers-ai` — the free platform track: Cloudflare Workers AI on
- *    the AI binding, tier-mapped to the three Llama 3.1 8B variants.
- *    The binding cannot exist in Miniflare, so this adapter is
+ *    the AI binding. CF-26 (docs/MODEL_COLLECTIVE.md) re-based the
+ *    tier ladder on the model collective: worker = Qwen3-30B-A3B
+ *    (the family foundation — always available, no external key),
+ *    supervisor = QwQ-32B (the Qwen reasoning line), coordinator =
+ *    gpt-oss-120b (the reserve family, so the top of the pyramid
+ *    verifies the foundation's work with different weights). The
+ *    binding cannot exist in Miniflare, so this adapter is
  *    UNVERIFIED LIVE by construction: the production binding code is
  *    complete and `CF_TEST_MODE` substitutes a deterministic fake
  *    implementing the SAME interface in tests. Nothing in this module
@@ -91,13 +97,19 @@ function egressCtx(call: ModelCallContext) {
   };
 }
 
-/** Neuron pricing (neurons per 1M tokens) — verified against the
- * Cloudflare Workers AI pricing page on 2026-12-15 (same figures the
- * design used, §4.7). */
+/** Neuron pricing (neurons per 1M tokens). The Llama-era figures
+ * were verified against the Cloudflare Workers AI pricing page on
+ * 2026-12-15 (design §4.7). The CF-26 ladder figures are ESTIMATES
+ * converted from the published USD list prices at the same rate
+ * (neurons ≈ USD × 100,000 per 1M tokens), marked as estimates
+ * until the first live pool settles real usage — the ledger always
+ * records the usage the platform returns when it returns any, and
+ * the reservation cap (the contract's per-call maximum) is what
+ * actually bounds spend, not this estimate. */
 export const WORKERS_AI_MODELS: Record<PyramidTier, { id: string; inNeuronsPerM: number; outNeuronsPerM: number }> = {
-  worker: { id: '@cf/meta/llama-3.1-8b-instruct-fp8-fast', inNeuronsPerM: 4119, outNeuronsPerM: 34868 },
-  supervisor: { id: '@cf/meta/llama-3.1-8b-instruct-fp8', inNeuronsPerM: 13778, outNeuronsPerM: 26128 },
-  coordinator: { id: '@cf/meta/llama-3.1-8b-instruct', inNeuronsPerM: 25608, outNeuronsPerM: 75147 },
+  worker: { id: '@cf/qwen/qwen3-30b-a3b-fp8', inNeuronsPerM: 5100, outNeuronsPerM: 33500 },
+  supervisor: { id: '@cf/qwen/qwq-32b', inNeuronsPerM: 66000, outNeuronsPerM: 100000 },
+  coordinator: { id: '@cf/openai/gpt-oss-120b', inNeuronsPerM: 35000, outNeuronsPerM: 75000 },
 };
 
 export function neuronsFor(modelId: string, inputTokens: number, outputTokens: number): number {
@@ -408,6 +420,17 @@ export interface ModelStepResult {
   error?: string;
   failureId?: string;
   escalatedTo?: PyramidTier | null;
+  /** CF-26: the Router v2 trace, present when the step carried a
+   * task type — which candidates were tried, which key served,
+   * and whether the route was degraded (and why). */
+  route?: {
+    task_type: string;
+    primary_key: string | null;
+    serving_key: string | null;
+    degraded: boolean;
+    degradation_reasons: string[];
+    candidates_tried: string[];
+  };
 }
 
 function classifyModelError(err: unknown): ModelErrorClass {
@@ -436,34 +459,78 @@ export async function runModelStep(
      * person_links). External HTTP models are then refused outright
      * — a profile never becomes prompt material (design §1.6/§2.5). */
     personLinked?: boolean;
+    /** CF-26: the Router v2 task type (docs/MODEL_COLLECTIVE.md
+     * §5). When present on the workers-ai track, the collective's
+     * plan for the task SELECTS the step's model (demotion in
+     * this domain and cross-verification can move the choice off
+     * the tier model), failures are recorded in Failure Memory
+     * WITH this domain, and the result carries the route trace.
+     * Absent = the CF-7 behaviour, unchanged. */
+    taskType?: ModelTaskType;
+    /** CF-26: the model that produced the content under
+     * verification (cross-verification input for the router). */
+    producerModel?: { provider: string; model: string };
   },
 ): Promise<ModelStepResult> {
   const track = input.track ?? 'workers-ai';
   const tier = input.tier;
-  const modelId =
+  const tierModelId =
     track === 'workers-ai' ? WORKERS_AI_MODELS[tier].id : META_MUSE_MODELS[tier];
   const testMode = env.CF_TEST_MODE === '1';
-  const adapter: ModelAdapter =
-    track === 'workers-ai'
-      ? testMode
-        ? new FakeModelAdapter('workers-ai', modelId)
-        : new WorkersAiAdapter(env.AI, modelId)
-      : testMode
-        ? new FakeModelAdapter('meta-muse', modelId)
-        : new MetaMuseAdapter(env.META_MODEL_API_KEY, modelId);
 
   const contract = getContract(input.agentId);
   const promptHash = await sha256Hex(input.prompt);
-  const callBase = {
-    organizationId: input.organizationId,
-    missionId: input.missionId,
-    stepId: input.stepId,
-    agentId: input.agentId,
-    tier,
-    provider: adapter.provider,
-    model: modelId,
-    dataClass: input.dataClass,
-    promptHash,
+
+  // CF-26 Router v2: the plan SELECTS this step's model. Without
+  // a task type the selection is exactly the tier model (CF-7).
+  // With one, the collective's plan for the task decides: the
+  // step's tier model serves unless Failure Memory demoted it in
+  // this domain (then the plan's first configured, non-demoted
+  // candidate serves), and a verification step follows the plan's
+  // cross-family order outright. Provider-failure fallback stays
+  // where CF-7 put it — the caller's tier-escalation walks the
+  // same platform ladder (Qwen3 -> QwQ -> gpt-oss) between steps;
+  // the router's job is the choice, the escalation's job is the
+  // retry, and the route trace names both the choice and any
+  // degradation behind it.
+  let routePlan: ModelRoutePlan | null = null;
+  let selectedModelId = tierModelId;
+  if (track === 'workers-ai' && input.taskType) {
+    routePlan = await planModelRoute(db, env as unknown as Env, {
+      organizationId: input.organizationId,
+      taskType: input.taskType,
+      ...(input.producerModel ? { producerModel: input.producerModel } : {}),
+      plane: 'mission',
+    }).catch(() => null);
+    if (routePlan) {
+      const planOrder = routePlan.candidates;
+      const ordered =
+        input.forVerification && input.producerModel
+          ? planOrder
+          : [
+              ...planOrder.filter((c) => c.model === tierModelId),
+              ...planOrder.filter((c) => c.model !== tierModelId),
+            ];
+      const serving =
+        ordered.find((c) => c.configured && !c.demoted_in_domain) ?? ordered.find((c) => c.configured);
+      if (serving) selectedModelId = serving.model;
+    }
+  }
+  const routeTrace = (servedModel: string | null): ModelStepResult['route'] => {
+    if (!routePlan) return undefined;
+    const servedKey = servedModel ? (routePlan.candidates.find((c) => c.model === servedModel)?.key ?? null) : null;
+    const servedCandidate = servedModel ? routePlan.candidates.find((c) => c.model === servedModel) : undefined;
+    return {
+      task_type: routePlan.task_type,
+      primary_key: routePlan.primary_key,
+      serving_key: servedKey ?? routePlan.serving_key,
+      degraded:
+        routePlan.degraded ||
+        (servedKey !== null && servedKey !== routePlan.serving_key) ||
+        Boolean(servedCandidate?.demoted_in_domain),
+      degradation_reasons: routePlan.degradation_reasons,
+      candidates_tried: servedModel ? [servedModel] : [],
+    };
   };
 
   // Ledger statuses are the migration's closed set: ok / error /
@@ -471,12 +538,16 @@ export async function runModelStep(
   // blocked_no_model.
   const ledgerStatus = (s: string): string =>
     s === 'completed' ? 'ok' : s === 'failed' ? 'error' : s === 'blocked_no_provider' ? 'blocked_no_model' : s;
-  const ledger = async (row: {
-    status: string;
-    neuronsReserved?: number;
-    neuronsUsed?: number;
-    errorClass?: string | null;
-  }): Promise<void> => {
+  const writeLedger = async (
+    provider: string,
+    model: string,
+    row: {
+      status: string;
+      neuronsReserved?: number;
+      neuronsUsed?: number;
+      errorClass?: string | null;
+    },
+  ): Promise<void> => {
     await db
       .prepare(
         `INSERT INTO model_calls (id, org_id, mission_id, step_id, agent_id, tier, track, provider, model, data_class,
@@ -485,24 +556,65 @@ export async function runModelStep(
       )
       .bind(
         newId(),
-        callBase.organizationId,
-        callBase.missionId,
-        callBase.stepId,
-        callBase.agentId,
-        callBase.tier,
+        input.organizationId,
+        input.missionId,
+        input.stepId,
+        input.agentId,
+        tier,
         track,
-        callBase.provider,
-        callBase.model,
-        callBase.dataClass,
+        provider,
+        model,
+        input.dataClass,
         row.neuronsReserved ?? 0,
         row.neuronsUsed ?? null,
         ledgerStatus(row.status),
         row.errorClass ?? null,
-        callBase.promptHash,
+        promptHash,
         nowIso(),
       )
       .run();
   };
+
+  // llmOptimizer (CF-17) run guard: one run per mission; a mission
+  // that already spent its model-step budget stops here, readably,
+  // instead of escalating forever. CF-26 checks it ONCE, ahead of
+  // the candidate ladder — the guard judges the run, not a
+  // candidate; telemetry for each real call is recorded at its
+  // outcome inside the attempt (the mission plane meters Neurons,
+  // not tokens — token fields stay 0 rather than invented).
+  await beginRun(db, { organizationId: input.organizationId, runId: input.missionId, agentName: input.agentId });
+  const runGuard = await guardRunStep(db, { organizationId: input.organizationId, runId: input.missionId, maxSteps: MISSION_MAX_STEPS_PER_RUN });
+  if (!runGuard.allowed) {
+    await writeLedger(track, tierModelId, { status: 'blocked_budget' });
+    return {
+      status: 'blocked',
+      provider: track,
+      model: tierModelId,
+      tier,
+      error: `llm_optimizer_run_limit: ${runGuard.reason} after ${runGuard.steps} model steps in this mission`,
+      route: routeTrace(null),
+    };
+  }
+
+  // The selected model, through every CF-7 gate. The gates are
+  // per (provider, model): a policy denial or an anti-repeat
+  // block names THIS model in the ledger and the result, exactly
+  // as CF-7 recorded it.
+  const attemptModel = async (modelId: string): Promise<ModelStepResult> => {
+    const adapter: ModelAdapter =
+      track === 'workers-ai'
+        ? testMode
+          ? new FakeModelAdapter('workers-ai', modelId)
+          : new WorkersAiAdapter(env.AI, modelId)
+        : testMode
+          ? new FakeModelAdapter('meta-muse', modelId)
+          : new MetaMuseAdapter(env.META_MODEL_API_KEY, modelId);
+    const ledger = (row: {
+      status: string;
+      neuronsReserved?: number;
+      neuronsUsed?: number;
+      errorClass?: string | null;
+    }): Promise<void> => writeLedger(adapter.provider, modelId, row);
 
   // Gate 1 — configured.
   if (!adapter.configured) {
@@ -586,24 +698,6 @@ export async function runModelStep(
       };
     }
     sourceTier = reservation.sourceTier;
-  }
-
-  // llmOptimizer (CF-17) run guard: one run per mission; a mission
-  // that already spent its model-step budget stops here, readably,
-  // instead of escalating forever. Telemetry for the real call is
-  // recorded at its outcome below (the mission plane meters
-  // Neurons, not tokens — token fields stay 0 rather than invented).
-  await beginRun(db, { organizationId: input.organizationId, runId: input.missionId, agentName: input.agentId });
-  const runGuard = await guardRunStep(db, { organizationId: input.organizationId, runId: input.missionId, maxSteps: MISSION_MAX_STEPS_PER_RUN });
-  if (!runGuard.allowed) {
-    await ledger({ status: 'blocked_budget' });
-    return {
-      status: 'blocked',
-      provider: adapter.provider,
-      model: modelId,
-      tier,
-      error: `llm_optimizer_run_limit: ${runGuard.reason} after ${runGuard.steps} model steps in this mission`,
-    };
   }
 
   // Gate 5 — the call. CF-8a: the prompt becomes a ModelTaskPayload
@@ -708,6 +802,9 @@ export async function runModelStep(
       missionId: input.missionId,
       escalatedFromTier: tier,
       escalatedToTier: escalatedTo,
+      // CF-26: the failure is recorded WITH its domain, so Router
+      // v2 can demote this model in the domain it failed in.
+      ...(input.taskType ? { domain: input.taskType } : {}),
     });
     await ledger({ status: 'failed', neuronsReserved: reserveCap, errorClass });
     await recordUsage(db, {
@@ -730,4 +827,17 @@ export async function runModelStep(
       escalatedTo,
     };
   }
+  };
+
+  // One attempt, of the selected model. The route trace rides
+  // the result (and the step output, on completion) so the audit
+  // shows which model the collective chose and whether the choice
+  // was a degraded one.
+  const result = await attemptModel(selectedModelId);
+  const route = routeTrace(result.status === 'completed' ? selectedModelId : null);
+  if (route) {
+    result.route = route;
+    if (result.status === 'completed' && result.output) result.output = { ...result.output, route };
+  }
+  return result;
 }

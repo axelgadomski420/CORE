@@ -60,7 +60,17 @@ export const LLM_POOL: readonly LlmModelEntry[] = [
   { provider: 'mistral', model: 'mistral-large-latest', billingType: 'free', priceInPer1M: 2.0, priceOutPer1M: 6.0, dailyRequests: 2000, dailyTokens: 1_000_000 },
   { provider: 'gemini', model: 'gemini-3.8-flash', billingType: 'free', priceInPer1M: 0.3, priceOutPer1M: 2.5, dailyRequests: 250, dailyTokens: null, chatPrimary: true },
   { provider: 'gemini', model: 'gemini-2.5-flash-lite', billingType: 'free', priceInPer1M: 0.1, priceOutPer1M: 0.4, dailyRequests: 1000, dailyTokens: null },
-  { provider: 'workers-ai', model: '@cf/meta/llama-3.1-8b-instruct-fp8-fast', billingType: 'free', priceInPer1M: null, priceOutPer1M: null, dailyRequests: 10_000, dailyTokens: null, chatPrimary: true },
+  // CF-26: the Workers AI chat primary is the collective's
+  // foundation, Qwen3-30B-A3B; the rest of the platform ladder
+  // (QwQ reasoning, gpt-oss reserve/coordinator) is metered too.
+  { provider: 'workers-ai', model: '@cf/qwen/qwen3-30b-a3b-fp8', billingType: 'free', priceInPer1M: null, priceOutPer1M: null, dailyRequests: 10_000, dailyTokens: null, chatPrimary: true },
+  { provider: 'workers-ai', model: '@cf/qwen/qwq-32b', billingType: 'free', priceInPer1M: null, priceOutPer1M: null, dailyRequests: 10_000, dailyTokens: null },
+  { provider: 'workers-ai', model: '@cf/openai/gpt-oss-120b', billingType: 'free', priceInPer1M: null, priceOutPer1M: null, dailyRequests: 10_000, dailyTokens: null },
+  { provider: 'workers-ai', model: '@cf/meta/llama-3.1-8b-instruct-fp8-fast', billingType: 'free', priceInPer1M: null, priceOutPer1M: null, dailyRequests: 10_000, dailyTokens: null },
+  // CF-26: the reserve family and the Qwen3 quality rung on Groq.
+  { provider: 'groq', model: 'openai/gpt-oss-120b', billingType: 'free', priceInPer1M: 0.15, priceOutPer1M: 0.6, dailyRequests: 1000, dailyTokens: 200_000 },
+  { provider: 'groq', model: 'openai/gpt-oss-20b', billingType: 'free', priceInPer1M: 0.05, priceOutPer1M: 0.2, dailyRequests: 1000, dailyTokens: 200_000 },
+  { provider: 'groq', model: 'qwen/qwen3-32b', billingType: 'free', priceInPer1M: 0.29, priceOutPer1M: 0.59, dailyRequests: 1000, dailyTokens: 500_000 },
   { provider: 'nvidia', model: 'nvidia/nemotron-3-ultra-550b-a55b', billingType: 'free', priceInPer1M: null, priceOutPer1M: null, dailyRequests: 10_000, dailyTokens: null, chatPrimary: true },
   { provider: 'nvidia', model: 'meta/muse-glimmer-30b', billingType: 'free', priceInPer1M: null, priceOutPer1M: null, dailyRequests: 10_000, dailyTokens: null },
   { provider: 'nvidia', model: 'nvidia/nemotron-3.5-lightning-30b-a3b', billingType: 'free', priceInPer1M: null, priceOutPer1M: null, dailyRequests: 10_000, dailyTokens: null },
