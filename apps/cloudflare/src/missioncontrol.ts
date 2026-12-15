@@ -6,6 +6,7 @@ import { aiUsage } from './models.js';
 import { getQueueBudget } from './pushqueue.js';
 import { getPushConfig } from './push.js';
 import { getWriteBudget } from './governor.js';
+import { latestLearnStatus } from './learn.js';
 import type { Env } from './providers.js';
 
 /**
@@ -110,6 +111,8 @@ export async function getMissionControl(env: Env, organizationId: string): Promi
   return {
     generated_at: generatedAt,
     organization_id: organizationId,
+    // CF-18: the hourly learning cycle's latest state.
+    learn: await latestLearnStatus(db, organizationId).catch(() => null),
     pyramid: {
       has_data: missionsTotal > 0 || (findingsOpen?.n ?? 0) > 0,
       agents_by_tier: tiers,

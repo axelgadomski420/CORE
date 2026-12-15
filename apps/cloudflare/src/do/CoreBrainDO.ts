@@ -19,6 +19,7 @@ import {
 } from '../core.js';
 import type { ChatToolCall } from '../egress.js';
 import { buildCoreSystemPrompt, runChatTurn } from '../core-models.js';
+import { assembleContextPack } from '../context.js';
 
 /**
  * CF-11 — CoreBrainDO: the live state of ONE CORE conversation
@@ -223,8 +224,31 @@ export class CoreBrainDO extends DurableObject<Env> {
     const history = this.ctx.storage.sql
       .exec<{ role: string; content: string }>('SELECT role, content FROM turns ORDER BY rowid ASC')
       .toArray();
+    // CF-18 CONTEXT: assemble the context pack from the freshest
+    // state (brief + hourly learn deltas + per-question retrieval
+    // + live counters) and place it right after the system
+    // prompt. Assembly failure never blocks the turn — the turn
+    // proceeds with no pack rather than not at all.
+    let contextPackText: string | null = null;
+    try {
+      const lastUser = [...history].reverse().find((t) => t.role === 'user');
+      const balance = await getCoreBalance(db, meta.organization_id).catch(() => null);
+      const pack = await assembleContextPack(db, {
+        organizationId: meta.organization_id,
+        userText: lastUser?.content ?? '',
+        sessionId: meta.session_id,
+        runId: `turn:${meta.session_id}:${generation}`,
+        live: balance
+          ? { agentsActive: balance.agents_active, minutesLimitTotal: balance.minutes_limit_total, minutesUsedTotal: balance.minutes_used_total }
+          : null,
+      });
+      if (pack.items.length > 0) contextPackText = pack.text;
+    } catch (e) {
+      console.error('context pack assembly failed:', e instanceof Error ? e.message : String(e));
+    }
     const messages = [
       { role: 'system' as const, content: buildCoreSystemPrompt(meta.mode) },
+      ...(contextPackText ? [{ role: 'system' as const, content: contextPackText }] : []),
       ...history.map((t) => ({ role: t.role === 'assistant' ? ('assistant' as const) : ('user' as const), content: t.content })),
     ];
     // CF-12: model-driven function calling — the organization's

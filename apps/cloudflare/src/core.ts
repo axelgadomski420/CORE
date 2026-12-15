@@ -3,6 +3,7 @@ import { appendAudit, newId, nowIso } from './db.js';
 import { callIntegration } from './egress.js';
 import { ProviderError, type Env } from './providers.js';
 import { buildCoreSystemPrompt, runChatTurn, type ChatTurnResult } from './core-models.js';
+import { assembleContextPack } from './context.js';
 import type { ChatToolCall, ChatToolDef } from './egress.js';
 import { applyFieldMapping, parseIcsEvents } from './presets.js';
 import type { BrainApplicationRow } from './people.js';
@@ -1269,8 +1270,28 @@ export async function runCoreTurnD1(
   }
 
   const turns = await listCoreTurns(db, session.id);
+  // CF-18 CONTEXT: same pack assembly as the DO path (one engine,
+  // two call sites) — brief + learn deltas + per-question
+  // retrieval + live counters, right after the system prompt.
+  let contextPackText: string | null = null;
+  try {
+    const balance = await getCoreBalance(db, session.organization_id).catch(() => null);
+    const pack = await assembleContextPack(db, {
+      organizationId: session.organization_id,
+      userText: input.text,
+      sessionId: session.id,
+      runId: `turn:${session.id}:${generation}`,
+      live: balance
+        ? { agentsActive: balance.agents_active, minutesLimitTotal: balance.minutes_limit_total, minutesUsedTotal: balance.minutes_used_total }
+        : null,
+    });
+    if (pack.items.length > 0) contextPackText = pack.text;
+  } catch (e) {
+    console.error('context pack assembly failed:', e instanceof Error ? e.message : String(e));
+  }
   const messages = [
     { role: 'system' as const, content: buildCoreSystemPrompt(session.mode === 'voice' ? 'voice' : 'text') },
+    ...(contextPackText ? [{ role: 'system' as const, content: contextPackText }] : []),
     ...turns.map((t) => ({
       role: t.role === 'assistant' ? ('assistant' as const) : ('user' as const),
       content: t.role === 'tool' ? t.content : t.content,

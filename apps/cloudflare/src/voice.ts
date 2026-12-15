@@ -1,5 +1,6 @@
 import { GOOGLE_STT_MODEL, GOOGLE_TTS_MODEL, NVIDIA_STT_MODEL, NVIDIA_TTS_MODEL, synthesizeSpeechGoogle, synthesizeSpeechNvidia, transcribeAudio, transcribeAudioGoogle, transcribeAudioNvidia } from './egress.js';
 import { ProviderError, type Env } from './providers.js';
+import { recordUsage } from './llm-optimizer.js';
 
 /**
  * Server-side voice (the VoiceProvider interface).
@@ -133,6 +134,13 @@ export class CoreVoiceProvider implements VoiceProvider {
       try {
         const result = await adapter.run();
         if (result.text.trim().length > 0) {
+          await recordUsage(env.DB, {
+            organizationId: ctx.organizationId,
+            provider: adapter.provider,
+            model: adapter.model,
+            agentName: 'core-voice',
+            status: errors.length > 0 ? 'fallback' : 'ok',
+          });
           return { status: 'ok', text: result.text, provider: adapter.provider, model: adapter.model };
         }
         // An empty transcript (silence) is not an error — but a
@@ -141,6 +149,14 @@ export class CoreVoiceProvider implements VoiceProvider {
         emptyResult = { status: 'ok', text: '', provider: adapter.provider, model: adapter.model };
       } catch (e) {
         errors.push(`${adapter.provider}: ${e instanceof Error ? e.message : String(e)}`);
+        await recordUsage(env.DB, {
+          organizationId: ctx.organizationId,
+          provider: adapter.provider,
+          model: adapter.model,
+          agentName: 'core-voice',
+          status: 'error',
+          errorMessage: e instanceof Error ? e.message : String(e),
+        });
       }
     }
     if (emptyResult) return emptyResult;
@@ -162,17 +178,20 @@ export class CoreVoiceProvider implements VoiceProvider {
     if (env.GOOGLE_CLOUD_API_KEY) {
       try {
         const result = await synthesizeSpeechGoogle(env, egressCtx(ctx, 'core_voice_synthesis'), input);
+        await recordUsage(env.DB, { organizationId: ctx.organizationId, provider: 'google', model: GOOGLE_TTS_MODEL, agentName: 'core-voice', status: 'ok' });
         return { status: 'ok', audio: result.audio, contentType: result.contentType, provider: 'google', model: GOOGLE_TTS_MODEL };
       } catch (e) {
         if (e instanceof ProviderError && e.code === 'egress_payload_denied') {
           return { status: 'failed', provider: 'google', model: GOOGLE_TTS_MODEL, error: e.message };
         }
         errors.push(`google: ${e instanceof Error ? e.message : String(e)}`);
+        await recordUsage(env.DB, { organizationId: ctx.organizationId, provider: 'google', model: GOOGLE_TTS_MODEL, agentName: 'core-voice', status: 'error', errorMessage: e instanceof Error ? e.message : String(e) });
       }
     }
     if (env.NVIDIA_API_KEY) {
       try {
         const result = await synthesizeSpeechNvidia(env, egressCtx(ctx, 'core_voice_synthesis'), input);
+        await recordUsage(env.DB, { organizationId: ctx.organizationId, provider: 'nvidia', model: NVIDIA_TTS_MODEL, agentName: 'core-voice', status: errors.length > 0 ? 'fallback' : 'ok' });
         return { status: 'ok', audio: result.audio, contentType: result.contentType, provider: 'nvidia', model: NVIDIA_TTS_MODEL };
       } catch (e) {
         if (e instanceof ProviderError && e.code === 'unconfigured') {

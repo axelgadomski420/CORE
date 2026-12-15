@@ -1827,3 +1827,56 @@ null for it, so no key or config can reach it). There is no
 `GEMINI_API_KEY` secret to set at deploy. Earlier sections above
 describe the CF-11 state as built and are superseded by this note
 where they name Gemini in the chain.
+
+## 17. CF-15 → CF-18 (numbers, admin, llmOptimizer, LEARN+CONTEXT, 2026-12-15)
+
+- **CF-15 NUMBERS** (migration 0015): Zadarma number registry,
+  approval-gated automatic purchase, budget gate, renewals as the
+  10th DREAMS section, numbers panel in the PWA. Live status
+  `unverified_live` (no owner Zadarma account yet); the SIP/RTP
+  voice bridge remains CF-14 scope.
+- **CF-16 ADMIN** (migration 0016): owner improvement prompts
+  (recorded/planned, approval executes nothing — it queues the
+  directive for the gated build pipeline) and the Zadarma
+  credential vault (AES-GCM in D1, HKDF from `PEOPLE_HMAC_KEY`;
+  env secrets win over the vault; values never returned).
+- **Google re-admitted** (owner decision, reversing the morning
+  exclusion; free-tier EEA/training caveats recorded in code):
+  Gemini is back in the chat chain (Groq → Mistral ×2 → Gemini →
+  Workers AI → NVIDIA → OpenRouter, `gemini-3.8-flash`), Google
+  Cloud Speech is the second STT adapter and Cloud TTS the
+  primary server voice (native Polish). OpenRouter is free-only
+  Muse Ember as the last resort; NVIDIA NIM chat + speech ride
+  the trial terms (testing/evaluation only).
+- **CF-17 llmOptimizer** (migration 0020, `src/llm-optimizer.ts`):
+  the single owner of pool config (free/paid entries, list
+  prices, daily caps), usage telemetry (`llm_usage_events` +
+  `llm_usage_daily` aggregates — period-keyed, so daily/monthly
+  reset is structural), the agent run guard (`llm_runs`:
+  max steps/cost per runId, stops persisted as `stopped_limit`),
+  routing advice for the chat router (skip a free pool at ≥90%
+  of its cap; cooldown is a circuit breaker opened only by a
+  streak of ≥2 infrastructure errors — a lone 429 is weather,
+  handled by in-turn failover), and the paid fallback (Gemini
+  Flash-Lite, only behind `LLM_PAID_FALLBACK_ENABLED=1` and the
+  $1/day + $10/month default budgets). Errors are sanitized
+  before they are stored. Admin surface:
+  `GET /v1/admin/llm-optimizer` + a card in the PWA admin view.
+  Recording happens at the existing per-attempt ledgers of the
+  chat router, the mission model plane and the voice provider —
+  one point per plane, no duplicated logic.
+- **CF-18 LEARN + CONTEXT** (migration 0021, `src/learn.ts`,
+  `src/context.ts`; design: `docs/CF18_LEARN_CONTEXT_DESIGN.md`):
+  CORE learns continuously. An hourly cycle (watermarked per
+  organization in `learn_cycles`, driven from the existing
+  15-minute cron) runs the due WATCH review, turns structured
+  `person_fact` evidence in new findings into people facts
+  through the existing people gate (sensitive or low-confidence
+  candidates become owner proposals, never silent writes), and
+  stores the hour's delta. Before every chat turn, both turn
+  paths assemble one context pack — morning brief → 24 h of
+  learn deltas → per-question retrieval (people, findings,
+  memories, open missions) → live counters — under a ~1600-token
+  budget, every item source-tagged, sensitive facts excluded,
+  findings deduplicated across sections. Mission Control shows
+  the latest cycle.

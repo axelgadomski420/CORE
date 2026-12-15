@@ -10,6 +10,7 @@ import {
 import type { Env } from './providers.js';
 import { escalateTier, getContract, type PyramidTier } from './agents.js';
 import { checkModelAntiRepeat, recordModelFailure, type ModelErrorClass } from './learning.js';
+import { beginRun, guardRunStep, recordUsage, settleRunStep, MISSION_MAX_STEPS_PER_RUN } from './llm-optimizer.js';
 
 /**
  * CF-7 model plane (design §4.4/§4.7).
@@ -587,6 +588,24 @@ export async function runModelStep(
     sourceTier = reservation.sourceTier;
   }
 
+  // llmOptimizer (CF-17) run guard: one run per mission; a mission
+  // that already spent its model-step budget stops here, readably,
+  // instead of escalating forever. Telemetry for the real call is
+  // recorded at its outcome below (the mission plane meters
+  // Neurons, not tokens — token fields stay 0 rather than invented).
+  await beginRun(db, { organizationId: input.organizationId, runId: input.missionId, agentName: input.agentId });
+  const runGuard = await guardRunStep(db, { organizationId: input.organizationId, runId: input.missionId, maxSteps: MISSION_MAX_STEPS_PER_RUN });
+  if (!runGuard.allowed) {
+    await ledger({ status: 'blocked_budget' });
+    return {
+      status: 'blocked',
+      provider: adapter.provider,
+      model: modelId,
+      tier,
+      error: `llm_optimizer_run_limit: ${runGuard.reason} after ${runGuard.steps} model steps in this mission`,
+    };
+  }
+
   // Gate 5 — the call. CF-8a: the prompt becomes a ModelTaskPayload
   // (the only shape the egress gateway accepts — it has no field for
   // a profile, facts, memory or secrets) and the policy verdict
@@ -635,6 +654,15 @@ export async function runModelStep(
       neuronsReserved: reserveCap,
       neuronsUsed: response.usage.neurons,
     });
+    await recordUsage(db, {
+      organizationId: input.organizationId,
+      provider: adapter.provider,
+      model: modelId,
+      agentName: input.agentId,
+      runId: input.missionId,
+      status: 'ok',
+    });
+    await settleRunStep(db, { organizationId: input.organizationId, runId: input.missionId });
     await appendAudit(db, {
       organizationId: input.organizationId,
       actorType: 'system',
@@ -682,6 +710,16 @@ export async function runModelStep(
       escalatedToTier: escalatedTo,
     });
     await ledger({ status: 'failed', neuronsReserved: reserveCap, errorClass });
+    await recordUsage(db, {
+      organizationId: input.organizationId,
+      provider: adapter.provider,
+      model: modelId,
+      agentName: input.agentId,
+      runId: input.missionId,
+      status: 'error',
+      errorMessage: `${errorClass}: ${message}`,
+    });
+    await settleRunStep(db, { organizationId: input.organizationId, runId: input.missionId });
     return {
       status: 'failed',
       provider: adapter.provider,

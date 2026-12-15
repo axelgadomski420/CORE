@@ -382,6 +382,10 @@ function refreshMission() {
       kv('Ostatni przebieg', d.dreams.last_run ? d.dreams.last_run.run_date + ' · ' + d.dreams.last_run.status : '—') +
       kv('Propozycje czekające', d.dreams.proposals_waiting) +
       kv('Ostatni brief', d.dreams.latest_brief ? d.dreams.latest_brief.brief_date + ' · ' + d.dreams.latest_brief.status : '—'));
+    html += mcCard('Cykl uczenia LEARN (co godzinę)', d.learn ? { has_data: true } : null,
+      d.learn ? kv('Ostatni cykl', d.learn.hour_key + ' · ' + d.learn.status) +
+        kv('Nowe ustalenia', d.learn.findings_new) +
+        kv('Fakty o ludziach: zastosowane / propozycje', d.learn.facts_applied + ' / ' + d.learn.facts_proposed) : kv('Stan', 'brak cykli — pierwszy ruszy z cronem'));
     html += mcCard('Watch i push', d.watch,
       kv('Cele watch', JSON.stringify(d.watch.targets_by_status)) +
       kv('Nieprzeczytane alerty', d.watch.alerts_unread) +
@@ -846,6 +850,28 @@ function applyContrast() {
 
 // ------------------------------------------------------------ admin (CF-16)
 function refreshAdmin() {
+  api('/v1/admin/llm-optimizer').then(function (r) {
+    var box = $('llmOptimizerBox');
+    if (!box) return;
+    if (r.status !== 200) { box.textContent = 'Brak danych — sprawdź klucz API.'; return; }
+    var d = r.body;
+    var html = '';
+    var hot = (d.pools || []).filter(function (p) { return p.status !== 'ok'; });
+    if (hot.length === 0) html += '<div class="kv"><span>Wszystkie pule w normie</span><b>ok</b></div>';
+    html += hot.map(function (p) {
+      return '<div class="kv"><span>' + esc(p.provider) + '/' + esc(p.model) + ' · dziś ' + p.calls_today + ' wywołań' + (p.pct_used !== null ? ' · ' + p.pct_used + '% puli' : '') + (p.cooldown_until ? ' · cooldown do ' + esc(p.cooldown_until) : '') + '</span><b>' + esc(p.status) + '</b></div>';
+    }).join('');
+    var pb = d.costs && d.costs.paid_budget;
+    if (pb) html += kv('Budżet płatny', (pb.enabled ? 'włączony' : 'wyłączony') + ' · dziś $' + pb.spent_today_usd.toFixed(4) + ' · miesiąc $' + pb.spent_month_usd.toFixed(4) + ' / $' + pb.monthly_limit_usd + ' (zostało $' + pb.remaining_month_usd.toFixed(2) + ')');
+    if (d.costs && d.costs.today) html += kv('Dziś', 'darmowe: ' + d.costs.today.free.calls + ' wywołań (wartość $' + d.costs.today.free.valueUsd.toFixed(4) + ') · płatne: ' + d.costs.today.paid.calls + ' wywołań ($' + d.costs.today.paid.costUsd.toFixed(4) + ')');
+    var agents = (d.agents && d.agents.activity) || [];
+    html += agents.slice(0, 5).map(function (a) { return '<div class="kv"><span>agent ' + esc(a.agent_name) + ' · ' + a.calls + ' wywołań · ' + a.tokens + ' tokenów</span><b>$' + Number(a.cost_usd || 0).toFixed(4) + '</b></div>'; }).join('');
+    var stopped = (d.agents && d.agents.stopped_runs) || [];
+    html += stopped.slice(0, 3).map(function (s) { return '<div class="kv"><span>STOP ' + esc(s.agent_name) + ' · ' + esc(s.run_id) + ' · ' + s.steps + ' kroków</span><b>' + esc(s.stop_reason || 'limit') + '</b></div>'; }).join('');
+    var errs = d.recent_errors || [];
+    html += errs.slice(0, 5).map(function (e) { return '<div class="kv"><span>' + esc(e.ts) + ' · ' + esc(e.provider) + '/' + esc(e.model) + ' · ' + esc(e.agent_name) + (e.http_status ? ' · HTTP ' + e.http_status : '') + '</span><b>' + esc((e.error_message || '').slice(0, 80)) + '</b></div>'; }).join('');
+    box.innerHTML = html || '<div class="empty">Brak danych optymalizatora.</div>';
+  });
   api('/v1/admin/credentials/zadarma').then(function (r) {
     if (r.status !== 200) { $('zadarmaCredBox').textContent = 'Brak danych — sprawdź klucz API.'; return; }
     var d = r.body;

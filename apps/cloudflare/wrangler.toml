@@ -121,7 +121,7 @@ crons = ["*/15 * * * *", "30 1 * * *"]
 # cannot reach private ranges from the edge anyway, and this flag exists
 # solely so Miniflare tests can use a local HTTP fixture server.
 ALLOW_PRIVATE_TARGETS = "false"
-APP_VERSION = "0.16.0-cf16-admin"
+APP_VERSION = "0.18.0-cf18-learn-context"
 # CF-12 global D1 write governor (src/governor.ts). Default in code:
 # 90000 = the Free plan's 100,000 rows written/day minus a 10% margin.
 # D1_WRITES_DAILY_LIMIT = "90000"
@@ -204,6 +204,12 @@ WORKFLOW_STEPS_DAILY_LIMIT = "3000"
 #                       (one GCP key for Cloud Speech-to-Text +
 #                       Text-to-Speech — the Polish server voice;
 #                       Google Cloud terms, free monthly quotas)
+# llmOptimizer (CF-17, src/llm-optimizer.ts) — plain vars, not
+# secrets; defaults when unset: paid fallback OFF, budget
+# $1/day and $10/month:
+#   LLM_PAID_FALLBACK_ENABLED = "1"   (opt-in: spend real money)
+#   LLM_PAID_BUDGET_DAILY_USD = "1"
+#   LLM_PAID_BUDGET_MONTHLY_USD = "10"
 #   (No GEMINI_API_KEY: Gemini is excluded by owner decision
 #   2026-12-15 — free tier barred for EEA users / trains on data.)
 #   OPENROUTER_API_KEY -> `wrangler secret put OPENROUTER_API_KEY`

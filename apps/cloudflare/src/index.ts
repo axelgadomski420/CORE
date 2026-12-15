@@ -73,6 +73,7 @@ import {
 import { base64UrlDecode, getPushConfig } from './push.js';
 import { fanOutMode, getQueueBudget, handlePushQueueBatch, type PushQueueMessage } from './pushqueue.js';
 import { runDueChecks, runWatchCheck, type WatchRow } from './watch.js';
+import { runLearnCycles } from './learn.js';
 
 import {
   agentDto,
@@ -114,6 +115,7 @@ import {
 } from './numbers.js';
 import { submitAdminPrompt, listAdminPrompts, decideAdminPrompt } from './admin.js';
 import { setZadarmaCredentials, clearZadarmaCredentials, zadarmaCredentialStatus } from './vault.js';
+import { optimizerAdminView } from './llm-optimizer.js';
 import { chatProviderStatus } from './core-models.js';
 import { getWriteBudget, wrapEnvDb } from './governor.js';
 import { activatePreset, listPresets, presetMissingRequirements, type CorePresetRow } from './presets.js';
@@ -1568,6 +1570,13 @@ async function handleFetch(req: Request, env: Env, ctx?: ExecutionContext): Prom
     // executes NOTHING, it queues the directive for the gated
     // build pipeline) and the Zadarma credential vault (values
     // encrypted at rest in src/vault.ts, never returned).
+    // CF-17: the llmOptimizer state for the admin panel — pools
+    // and what is running out, costs, agent activity, last errors
+    // (src/llm-optimizer.ts owns the aggregation).
+    if (path === '/v1/admin/llm-optimizer' && method === 'GET') {
+      const { key } = await requireBrain(env, req, 'core:read');
+      return json(await optimizerAdminView(env.DB, key.organizationId, env));
+    }
     if (path === '/v1/admin/prompts' && method === 'GET') {
       const { key } = await requireBrain(env, req, 'core:read');
       return json({ prompts: await listAdminPrompts(env, key.organizationId) });
@@ -1977,6 +1986,18 @@ export default {
             entityId: 'learning',
             metadata: { stale },
           }).catch(() => undefined);
+        }
+        // CF-18 LEARN: the hourly learning cycle (owner directive:
+        // CORE learns continuously). The watermark in learn_cycles
+        // makes this hourly per organization even though the cron
+        // fires every 15 minutes; the watch summary from this same
+        // tick is passed in so targets are not processed twice.
+        const learn = await runLearnCycles(env, summary).catch((e: unknown) => {
+          console.error('core learn cycles failed:', e instanceof Error ? e.message : String(e));
+          return null;
+        });
+        if (learn && learn.completed > 0) {
+          console.log(`core learn cycles: organizations=${learn.organizations} completed=${learn.completed}`);
         }
       })(),
     );

@@ -705,3 +705,29 @@ The PWA's "Panel admina" view:
   Resolution order: Worker secrets first, then the vault. Values
   are never displayed back; status shows source + last 4 chars.
   API: `GET/PUT/DELETE /v1/admin/credentials/zadarma`.
+
+## llmOptimizer (CF-17)
+
+`src/llm-optimizer.ts` owns the model pool config (free/paid,
+list prices per 1M tokens, daily caps), usage telemetry and
+aggregates (migration 0020: `llm_usage_events`,
+`llm_usage_daily`, `llm_runs`), the per-run agent guard
+(max steps / max cost, `stopped_limit`), the chat router's
+pool-margin skip and error-streak circuit breaker, and the
+opt-in paid fallback (Gemini Flash-Lite;
+`LLM_PAID_FALLBACK_ENABLED=1`, budgets
+`LLM_PAID_BUDGET_DAILY_USD` / `LLM_PAID_BUDGET_MONTHLY_USD`,
+defaults $1 / $10). Panel: `GET /v1/admin/llm-optimizer` and
+the "Optymalizator LLM" card in the admin view.
+
+## LEARN + CONTEXT (CF-18)
+
+`src/learn.ts` runs the hourly learning cycle (migration 0021:
+`learn_cycles`, `context_pack_log`): WATCH review → structured
+`person_fact` evidence in findings becomes people facts via
+the people gate (sensitive/low-confidence → owner proposals) →
+the hour's delta. `src/context.ts` assembles the per-turn
+context pack (brief → learn deltas → per-question retrieval →
+live counters, ~1600-token budget, source-tagged, sensitive
+facts excluded) used by both chat turn paths. Design:
+`../../docs/CF18_LEARN_CONTEXT_DESIGN.md`.

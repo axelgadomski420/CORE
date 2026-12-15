@@ -52,6 +52,22 @@ import {
 } from '../src/learning.js';
 import { MetaMuseAdapter, runModelStep } from '../src/models.js';
 import {
+  beginRun as optimizerBeginRun,
+  estimateUsd as optimizerEstimate,
+  getPoolSnapshot,
+  guardRunStep,
+  optimizerAdminView,
+  planChatRoute,
+  poolEntry,
+  recordUsage,
+  sanitizeErrorMessage,
+  settleRunStep,
+} from '../src/llm-optimizer.js';
+import { extractPersonFactCandidates, runLearnCycle, warsawHourKey } from '../src/learn.js';
+import { assembleContextPack, questionKeywords } from '../src/context.js';
+import { createPerson } from '../src/people.js';
+import { ensureApplication } from '../src/brain.js';
+import {
   buildModelTaskPayload,
   callIntegration,
   callWorkersAiBinding,
@@ -137,6 +153,7 @@ let githubLastAuthorization: string | undefined;
 // proved against the wire, not against a stub.
 let groqChatCount = 0;
 let groqLastAuthorization: string | undefined;
+let groqLastChatBody = '';
 let mistralChatCount = 0;
 const mistralAuths: string[] = [];
 let openrouterChatCount = 0;
@@ -428,6 +445,7 @@ beforeAll(async () => {
         if (req.url === '/groq/openai/v1/chat/completions') {
           groqChatCount++;
           groqLastAuthorization = req.headers.authorization;
+          groqLastChatBody = bodyText;
           // CF-12 function-calling fixture: a request carrying tools
           // and the FC_CALL marker in a user message answers with a
           // tool_call for the first offered tool (arguments after
@@ -3376,7 +3394,7 @@ describe('CF audit (whole edition)', () => {
       const freshDb = await fresh.getD1Database('DB');
       const migrationsDir = join(appDir, 'migrations');
       const files = readdirSync(migrationsDir).filter((f) => f.endsWith('.sql')).sort();
-      expect(files.length).toBe(19); // CF-15 added 0015, CF-16 added 0016_admin.sql, CF-10 added 0017-0019
+      expect(files.length).toBe(21); // CF-15 added 0015, CF-16 added 0016, CF-10 added 0017-0019, CF-17 added 0020, CF-18 added 0021
       for (const file of files) {
         for (const statement of splitSqlStatements(readFileSync(join(migrationsDir, file), 'utf8'))) {
           await freshDb.prepare(statement).run();
@@ -6054,7 +6072,7 @@ describe('CF-13 LUMEN (visual identity layer)', () => {
     const icon = await (await worker.fetch('http://radar.local/icon.svg')).text();
     expect(icon).toContain('polyline');
     const sw = await (await worker.fetch('http://radar.local/sw.js')).text();
-    expect(sw).toContain('core-shell-v5-speech'); // NVIDIA speech increment bumped the shell cache for the speech build
+    expect(sw).toContain('core-shell-v7-learn'); // CF-18 LEARN bumped the shell cache for the Mission Control learn card
   }, 60_000);
 
   it('buildSignalShape: seeded Mission Control data draws a real deterministic line; no data stays flat', async () => {
@@ -6471,5 +6489,310 @@ describe('CORE CF-16 (admin console: prompts + credential vault)', () => {
     expect(writeDenied.status).toBe(403);
     const credWriteDenied = await api('/v1/admin/credentials/zadarma', KEY16_RO, { method: 'PUT', body: JSON.stringify({ api_key: 'abcd1234', api_secret: 'efgh5678' }) });
     expect(credWriteDenied.status).toBe(403);
+  }, 60_000);
+});
+
+describe('CORE CF-17 (llmOptimizer: pools, run guard, telemetry, admin view)', () => {
+  const KEY_OPT = 'rdr_17170001.secret-cf17-0123456789abcdef0123';
+  const KEY_OPT2 = 'rdr_17170002.secret-cf17b-0123456789abcdef012';
+  beforeAll(async () => {
+    await seedKey(KEY_OPT, 'org-opt', ['core:read', 'core:write']);
+    await seedKey(KEY_OPT2, 'org-opt2', ['core:read', 'core:write']);
+  });
+  const envOpt = (extra: Record<string, unknown> = {}): Env => ({ DB: db, ...extra }) as unknown as Env;
+  const today = new Date().toISOString().slice(0, 10);
+
+  it('pool config: free entries cost 0 but carry list-price value; paid entries are priced; the sanitizer strips secrets', () => {
+    const free = poolEntry('groq', 'llama-3.3-70b-versatile', 'free');
+    expect(free).not.toBeNull();
+    expect(optimizerEstimate(free, 1_000_000, 1_000_000)).toBeCloseTo(1.38, 5);
+    const paid = poolEntry('gemini', 'gemini-2.5-flash-lite', 'paid');
+    expect(paid?.paidFallback).toBe(true);
+    expect(optimizerEstimate(paid, 1_000_000, 0)).toBeCloseTo(0.1, 6);
+    const dirty = 'HTTP 401 Bearer abc.def-123 api_key=supersecret nvapi-xyz123 tail';
+    const clean = sanitizeErrorMessage(dirty);
+    expect(clean).not.toContain('abc.def-123');
+    expect(clean).not.toContain('supersecret');
+    expect(clean).not.toContain('nvapi-xyz123');
+    expect(clean).toContain('[redacted]');
+  });
+
+  it('recordUsage writes the event and the daily aggregate; a paid call books real cost, a free call books value', async () => {
+    await recordUsage(db, {
+      organizationId: 'org-opt',
+      provider: 'nvidia',
+      model: 'meta/muse-glimmer-30b',
+      agentName: 'unit-test',
+      runId: 'run-unit-1',
+      inputTokens: 1000,
+      outputTokens: 500,
+      status: 'error',
+      httpStatus: 401,
+      errorMessage: 'HTTP 401 Bearer abc.def-123 unauthorized',
+    });
+    const ev = await db
+      .prepare("SELECT * FROM llm_usage_events WHERE organization_id = 'org-opt' AND agent_name = 'unit-test'")
+      .first<{ status: string; est_cost_usd: number; error_message: string }>();
+    expect(ev?.status).toBe('error');
+    expect(ev?.est_cost_usd).toBe(0);
+    expect(ev?.error_message).not.toContain('abc.def-123');
+    const daily = await db
+      .prepare("SELECT * FROM llm_usage_daily WHERE organization_id = 'org-opt' AND provider = 'nvidia' AND day = ?")
+      .bind(today)
+      .first<{ calls: number; error_calls: number; input_tokens: number }>();
+    expect(daily?.calls).toBe(1);
+    expect(daily?.error_calls).toBe(1);
+    expect(daily?.input_tokens).toBe(1000);
+    await recordUsage(db, {
+      organizationId: 'org-opt',
+      provider: 'gemini',
+      model: 'gemini-2.5-flash-lite',
+      billingType: 'paid',
+      agentName: 'unit-test',
+      inputTokens: 1_000_000,
+      outputTokens: 0,
+      status: 'fallback',
+    });
+    const paidDaily = await db
+      .prepare("SELECT * FROM llm_usage_daily WHERE organization_id = 'org-opt' AND provider = 'gemini' AND billing_type = 'paid' AND day = ?")
+      .bind(today)
+      .first<{ est_cost_usd: number }>();
+    expect(paidDaily?.est_cost_usd).toBeCloseTo(0.1, 6);
+  });
+
+  it('run guard: a run stops at maxStepsPerRun, the stop persists, and later checks stay stopped', async () => {
+    await optimizerBeginRun(db, { organizationId: 'org-opt', runId: 'run-guard-1', agentName: 'looper' });
+    expect((await guardRunStep(db, { organizationId: 'org-opt', runId: 'run-guard-1', maxSteps: 2 })).allowed).toBe(true);
+    await settleRunStep(db, { organizationId: 'org-opt', runId: 'run-guard-1' });
+    await settleRunStep(db, { organizationId: 'org-opt', runId: 'run-guard-1' });
+    const stopped = await guardRunStep(db, { organizationId: 'org-opt', runId: 'run-guard-1', maxSteps: 2 });
+    expect(stopped.allowed).toBe(false);
+    expect(stopped.reason).toBe('max_steps_per_run');
+    const row = await db
+      .prepare("SELECT status, stop_reason FROM llm_runs WHERE organization_id = 'org-opt' AND run_id = 'run-guard-1'")
+      .first<{ status: string; stop_reason: string }>();
+    expect(row?.status).toBe('stopped_limit');
+    expect(row?.stop_reason).toContain('max_steps_per_run');
+    expect((await guardRunStep(db, { organizationId: 'org-opt', runId: 'run-guard-1', maxSteps: 2 })).reason).toBe('run_already_stopped');
+  });
+
+  it('router integration: groq at the safety margin is skipped (blocked_limit), mistral answers the turn', async () => {
+    await db
+      .prepare(
+        `INSERT INTO llm_usage_daily (organization_id, day, provider, model, billing_type, calls, ok_calls, error_calls, input_tokens, output_tokens, est_cost_usd, est_value_usd)
+         VALUES ('org-opt', ?, 'groq', 'llama-3.3-70b-versatile', 'free', 950, 950, 0, 0, 0, 0, 0)
+         ON CONFLICT (organization_id, day, provider, model, billing_type) DO UPDATE SET calls = 950`,
+      )
+      .bind(today)
+      .run();
+    await api('/v1/core/agents', KEY_OPT, { method: 'POST', body: JSON.stringify({ label: 'Agent OPT' }) });
+    const created = await api('/v1/core/sessions', KEY_OPT, { method: 'POST', body: JSON.stringify({ mode: 'text' }) });
+    expect(created.status).toBe(201);
+    const sessionId = String(created.body['id']);
+    const turn = await api(`/v1/core/sessions/${sessionId}/turns`, KEY_OPT, {
+      method: 'POST',
+      body: JSON.stringify({ text: 'Krótka odpowiedź poproszę.' }),
+    });
+    expect(turn.status).toBe(200);
+    expect(turn.body['provider']).toBe('mistral');
+    const attempts = turn.body['attempts'] as { provider: string; status: string; error_code?: string }[];
+    expect(attempts[0]).toMatchObject({ provider: 'groq', status: 'blocked_policy', error_code: 'llm_pool_margin' });
+    const blocked = await db
+      .prepare("SELECT COUNT(*) AS n FROM llm_usage_events WHERE organization_id = 'org-opt' AND status = 'blocked_limit' AND provider = 'groq'")
+      .first<{ n: number }>();
+    expect(blocked!.n).toBeGreaterThanOrEqual(1);
+    const runRow = await db
+      .prepare("SELECT status, steps FROM llm_runs WHERE organization_id = 'org-opt' AND run_id LIKE 'turn:%'")
+      .first<{ status: string; steps: number }>();
+    expect(runRow?.status).toBe('completed');
+    expect(runRow?.steps).toBeGreaterThanOrEqual(1);
+  }, 60_000);
+
+  it('snapshot + plan: a lone 429 is weather (no cooldown), a streak of 5xx errors opens the breaker; paid stays off by default', async () => {
+    await recordUsage(db, {
+      organizationId: 'org-opt2',
+      provider: 'mistral',
+      model: 'mistral-small-latest',
+      agentName: 'unit-test',
+      status: 'rate_limited',
+      httpStatus: 429,
+      errorMessage: 'HTTP 429 too many requests',
+    });
+    const afterWeather = await getPoolSnapshot(db, 'org-opt2');
+    expect(afterWeather.find((p) => p.entry.provider === 'mistral' && p.entry.chatPrimary)?.status).not.toBe('cooldown');
+    for (let i = 0; i < 2; i++) {
+      await recordUsage(db, {
+        organizationId: 'org-opt2',
+        provider: 'mistral',
+        model: 'mistral-small-latest',
+        agentName: 'unit-test',
+        status: 'error',
+        httpStatus: 500,
+        errorMessage: 'HTTP 500 provider unavailable',
+      });
+    }
+    const snapshot = await getPoolSnapshot(db, 'org-opt2');
+    const mistral = snapshot.find((p) => p.entry.provider === 'mistral' && p.entry.chatPrimary);
+    expect(mistral?.status).toBe('cooldown');
+    expect(mistral?.cooldownUntil).not.toBeNull();
+    const planOff = await planChatRoute(db, 'org-opt2', envOpt());
+    expect(planOff.skip.get('mistral')).toBe('cooldown');
+    expect(planOff.paid).toBeNull();
+    const planOn = await planChatRoute(db, 'org-opt2', envOpt({ LLM_PAID_FALLBACK_ENABLED: '1' }));
+    expect(planOn.paid?.model).toBe('gemini-2.5-flash-lite');
+    // Exhaust the monthly paid budget for org-opt2 -> no candidate.
+    await db
+      .prepare(
+        `INSERT INTO llm_usage_daily (organization_id, day, provider, model, billing_type, calls, ok_calls, error_calls, input_tokens, output_tokens, est_cost_usd, est_value_usd)
+         VALUES ('org-opt2', ?, 'gemini', 'gemini-2.5-flash-lite', 'paid', 5, 5, 0, 0, 0, 10.5, 0)`,
+      )
+      .bind(today)
+      .run();
+    const planBroke = await planChatRoute(db, 'org-opt2', envOpt({ LLM_PAID_FALLBACK_ENABLED: '1' }));
+    expect(planBroke.paid).toBeNull();
+    expect(planBroke.paidSpendMonthUsd).toBeCloseTo(10.5, 6);
+  });
+
+  it('admin view: pools with percentages, free/paid cost split, agent activity and recent errors', async () => {
+    const res = await api('/v1/admin/llm-optimizer', KEY_OPT);
+    expect(res.status).toBe(200);
+    const pools = res.body['pools'] as { provider: string; pct_used: number | null; status: string }[];
+    const groq = pools.find((p) => p.provider === 'groq');
+    expect(groq?.pct_used).toBeGreaterThanOrEqual(90);
+    expect(groq?.status).toBe('critical');
+    const costs = res.body['costs'] as { today: { free: { calls: number }; paid: { costUsd: number } }; paid_budget: { enabled: boolean; monthly_limit_usd: number } };
+    expect(costs.today.free.calls).toBeGreaterThanOrEqual(1);
+    expect(costs.today.paid.costUsd).toBeCloseTo(0.1, 6);
+    expect(costs.paid_budget.enabled).toBe(false);
+    expect(costs.paid_budget.monthly_limit_usd).toBe(10);
+    const agents = res.body['agents'] as { activity: { agent_name: string }[]; stopped_runs: { run_id: string }[] };
+    expect(agents.activity.map((a) => a.agent_name)).toContain('core-chat');
+    expect(agents.stopped_runs.map((s) => s.run_id)).toContain('run-guard-1');
+    const errors = res.body['recent_errors'] as { provider: string; error_message: string }[];
+    expect(errors.length).toBeGreaterThanOrEqual(1);
+    expect(errors[0]!.error_message).not.toContain('Bearer abc');
+    // The module-level aggregator agrees with the HTTP view.
+    const direct = await optimizerAdminView(db, 'org-opt', envOpt());
+    expect((direct['pools'] as unknown[]).length).toBe(pools.length);
+  });
+});
+
+describe('CORE CF-18 (LEARN hourly cycle + CONTEXT engine)', () => {
+  const KEY_LEARN = 'rdr_18180001.secret-cf18-0123456789abcdef0123';
+  beforeAll(async () => {
+    await seedKey(KEY_LEARN, 'org-learn', ['core:read', 'core:write', 'brain:memory:read']);
+  });
+  const envLearn = (): Env => ({ DB: db, ALLOW_PRIVATE_TARGETS: 'true' }) as unknown as Env;
+  const keyLearn = { keyId: 'k-learn', organizationId: 'org-learn', scopes: [] as string[], keyName: 'learn-test', applicationId: null } as unknown as Parameters<typeof createPerson>[1];
+  let personId = '';
+
+  it('setup: a person exists; the extractor reads only structured person_fact evidence', async () => {
+    const app = await ensureApplication(db, keyLearn);
+    const person = await createPerson(envLearn(), keyLearn, app, {
+      displayName: 'Anna Kowal',
+      externalIds: [{ external_ref: 'learn-anna-1', is_primary: true }],
+    });
+    personId = person.id;
+    const candidates = extractPersonFactCandidates({
+      id: 'f-x',
+      kind: 'profile_signal',
+      title: 'x',
+      confidence: 0.9,
+      evidence_json: JSON.stringify([
+        { kind: 'person_fact', person_id: personId, category: 'contact', predicate: 'preferred_channel', value: 'email' },
+        { kind: 'link', url: 'https://example.com' },
+        { kind: 'person_fact', person_id: personId, category: 'contact' },
+      ]),
+      created_at: new Date().toISOString(),
+    });
+    expect(candidates).toHaveLength(1);
+    expect(candidates[0]).toMatchObject({ category: 'contact', predicate: 'preferred_channel', value: 'email' });
+    expect(questionKeywords('Czy Anna ma jutro urodziny?')).toContain('anna');
+    expect(warsawHourKey()).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}$/);
+  });
+
+  it('the cycle applies a confident non-sensitive fact, proposes a sensitive one, and is idempotent within the hour', async () => {
+    await recordFinding(db, {
+      organizationId: 'org-learn',
+      missionId: 'm-learn-1',
+      agentId: 'SEARCH',
+      kind: 'profile_signal',
+      title: 'Anna Kowal woli kontakt e-mail',
+      confidence: 0.9,
+      dedupeKey: 'learn:anna:channel',
+      evidence: [
+        { kind: 'person_fact', person_id: personId, category: 'contact', predicate: 'preferred_channel', value: 'email' },
+        { kind: 'person_fact', person_id: personId, category: 'health', predicate: 'condition', value: 'fixture-condition' },
+      ],
+    });
+    const first = await runLearnCycle(envLearn(), 'org-learn', { skipWatch: true });
+    expect(first.status).toBe('completed');
+    expect(first.factsApplied).toBe(1);
+    expect(first.factsProposed).toBe(1);
+    const fact = await db
+      .prepare("SELECT * FROM person_facts WHERE organization_id = 'org-learn' AND person_id = ? AND predicate = 'preferred_channel' AND status = 'active'")
+      .bind(personId)
+      .first<{ source_kind: string; source_ref: string; confidence: number }>();
+    expect(fact?.source_kind).toBe('mission_outcome');
+    expect(fact?.confidence).toBeLessThanOrEqual(0.65);
+    expect(fact?.source_ref).toBeTruthy();
+    const healthFact = await db
+      .prepare("SELECT COUNT(*) AS n FROM person_facts WHERE organization_id = 'org-learn' AND person_id = ? AND category = 'health'")
+      .bind(personId)
+      .first<{ n: number }>();
+    expect(healthFact!.n).toBe(0);
+    const proposal = await db
+      .prepare("SELECT COUNT(*) AS n FROM learning_proposals WHERE org_id = 'org-learn' AND scope = 'people_fact'")
+      .first<{ n: number }>();
+    expect(proposal!.n).toBe(1);
+    const second = await runLearnCycle(envLearn(), 'org-learn', { skipWatch: true });
+    expect(second.status).toBe('already_ran');
+    const factCount = await db
+      .prepare("SELECT COUNT(*) AS n FROM person_facts WHERE organization_id = 'org-learn' AND person_id = ? AND predicate = 'preferred_channel'")
+      .bind(personId)
+      .first<{ n: number }>();
+    expect(factCount!.n).toBe(1);
+  }, 60_000);
+
+  it('the context pack answers from the freshest state: person facts with provenance, learn delta, live counters — within budget', async () => {
+    const pack = await assembleContextPack(db, {
+      organizationId: 'org-learn',
+      userText: 'Co wiesz o Annie Kowal i jaki jest stan systemu?',
+      live: { agentsActive: 2, minutesLimitTotal: 240, minutesUsedTotal: 30 },
+    });
+    expect(pack.text).toContain('[osoba: Anna Kowal]');
+    expect(pack.text).toContain('preferred_channel = email');
+    expect(pack.text).toContain('pewność');
+    expect(pack.text).toContain('cykl uczenia');
+    expect(pack.text).toContain('minuty: zużyte 30 z 240');
+    expect(pack.text.match(/Anna Kowal woli kontakt e-mail/g)).toHaveLength(1);
+    expect(pack.text).not.toContain('fixture-condition');
+    expect(pack.estTokens).toBeLessThanOrEqual(1600);
+    expect(pack.items.map((i) => i.kind)).toContain('person');
+    const empty = await assembleContextPack(db, { organizationId: 'org-learn', userText: 'Zupełnie inny temat bez danych.' });
+    expect(empty.text).not.toContain('[osoba:');
+    expect(empty.text).not.toContain('preferred_channel');
+  });
+
+  it('turn integration: the pack reaches the model — the chat fixture sees the person fact in the request', async () => {
+    await api('/v1/core/agents', KEY_LEARN, { method: 'POST', body: JSON.stringify({ label: 'Agent LEARN' }) });
+    const created = await api('/v1/core/sessions', KEY_LEARN, { method: 'POST', body: JSON.stringify({ mode: 'text' }) });
+    expect(created.status).toBe(201);
+    const sessionId = String(created.body['id']);
+    const turn = await api(`/v1/core/sessions/${sessionId}/turns`, KEY_LEARN, {
+      method: 'POST',
+      body: JSON.stringify({ text: 'Co wiesz o Annie Kowal?' }),
+    });
+    expect(turn.status).toBe(200);
+    expect(turn.body['provider']).toBe('groq');
+    expect(groqLastChatBody).toContain('PAKIET KONTEKSTU');
+    expect(groqLastChatBody).toContain('preferred_channel = email');
+    const logged = await db
+      .prepare("SELECT COUNT(*) AS n FROM context_pack_log WHERE organization_id = 'org-learn'")
+      .first<{ n: number }>();
+    expect(logged!.n).toBeGreaterThanOrEqual(1);
+    const mc = await api('/v1/mission-control', KEY_LEARN);
+    expect(mc.status).toBe(200);
+    expect((mc.body['learn'] as { status: string }).status).toBe('completed');
   }, 60_000);
 });

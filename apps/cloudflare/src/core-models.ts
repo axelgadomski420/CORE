@@ -12,6 +12,18 @@ import {
 } from './egress.js';
 import { ProviderError, type Env } from './providers.js';
 import { ensureModelPolicies, policyVerdict } from './models.js';
+import {
+  beginRun,
+  endRun,
+  estimateUsd,
+  guardRunStep,
+  planChatRoute,
+  poolEntry,
+  recordUsage,
+  settleRunStep,
+  CHAT_MAX_STEPS_PER_RUN,
+  type ChatRoutePlan,
+} from './llm-optimizer.js';
 
 interface PolicyRowLike {
   org_id: string;
@@ -461,8 +473,32 @@ export async function runChatTurn(
 
   await ensureChatPolicies(db, input.organizationId);
   const attempts: ChatAttempt[] = [];
+  // llmOptimizer (CF-17): one run per turn. The plan may skip
+  // providers whose free pool is at the safety margin or cooling
+  // down; the guard caps the turn's model calls; every attempt is
+  // recorded through the ledger below — the module's single
+  // recording point for chat, next to model_calls.
+  const runId = `turn:${input.sessionId}:${input.generation}`;
+  const routePlan: ChatRoutePlan = await planChatRoute(db, input.organizationId, env).catch(() => ({
+    skip: new Map<string, string>(),
+    paid: null,
+    paidSpendTodayUsd: 0,
+    paidSpendMonthUsd: 0,
+  }));
+  await beginRun(db, { organizationId: input.organizationId, runId, agentName: 'core-chat' });
+  let runFinished = false;
+  const finishRun = async (status: 'completed' | 'failed'): Promise<void> => {
+    if (runFinished) return;
+    runFinished = true;
+    await endRun(db, input.organizationId, runId, status);
+  };
+  let hadProviderFailure = false;
+  let attemptStart = 0;
   const promptHash = await sha256Hex(input.messages.map((m) => `${m.role}:${m.content}`).join('\n'));
-  const ledger = async (attempt: ChatAttempt): Promise<void> => {
+  const ledger = async (
+    attempt: ChatAttempt,
+    usage?: { inputTokens?: number; outputTokens?: number; latencyMs?: number; errorMessage?: string },
+  ): Promise<void> => {
     await db
       .prepare(
         `INSERT INTO model_calls (id, org_id, mission_id, step_id, agent_id, tier, track, provider, model, data_class,
@@ -484,13 +520,54 @@ export async function runChatTurn(
       )
       .run()
       .catch(() => undefined);
+    // llmOptimizer telemetry: real calls and optimizer blocks are
+    // recorded; 'unconfigured' and plain policy blocks are config
+    // state (visible in /v1/core/status), not pool events.
+    const isOptimizerBlock = attempt.status === 'blocked_policy' && (attempt.error_code ?? '').startsWith('llm_');
+    if (attempt.status === 'ok' || attempt.status === 'failed' || isOptimizerBlock) {
+      await recordUsage(db, {
+        organizationId: input.organizationId,
+        provider: attempt.provider,
+        model: attempt.model,
+        agentName: 'core-chat',
+        runId,
+        inputTokens: usage?.inputTokens ?? 0,
+        outputTokens: usage?.outputTokens ?? 0,
+        status: isOptimizerBlock
+          ? 'blocked_limit'
+          : attempt.status === 'ok'
+            ? hadProviderFailure
+              ? 'fallback'
+              : 'ok'
+            : attempt.http_status === 429
+              ? 'rate_limited'
+              : 'error',
+        httpStatus: attempt.http_status ?? null,
+        latencyMs: usage?.latencyMs ?? null,
+        errorMessage: usage?.errorMessage ?? attempt.error_code ?? null,
+      });
+    }
+    if (attempt.status === 'failed') hadProviderFailure = true;
   };
 
   for (const providerId of order) {
     const adapter = adapters.get(providerId)!;
+    attemptStart = Date.now();
     if (input.isCancelled && (await input.isCancelled())) {
       attempts.push({ provider: providerId, model: adapter.model, status: 'interrupted', error_code: 'barge_in' });
+      await finishRun('failed');
       return { status: 'interrupted', attempts };
+    }
+    const skipReason = routePlan.skip.get(providerId);
+    if (skipReason) {
+      // llmOptimizer: the free pool is at its safety margin or the
+      // model is cooling down after errors — do not spend the
+      // attempt (and do not burn the user's remaining pool on a
+      // provider-side failure streak).
+      const attempt: ChatAttempt = { provider: providerId, model: adapter.model, status: 'blocked_policy', error_code: `llm_${skipReason}` };
+      attempts.push(attempt);
+      await ledger(attempt);
+      continue;
     }
     if (!adapter.configured) {
       const attempt: ChatAttempt = { provider: providerId, model: adapter.model, status: 'unconfigured', error_code: 'unconfigured' };
@@ -514,6 +591,16 @@ export async function runChatTurn(
       decision: 'approved',
       reason: verdict.reason,
     });
+    // llmOptimizer run guard: the turn's model-call budget. A
+    // stopped run ends the turn readably instead of looping.
+    const guard = await guardRunStep(db, { organizationId: input.organizationId, runId, maxSteps: CHAT_MAX_STEPS_PER_RUN });
+    if (!guard.allowed) {
+      const attempt: ChatAttempt = { provider: providerId, model: adapter.model, status: 'blocked_policy', error_code: 'llm_run_limit' };
+      attempts.push(attempt);
+      await ledger(attempt, { errorMessage: `llmOptimizer stopped the run: ${guard.reason}` });
+      await finishRun('failed');
+      return { status: 'failed', attempts, error: `llm_optimizer_run_limit: ${guard.reason} after ${guard.steps} model calls in this turn` };
+    }
     try {
       const offerTools = Boolean(input.tools && input.tools.length > 0 && input.executeTool);
       const toolsForAdapter = offerTools && adapter.supportsTools ? input.tools : undefined;
@@ -525,6 +612,7 @@ export async function runChatTurn(
         policyDecisionId,
         { isCancelled: input.isCancelled, ...(toolsForAdapter ? { tools: toolsForAdapter } : {}) },
       );
+      await settleRunStep(db, { organizationId: input.organizationId, runId, inputTokens: completion.inputTokens, outputTokens: completion.outputTokens });
       // CF-12 function-calling loop: the model asked for tools ->
       // execute them through the caller's gated executor, feed the
       // results back, and let the SAME provider finish the turn.
@@ -546,13 +634,13 @@ export async function runChatTurn(
         for (const call of completion.toolCalls) {
           if (input.isCancelled && (await input.isCancelled())) {
             attempts.push({ provider: providerId, model: adapter.model, status: 'interrupted', error_code: 'barge_in' });
+            await finishRun('failed');
             return { status: 'interrupted', attempts, toolsUsed, toolTurns };
           }
           const outcome = await input.executeTool(call).catch((e: unknown) => ({
             content: `Tool '${call.name}' could not be executed: ${e instanceof Error ? e.message.slice(0, 300) : String(e)}`,
             status: 'error',
-          }));
-          toolsUsed.push({ name: call.name, status: outcome.status });
+          }));          toolsUsed.push({ name: call.name, status: outcome.status });
           toolTurns.push({ name: call.name, content: outcome.content });
           messages.push({ role: 'tool', toolCallId: call.id, name: call.name, content: outcome.content });
         }
@@ -571,14 +659,16 @@ export async function runChatTurn(
           continuationDecisionId,
           { isCancelled: input.isCancelled, tools: toolsForAdapter },
         );
+        await settleRunStep(db, { organizationId: input.organizationId, runId, inputTokens: completion.inputTokens, outputTokens: completion.outputTokens });
       }
       if (input.isCancelled && (await input.isCancelled())) {
         attempts.push({ provider: providerId, model: adapter.model, status: 'interrupted', error_code: 'barge_in' });
+        await finishRun('failed');
         return { status: 'interrupted', attempts, toolsUsed, toolTurns };
       }
       const attempt: ChatAttempt = { provider: providerId, model: adapter.model, status: 'ok' };
       attempts.push(attempt);
-      await ledger(attempt);
+      await ledger(attempt, { inputTokens: completion.inputTokens, outputTokens: completion.outputTokens, latencyMs: Date.now() - attemptStart });
       await appendAudit(db, {
         organizationId: input.organizationId,
         actorType: 'api_key',
@@ -601,6 +691,7 @@ export async function runChatTurn(
           : completion.toolCalls && completion.toolCalls.length > 0
             ? `Wykonałem ${toolsUsed.length} wywołań narzędzi, ale model nie sformułował końcowej odpowiedzi w limicie ${MAX_TOOL_ITERATIONS} iteracji.`
             : completion.text;
+      await finishRun('completed');
       return {
         status: 'completed',
         text: finalText,
@@ -615,6 +706,7 @@ export async function runChatTurn(
       const err = e instanceof ChatProviderError ? e : new ChatProviderError('provider_error', e instanceof Error ? e.message : String(e), null, true);
       if (err.code === 'interrupted' || (input.isCancelled && (await input.isCancelled()))) {
         attempts.push({ provider: providerId, model: adapter.model, status: 'interrupted', error_code: 'barge_in' });
+        await finishRun('failed');
         return { status: 'interrupted', attempts };
       }
       const attempt: ChatAttempt = {
@@ -625,17 +717,92 @@ export async function runChatTurn(
         http_status: err.httpStatus,
       };
       attempts.push(attempt);
-      await ledger(attempt);
+      await ledger(attempt, { latencyMs: Date.now() - attemptStart, errorMessage: `${err.code}: ${err.message}` });
+      await settleRunStep(db, { organizationId: input.organizationId, runId });
       if (!err.failover) {
+        await finishRun('failed');
         return { status: 'failed', attempts, error: `${err.code}: ${err.message}` };
       }
       // failover: 429 / 5xx / timeout / network / unconfigured —
       // the chain moves to the next provider (owner's CORE rule).
     }
   }
+  // llmOptimizer paid fallback (owner spec §2/§6): the free chain
+  // is exhausted; a configured paid candidate may answer when the
+  // owner enabled paid fallback and both paid budgets have room.
+  // Text-only on purpose — tool calling stays on the free chain.
+  if (routePlan.paid) {
+    const paidEntry = routePlan.paid;
+    const paidStart = Date.now();
+    try {
+      const policy = await loadPolicy(db, input.organizationId, paidEntry.provider, paidEntry.model, 'public');
+      const verdict = policyVerdict(policy, 'public');
+      if (verdict.allowed) {
+        const paidDecisionId = await createModelPolicyDecision(db, {
+          organizationId: input.organizationId,
+          provider: paidEntry.provider,
+          model: paidEntry.model,
+          dataClass: 'public',
+          decision: 'approved',
+          reason: verdict.reason,
+        });
+        const completion = await callChatCompletion(
+          env,
+          { organizationId: input.organizationId, actorType: 'api_key', actorId: input.sessionId, stepId: runId, purpose: 'core_chat_paid_fallback' },
+          {
+            providerId: paidEntry.provider,
+            modelId: paidEntry.model,
+            messages: input.messages.map((m) => ({ role: m.role, content: m.content })),
+            policyDecisionId: paidDecisionId,
+          },
+        );
+        const paidIn = completion.usage.inputTokens;
+        const paidOut = completion.usage.outputTokens;
+        const cost = estimateUsd(paidEntry, paidIn, paidOut);
+        attempts.push({ provider: paidEntry.provider as ChatProviderId, model: paidEntry.model, status: 'ok' });
+        await recordUsage(db, {
+          organizationId: input.organizationId,
+          provider: paidEntry.provider,
+          model: paidEntry.model,
+          billingType: 'paid',
+          agentName: 'core-chat',
+          runId,
+          inputTokens: paidIn,
+          outputTokens: paidOut,
+          status: 'fallback',
+          latencyMs: Date.now() - paidStart,
+        });
+        await settleRunStep(db, { organizationId: input.organizationId, runId, inputTokens: paidIn, outputTokens: paidOut, estCostUsd: cost });
+        await finishRun('completed');
+        return {
+          status: 'completed',
+          text: completion.text,
+          provider: paidEntry.provider as ChatProviderId,
+          model: paidEntry.model,
+          attempts,
+          functionCalling: 'not_offered',
+        };
+      }
+    } catch (e) {
+      const err = e instanceof ChatProviderError ? e : null;
+      await recordUsage(db, {
+        organizationId: input.organizationId,
+        provider: paidEntry.provider,
+        model: paidEntry.model,
+        billingType: 'paid',
+        agentName: 'core-chat',
+        runId,
+        status: err?.httpStatus === 429 ? 'rate_limited' : 'error',
+        httpStatus: err?.httpStatus ?? null,
+        latencyMs: Date.now() - paidStart,
+        errorMessage: e instanceof Error ? e.message : String(e),
+      });
+    }
+  }
+  await finishRun('failed');
   return {
     status: 'failed',
     attempts,
-    error: 'all_providers_unavailable: every provider in the CORE chain (Groq -> Mistral -> Workers AI -> OpenRouter) is unconfigured, blocked by policy or failing; no answer was invented',
+    error: 'all_providers_unavailable: every provider in the CORE chain (Groq -> Mistral -> Gemini -> Workers AI -> NVIDIA -> OpenRouter) is unconfigured, blocked by policy or failing; no answer was invented',
   };
 }
