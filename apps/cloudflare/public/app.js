@@ -850,6 +850,8 @@ function applyContrast() {
 
 // ------------------------------------------------------------ admin (CF-16)
 function refreshAdmin() {
+  refreshVoiceProfile();
+  refreshReliability();
   api('/v1/admin/llm-optimizer').then(function (r) {
     var box = $('llmOptimizerBox');
     if (!box) return;
@@ -955,3 +957,176 @@ refreshApprovalPill();
 refreshTelephony();
 refreshNumbers();
 refreshSignal();
+
+// ------------------------------------------------------------ CF-19 voice dock (LUMEN ULTIMATE)
+// Talk from ANY view: the dock never covers the app. Commands are
+// parsed by a client mirror of src/voice-commands.ts; anything
+// else goes to the normal chat turn and the reply is spoken.
+function dockSetState(s) { $('voiceDock').dataset.state = s; }
+function dockLine(text) { $('dockLine').textContent = text; }
+function dockSay(text) {
+  dockLine(text);
+  dockSetState('speaking');
+  speak(text);
+  setTimeout(function () { if ($('voiceDock').dataset.state === 'speaking') dockSetState('idle'); }, 7000);
+}
+function dockParseCommand(raw) {
+  var text = String(raw || '').toLowerCase().replace(/[.,!?;:„""]/g, ' ').replace(/\s+/g, ' ').trim();
+  text = text.replace(/^(hej\s+|ok\s+|okej\s+)?core[\s,]+/, '');
+  var call = text.match(/^(?:zadzwoń|zadzwon|połącz|polacz)(?:\s+się)?(?:\s+mnie)?\s+(?:do|z|ze)\s+(.+)$/);
+  if (call) return { intent: 'call', target: call[1].trim() };
+  var show = text.match(/^(pokaż|pokaz|otwórz|otworz|przejdź do|przejdz do)\s+(.+)$/);
+  if (show) {
+    var views = { 'misje': 'mission', 'misję': 'mission', 'zatwierdzenia': 'approvals', 'akceptacje': 'approvals', 'panel': 'admin', 'panel admina': 'admin', 'pamięć': 'memory', 'pamiec': 'memory', 'integracje': 'integrations', 'numery': 'settings', 'ustawienia': 'settings', 'sny': 'dreams', 'czat': 'chat', 'rozmowę': 'chat', 'rozmowe': 'chat' };
+    if (views[show[2].trim()]) return { intent: 'show_view', view: views[show[2].trim()] };
+  }
+  if (/^ile (mam|zostało|zostalo|jest)\s+(minut|agentów|agentow)/.test(text)) return { intent: 'balance' };
+  if (/co czeka na (akceptację|akceptacje)/.test(text)) return { intent: 'approvals' };
+  if (/czego się nauczyłeś/.test(text) || /czego sie nauczyles/.test(text)) return { intent: 'learn_status' };
+  return { intent: 'none' };
+}
+function dockEnsureSession() {
+  if (state.sessionId) return Promise.resolve(true);
+  return api('/v1/core/sessions', { method: 'POST', body: JSON.stringify({ mode: 'voice' }) }).then(function (r) {
+    if (r.status === 201) { state.sessionId = r.body.id; $('btnEnd').disabled = false; return true; }
+    dockLine('Nie udało się rozpocząć sesji: ' + errText(r.body, r.status));
+    return false;
+  });
+}
+function dockHandleTranscript(transcript) {
+  dockLine('Ty: ' + transcript);
+  // Owner recognition (idiolect) — reported, never faked.
+  api('/v1/core/voice-profile/recognize', { method: 'POST', body: JSON.stringify({ transcript: transcript }) }).then(function (r) {
+    if (r.status === 200 && r.body.recognized) $('dockSub').textContent = 'rozpoznano głos właściciela (idiolekt, zgodność ' + Math.round(r.body.score * 100) + '%) · biometria: ' + r.body.biometric_status;
+  });
+  var cmd = dockParseCommand(transcript);
+  if (cmd.intent === 'call') {
+    api('/v1/core/telephony').then(function (r) {
+      if (r.status === 200 && r.body.status !== 'telephony_unconfigured') {
+        dockSay('Integracja telefoniczna istnieje, ale wywoływanie połączeń z doku nie jest jeszcze podłączone. Pokazuję ustawienia numerów.');
+      } else {
+        dockSay('Nie mogę jeszcze dzwonić: mostek telefoniczny nie jest podłączony. Numery Zadarma kupuje i odnawia CORE automatycznie — rozmowy to kolejny etap. Pokazuję ustawienia.');
+      }
+      showView('settings');
+    });
+    return;
+  }
+  if (cmd.intent === 'show_view') { showView(cmd.view); dockSay('Pokazuję wybrany widok.'); return; }
+  if (cmd.intent === 'balance') {
+    api('/v1/core/balance').then(function (r) {
+      if (r.status === 200) dockSay('Masz ' + r.body.agents_active + ' aktywnych agentów. Minuty: zostało ' + r.body.minutes_remaining + ' z ' + r.body.minutes_limit_total + '.');
+      else dockSay('Nie udało się odczytać licznika minut.');
+    });
+    return;
+  }
+  if (cmd.intent === 'approvals') {
+    refreshApprovals();
+    var n = $('approvalCount').textContent;
+    dockSay('Na akceptację czeka ' + n + ' elementów. Pokazuję listę.');
+    showView('approvals');
+    return;
+  }
+  if (cmd.intent === 'learn_status') {
+    api('/v1/mission-control').then(function (r) {
+      var l = r.status === 200 ? r.body.learn : null;
+      if (l) dockSay('Ostatni cykl uczenia: ' + l.hour_key + ', status ' + l.status + '. Nowe ustalenia: ' + l.findings_new + ', fakty o ludziach zastosowane: ' + l.facts_applied + ', propozycje: ' + l.facts_proposed + '.');
+      else dockSay('Nie mam jeszcze danych o cyklach uczenia.');
+    });
+    return;
+  }
+  // Not a command: a normal conversation turn, spoken back.
+  dockEnsureSession().then(function (ok) {
+    if (!ok) { dockSetState('idle'); return; }
+    $('chatInput').value = transcript;
+    dockSetState('speaking');
+    sendTurn();
+    setTimeout(function () { if ($('voiceDock').dataset.state === 'speaking') dockSetState('idle'); }, 7000);
+  });
+}
+$('dockOrb').addEventListener('click', function () {
+  var SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (state.recognition) { state.recognition.stop(); state.recognition = null; dockSetState('idle'); dockLine('Zatrzymano słuchanie.'); return; }
+  stopPlayback();
+  $('modeSel').value = 'voice';
+  if (!SR) {
+    dockLine('Ta przeglądarka nie ma rozpoznawania mowy (Web Speech). Dok działa z transkrypcją przeglądarki; serwerowy Whisper jest w widoku rozmowy.');
+    return;
+  }
+  dockEnsureSession().then(function (ok) {
+    if (!ok) return;
+    var recognition = new SR();
+    state.recognition = recognition;
+    recognition.lang = 'pl-PL';
+    recognition.interimResults = false;
+    recognition.addEventListener('result', function (ev) {
+      state.recognition = null;
+      dockHandleTranscript(ev.results[0][0].transcript);
+    });
+    recognition.addEventListener('end', function () { state.recognition = null; if ($('voiceDock').dataset.state === 'listening') dockSetState('idle'); });
+    recognition.addEventListener('error', function () { state.recognition = null; dockSetState('idle'); dockLine('Rozpoznawanie mowy zgłosiło błąd — spróbuj ponownie.'); });
+    recognition.start();
+    dockSetState('listening');
+    dockLine('Słucham… mów do CORE.');
+    $('dockStop').hidden = false;
+  });
+});
+$('dockStop').addEventListener('click', function () {
+  stopPlayback();
+  if (state.sessionId) api('/v1/core/sessions/' + state.sessionId + '/barge-in', { method: 'POST', body: '{}' });
+  dockSetState('idle');
+  dockLine('Przerwano.');
+  $('dockStop').hidden = true;
+});
+// Voice profile enrollment (admin view).
+function refreshVoiceProfile() {
+  api('/v1/core/voice-profile').then(function (r) {
+    if (r.status !== 200) { $('voiceProfileBox').textContent = 'Brak danych.'; return; }
+    $('voiceProfileBox').textContent = r.body.enrolled
+      ? 'Zapisano próbek: ' + r.body.samples + ' · język: ' + r.body.language + ' · tryb: ' + r.body.verification_mode + ' · biometria: ' + r.body.biometric_status + ' · od ' + (r.body.enrolled_at || '—')
+      : r.body.note;
+  });
+}
+if ($('btnVoiceEnroll')) $('btnVoiceEnroll').addEventListener('click', function () {
+  var transcripts = $('voiceSamples').value.split('\n').map(function (s) { return s.trim(); }).filter(Boolean);
+  if (!transcripts.length) { $('voiceProfileMsg').textContent = 'Wpisz przynajmniej jedną próbkę.'; return; }
+  api('/v1/core/voice-profile/enroll', { method: 'POST', body: JSON.stringify({ transcripts: transcripts }) }).then(function (r) {
+    $('voiceProfileMsg').textContent = r.status === 200 ? 'Zapisano. Próbek łącznie: ' + r.body.samples + '.' : 'Błąd: ' + errText(r.body, r.status);
+    if (r.status === 200) { $('voiceSamples').value = ''; refreshVoiceProfile(); }
+  });
+});
+
+// ------------------------------------------------------------ CF-10 reliability (admin view)
+function refreshReliability() {
+  api('/v1/reliability/summary').then(function (r) {
+    var box = $('reliabilityBox');
+    if (!box) return;
+    if (r.status !== 200) { box.textContent = 'Brak danych — sprawdź klucz API.'; return; }
+    var q = r.body.quality || {};
+    var drift = (q.calibration_drift || []).map(function (d) { return d.agent_id + '/' + d.task_type; }).join(', ') || 'brak';
+    var lowered = (q.lowered_autonomy || []).map(function (l) { return l.agent_id + '=' + l.level; }).join(', ') || 'brak';
+    box.innerHTML =
+      kv('Łańcuch audytu', q.audit_chain_ok === null ? 'niedostępny' : q.audit_chain_ok ? 'OK' : 'USZKODZONY') +
+      kv('Wyjątki jakości', q.clean ? 'brak — czysta noc' : (q.exceptions || []).join(', ')) +
+      kv('Dryf kalibracji', drift) +
+      kv('Obniżona autonomia', lowered) +
+      kv('Otwarte incydenty', q.open_incidents) +
+      kv('Kill switch globalny', r.body.kill_switch && r.body.kill_switch.engaged ? 'WŁĄCZONY (' + r.body.kill_switch.scope + ')' : 'wyłączony');
+  });
+}
+if ($('btnKillGlobal')) $('btnKillGlobal').addEventListener('click', function () {
+  api('/v1/reliability/kill-switch', { method: 'PUT', body: JSON.stringify({ scope: 'global', engaged: true, reason: 'panel admina' }) }).then(function (r) {
+    $('reliabilityMsg').textContent = r.status === 200 ? 'Globalny kill switch WŁĄCZONY — kroki modeli stoją.' : 'Błąd: ' + errText(r.body, r.status);
+    refreshReliability();
+  });
+});
+if ($('btnKillGlobalOff')) $('btnKillGlobalOff').addEventListener('click', function () {
+  api('/v1/reliability/kill-switch', { method: 'PUT', body: JSON.stringify({ scope: 'global', engaged: false, reason: 'panel admina' }) }).then(function (r) {
+    $('reliabilityMsg').textContent = r.status === 200 ? 'Globalny kill switch wyłączony.' : 'Błąd: ' + errText(r.body, r.status);
+    refreshReliability();
+  });
+});
+if ($('btnRegressionRun')) $('btnRegressionRun').addEventListener('click', function () {
+  api('/v1/reliability/regression/run', { method: 'POST', body: '{}' }).then(function (r) {
+    $('reliabilityMsg').textContent = r.status === 200 ? 'Zestaw regresyjny: przeszło ' + r.body.passed + '/' + r.body.total + ', fail: ' + r.body.failed + ', pominięte: ' + r.body.skipped + '.' : 'Błąd: ' + errText(r.body, r.status);
+  });
+});

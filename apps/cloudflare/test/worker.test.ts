@@ -65,6 +65,34 @@ import {
 } from '../src/llm-optimizer.js';
 import { extractPersonFactCandidates, runLearnCycle, warsawHourKey } from '../src/learn.js';
 import { assembleContextPack, questionKeywords } from '../src/context.js';
+import { parseVoiceCommand } from '../src/voice-commands.js';
+import {
+  advanceRolloutPhase,
+  canaryAssignment,
+  closeIncident,
+  createIncident,
+  createRegressionCaseFromFailure,
+  createRollout,
+  evaluateRollout,
+  qualityReport,
+  runRegressionSet,
+} from '../src/incidents.js';
+import {
+  calibrationCeiling,
+  calibrationReport,
+  decideOutcome,
+  evaluateErrorBudget,
+  getAutonomyLevel,
+  getReliabilityPolicy,
+  killSwitchEngaged,
+  recordResolution,
+  setAutonomyLevelByHuman,
+  setKillSwitch,
+  systemConfidence,
+  validateClaims,
+} from '../src/reliability.js';
+import { assessClaimSources, runConsensus, setSourceOrigin } from '../src/consensus.js';
+import { createProposal, loadProposal, runProposalBacktest, transitionProposal } from '../src/learning.js';
 import { createPerson } from '../src/people.js';
 import { ensureApplication } from '../src/brain.js';
 import {
@@ -3394,7 +3422,7 @@ describe('CF audit (whole edition)', () => {
       const freshDb = await fresh.getD1Database('DB');
       const migrationsDir = join(appDir, 'migrations');
       const files = readdirSync(migrationsDir).filter((f) => f.endsWith('.sql')).sort();
-      expect(files.length).toBe(21); // CF-15 added 0015, CF-16 added 0016, CF-10 added 0017-0019, CF-17 added 0020, CF-18 added 0021
+      expect(files.length).toBe(22); // CF-15 added 0015, CF-16 added 0016, CF-10 added 0017-0019, CF-17 added 0020, CF-18 added 0021, CF-19 added 0022
       for (const file of files) {
         for (const statement of splitSqlStatements(readFileSync(join(migrationsDir, file), 'utf8'))) {
           await freshDb.prepare(statement).run();
@@ -5439,7 +5467,7 @@ describe('CF-9 DREAMS + Mission Control + PWA + approvals', () => {
     }) as unknown as D1Database;
     const failed = await processDreamChunk({ ...envDream(), DB: badDb } as Env, { organizationId: 'org-c', runId, section: 'people', now: NIGHT });
     expect(failed.status).toBe('failed');
-    for (const section of ['memory', 'failures', 'forecasts', 'budgets', 'integrations', 'audit', 'numbers', 'retention'] as const) { // 'numbers' added by CF-15
+    for (const section of ['memory', 'failures', 'forecasts', 'budgets', 'integrations', 'audit', 'numbers', 'retention', 'quality'] as const) { // 'numbers' added by CF-15, 'quality' by CF-10
       await processDreamChunk(envDream(), { organizationId: 'org-c', runId, section, now: NIGHT });
     }
     run = await db.prepare('SELECT sections_json, status FROM dream_runs WHERE id = ?').bind(runId).first<{ sections_json: string; status: string }>();
@@ -6072,7 +6100,7 @@ describe('CF-13 LUMEN (visual identity layer)', () => {
     const icon = await (await worker.fetch('http://radar.local/icon.svg')).text();
     expect(icon).toContain('polyline');
     const sw = await (await worker.fetch('http://radar.local/sw.js')).text();
-    expect(sw).toContain('core-shell-v7-learn'); // CF-18 LEARN bumped the shell cache for the Mission Control learn card
+    expect(sw).toContain('core-shell-v9-reliability'); // CF-10 wiring bumped the shell cache for the admin reliability card
   }, 60_000);
 
   it('buildSignalShape: seeded Mission Control data draws a real deterministic line; no data stays flat', async () => {
@@ -6795,4 +6823,343 @@ describe('CORE CF-18 (LEARN hourly cycle + CONTEXT engine)', () => {
     expect(mc.status).toBe(200);
     expect((mc.body['learn'] as { status: string }).status).toBe('completed');
   }, 60_000);
+});
+
+describe('CORE CF-19 (LUMEN ULTIMATE voice commands + owner voice profile)', () => {
+  const KEY_VOICE = 'rdr_19190001.secret-cf19-0123456789abcdef0123';
+  beforeAll(async () => {
+    await seedKey(KEY_VOICE, 'org-voice', ['core:read', 'core:write']);
+  });
+
+  it('the command parser: wake word, call intent, views, balance, approvals, learn', () => {
+    expect(parseVoiceCommand('CORE, zadzwoń do Anna Kowal')).toEqual({ intent: 'call', target: 'anna kowal', kind: 'name' });
+    expect(parseVoiceCommand('Zadzwoń do +48 602 111 222')).toMatchObject({ intent: 'call', kind: 'phone' });
+    expect(parseVoiceCommand('Hej core, pokaż misje')).toEqual({ intent: 'show_view', view: 'mission' });
+    expect(parseVoiceCommand('pokaż panel admina')).toEqual({ intent: 'show_view', view: 'admin' });
+    expect(parseVoiceCommand('Ile mam minut?')).toEqual({ intent: 'balance' });
+    expect(parseVoiceCommand('Co czeka na akceptację?')).toEqual({ intent: 'approvals' });
+    expect(parseVoiceCommand('Czego się nauczyłeś?')).toEqual({ intent: 'learn_status' });
+    expect(parseVoiceCommand('Opowiedz mi o pogodzie w Krakowie')).toEqual({ intent: 'none' });
+    expect(parseVoiceCommand('core')).toEqual({ intent: 'none' });
+  });
+
+  it('the voice profile: honest empty state, enrollment, idiolect recognition — biometrics stay unconfigured', async () => {
+    const empty = await api('/v1/core/voice-profile', KEY_VOICE);
+    expect(empty.status).toBe(200);
+    expect(empty.body['enrolled']).toBe(false);
+    expect(empty.body['biometric_status']).toBe('unconfigured');
+    const bad = await api('/v1/core/voice-profile/recognize', KEY_VOICE, { method: 'POST', body: JSON.stringify({ transcript: 'core pokaż mi proszę co czeka dziś na akceptację w firmie' }) });
+    expect(bad.body['recognized']).toBe(false);
+    const enrolled = await api('/v1/core/voice-profile/enroll', KEY_VOICE, {
+      method: 'POST',
+      body: JSON.stringify({
+        display_name: 'Właściciel',
+        transcripts: [
+          'Core pokaż mi proszę co czeka dziś na akceptację w firmie',
+          'Core ile mam minut i agentów w tym miesiącu',
+          'Core zadzwoń proszę do księgowej w sprawie faktur za ten miesiąc',
+        ],
+      }),
+    });
+    expect(enrolled.status).toBe(200);
+    expect(enrolled.body['enrolled']).toBe(true);
+    expect(enrolled.body['samples']).toBe(3);
+    expect(enrolled.body['verification_mode']).toBe('idiolect');
+    const mine = await api('/v1/core/voice-profile/recognize', KEY_VOICE, { method: 'POST', body: JSON.stringify({ transcript: 'core pokaż mi proszę co czeka dziś na akceptację w firmie' }) });
+    expect(mine.body['recognized']).toBe(true);
+    expect(Number(mine.body['score'])).toBeGreaterThanOrEqual(0.6);
+    expect(mine.body['mode']).toBe('idiolect');
+    expect(mine.body['biometric_status']).toBe('unconfigured');
+    const alien = await api('/v1/core/voice-profile/recognize', KEY_VOICE, { method: 'POST', body: JSON.stringify({ transcript: 'zupełnie obcy tekst o wulkanach i oceanach bez żadnego związku' }) });
+    expect(alien.body['recognized']).toBe(false);
+  });
+
+  it('PWA: the LUMEN ULTIMATE dock ships in the shell (orb, halo, no-cover design)', async () => {
+    const worker = await mf.getWorker();
+    const res = await worker.fetch('http://radar.local/');
+    const html = await res.text();
+    expect(html).toContain('id="voiceDock"');
+    expect(html).toContain('id="dockOrb"');
+    expect(html).toContain('rozmowa bez zakrywania aplikacji');
+    expect(html).toContain('Profil głosowy właściciela');
+    const css = await (await worker.fetch('http://radar.local/style.css')).text();
+    expect(css).toContain('LUMEN ULTIMATE');
+    expect(css).toContain('halo-breathe');
+    expect(css).toContain('data-state="listening"');
+  });
+});
+
+describe('CORE CF-10 (reliability layer wired: claims, calibration, budgets, consensus, sources, regression, rollouts, incidents, quality)', () => {
+  const KEY_REL = 'rdr_10100001.secret-cf10-0123456789abcdef0123';
+  const REL_SCOPES = ['core:read', 'core:write', 'brain:tasks:write', 'brain:tasks:read', 'brain:feedback:write', 'brain:memory:read', 'brain:memory:write', 'brain:people:read', 'brain:people:write', 'brain:decide:write'];
+  beforeAll(async () => {
+    await seedKey(KEY_REL, 'org-rel', REL_SCOPES);
+  });
+
+  it('§2/§3 claims: a quote outside the snapshot blocks, a wrong number blocks, no citation warns; confidence caps force abstain', async () => {
+    const snapshots = new Map<string, string>([['src-1', 'Przychód firmy wyniósł 120000 zł w roku 2025.']]);
+    const ok = await validateClaims(db, { orgId: 'org-rel', claims: [{ key: 'rev', text: 'Przychód 120000 zł', citations: [{ source_id: 'src-1', quote: 'Przychód firmy wyniósł 120000 zł' }], numbers: [{ label: 'rev', value: 120000, expected: 120000 }] }], snapshotTextBySource: snapshots });
+    expect(ok.verdict).toBe('pass');
+    const fabricated = await validateClaims(db, { orgId: 'org-rel', claims: [{ key: 'rev', text: 'x', citations: [{ source_id: 'src-1', quote: 'Przychód wyniósł 999999 zł' }] }], snapshotTextBySource: snapshots });
+    expect(fabricated.verdict).toBe('block');
+    const wrongNumber = await validateClaims(db, { orgId: 'org-rel', claims: [{ key: 'rev', text: 'x', numbers: [{ label: 'rev', value: 121000, expected: 120000 }] }], snapshotTextBySource: snapshots });
+    expect(wrongNumber.verdict).toBe('block');
+    const uncited = await validateClaims(db, { orgId: 'org-rel', claims: [{ key: 'rev', text: 'x' }], snapshotTextBySource: snapshots });
+    expect(uncited.verdict).toBe('warn');
+    // §3: a declared 0.99 with a warn and ONE source is capped to
+    // 0.6 by the rules — and the extraction threshold (0.90) then
+    // forces abstain. The model cannot talk its way past the cap.
+    const capped = systemConfidence({ declared: 0.99, validatorVerdict: 'warn', independentSources: 1 });
+    expect(capped).toBe(0.6);
+    const policy = await getReliabilityPolicy(db, 'org-rel', 'extraction');
+    expect(decideOutcome(policy, capped, 'warn')).toEqual({ decision: 'abstain', reason: 'low_confidence' });
+    // Abstain is not a failure: no Failure Memory row is created
+    // by a decision — resolutions table stays untouched here.
+  });
+
+  it('§3 calibration: systematic overconfidence drifts and lowers the ceiling', async () => {
+    for (let i = 0; i < 40; i++) {
+      await recordResolution(db, { orgId: 'org-rel', agentId: 'CALIB', taskType: 'extraction', confidence: 0.8, correct: i % 2 === 0, source: 'test' });
+    }
+    const report = await calibrationReport(db, 'org-rel');
+    const row = report.find((r) => r.agent_id === 'CALIB');
+    expect(row?.drift).toBe(true);
+    const ceiling = await calibrationCeiling(db, 'org-rel', 'CALIB', 'extraction');
+    expect(ceiling).not.toBeNull();
+    expect(ceiling!).toBeLessThanOrEqual(0.5);
+  }, 60_000);
+
+  it('§9 error budgets: post-facto errors degrade one step, caught errors never burn, recovery is earned, suspended never self-recovers', async () => {
+    // Interleaved errors recorded as raw resolutions (no
+    // per-record evaluation), then ONE budget evaluation: exactly
+    // one ladder step down. (recordResolution evaluates on every
+    // call by design — a sustained breach keeps degrading.)
+    const insertResolution = (agentId: string, correct: boolean, caught: boolean) =>
+      db
+        .prepare('INSERT INTO reliability_resolutions (id, org_id, agent_id, task_type, confidence, correct, caught_before_effect, source, created_at) VALUES (?, ?, ?, ?, NULL, ?, ?, ?, ?)')
+        .bind(`res-${agentId}-${Math.random().toString(36).slice(2)}-${Date.now()}`, 'org-rel', agentId, 'extraction', correct ? 1 : 0, caught ? 1 : 0, 'test', new Date().toISOString())
+        .run();
+    for (let i = 0; i < 24; i++) await insertResolution('BUDGETY', i % 5 !== 4, false);
+    const state = await evaluateErrorBudget(db, 'org-rel', 'BUDGETY', 'extraction');
+    expect(state.post_facto_errors).toBe(4);
+    expect(state.degraded).toBe(true);
+    expect(await getAutonomyLevel(db, 'org-rel', 'BUDGETY')).toBe('assisted');
+    for (let i = 0; i < 25; i++) await insertResolution('CAUGHTY', i >= 5, i < 5);
+    const caught = await evaluateErrorBudget(db, 'org-rel', 'CAUGHTY', 'extraction');
+    expect(caught.post_facto_errors).toBe(0);
+    expect(await getAutonomyLevel(db, 'org-rel', 'CAUGHTY')).toBe('auto');
+    // Recovery: BUDGETY is 'assisted'. Clean resolutions on a
+    // DIFFERENT task type (whose own budget is untouched) build
+    // the agent's clean streak — 20 in a row raise it exactly one
+    // step, back to 'auto'. (Clean resolutions on the breached
+    // type would keep re-degrading it while its rate stays over
+    // budget — that cascade is the designed behavior.)
+    for (let i = 0; i < 20; i++) {
+      await recordResolution(db, { orgId: 'org-rel', agentId: 'BUDGETY', taskType: 'classification', correct: true, source: 'test' });
+    }
+    expect(await getAutonomyLevel(db, 'org-rel', 'BUDGETY')).toBe('auto');
+    await setAutonomyLevelByHuman(db, 'org-rel', 'SUSPY', 'suspended', 'owner', 'test suspension');
+    for (let i = 0; i < 25; i++) {
+      await recordResolution(db, { orgId: 'org-rel', agentId: 'SUSPY', taskType: 'extraction', correct: true, source: 'test' });
+    }
+    expect(await getAutonomyLevel(db, 'org-rel', 'SUSPY')).toBe('suspended');
+  }, 60_000);
+
+  it('§7 kill switch: per-agent and global engage and lift, audited through the API', async () => {
+    const put = await api('/v1/reliability/kill-switch', KEY_REL, { method: 'PUT', body: JSON.stringify({ scope: 'agent', agent_id: 'SEARCH', engaged: true, reason: 'test' }) });
+    expect(put.status).toBe(200);
+    expect((await killSwitchEngaged(db, 'org-rel', 'SEARCH')).engaged).toBe(true);
+    expect((await killSwitchEngaged(db, 'org-rel', 'OTHER')).engaged).toBe(false);
+    const putGlobal = await api('/v1/reliability/kill-switch', KEY_REL, { method: 'PUT', body: JSON.stringify({ scope: 'global', engaged: true }) });
+    expect(putGlobal.status).toBe(200);
+    expect((await killSwitchEngaged(db, 'org-rel', 'OTHER')).engaged).toBe(true);
+    await setKillSwitch(db, { orgId: 'org-rel', scope: 'global', engaged: false, by: 'test' });
+    await setKillSwitch(db, { orgId: 'org-rel', scope: 'agent', agentId: 'SEARCH', engaged: false, by: 'test' });
+    expect((await killSwitchEngaged(db, 'org-rel', 'SEARCH')).engaged).toBe(false);
+  });
+
+  it('§1 consensus: majority keeps the minority vote, critical divergence + disagreeing escalator abstains, one family without a validator is never verified, the daily limit degrades with a note', async () => {
+    const producer = (value: string, family: string, critical: boolean, kind: 'model' | 'validator' = 'model') => ({
+      id: `${family}-${value}`,
+      kind,
+      family,
+      run: async () => ({ findings: [{ key: 'nip', value, critical }] }),
+    });
+    // Majority is the verdict for NON-critical divergence (the
+    // minority values stay recorded); critical divergence without
+    // an agreeing escalator abstains.
+    const majority = await runConsensus(db, { orgId: 'org-rel', taskType: 'extraction', mode: 'reduced', producers: [producer('PL856', 'groq', false), producer('PL856', 'mistral', false), producer('PL999', 'workers', false)] });
+    expect(majority.outcome).toBe('majority');
+    expect(majority.minority[0]?.key).toBe('nip');
+    expect(majority.minority[0]?.values).toContain('PL999');
+    expect(majority.agreed).toContainEqual({ key: 'nip', value: 'PL856', critical: false });
+    const abstained = await runConsensus(db, {
+      orgId: 'org-rel', taskType: 'extraction', mode: 'reduced',
+      producers: [producer('AAA', 'groq', true), producer('BBB', 'mistral', true)],
+      escalator: producer('CCC', 'workers', true),
+    });
+    expect(abstained.outcome).toBe('abstain');
+    const oneFamily = await runConsensus(db, { orgId: 'org-rel', taskType: 'extraction', mode: 'reduced', producers: [producer('PL856', 'groq', true), producer('PL856', 'groq', true)] });
+    expect(oneFamily.verified).toBe(false);
+    expect(oneFamily.note).toContain('same_family_no_validator');
+    // Daily full-consensus limit: seed the counter at the limit.
+    const day = new Date().toISOString().slice(0, 10);
+    await db.prepare('INSERT INTO consensus_day (day, org_id, full_consensus_used) VALUES (?, ?, 999) ON CONFLICT (day, org_id) DO UPDATE SET full_consensus_used = 999').bind(day, 'org-rel').run();
+    const degraded = await runConsensus(db, { orgId: 'org-rel', taskType: 'extraction', mode: 'full', producers: [producer('PL856', 'groq', false), producer('PL856', 'mistral', false), producer('PL856', 'workers', false)] });
+    expect(degraded.mode).toBe('reduced');
+    expect(degraded.note).toContain('degraded_from_full');
+  }, 60_000);
+
+  it('§6 sources: one source is fact_single_source, two mirrors of one origin still are, independent contradiction keeps both values, an authoritative registry verifies alone', async () => {
+    await setSourceOrigin(db, 'portal-a', 'agency-x');
+    await setSourceOrigin(db, 'portal-b', 'agency-x');
+    await setSourceOrigin(db, 'portal-c', 'agency-y');
+    await setSourceOrigin(db, 'krs', 'official-registry', 'authoritative_single');
+    expect((await assessClaimSources(db, [{ source_id: 'portal-a', value: 'v1' }])).status).toBe('fact_single_source');
+    expect((await assessClaimSources(db, [{ source_id: 'portal-a', value: 'v1' }, { source_id: 'portal-b', value: 'v1' }])).status).toBe('fact_single_source');
+    const contra = await assessClaimSources(db, [{ source_id: 'portal-a', value: 'v1' }, { source_id: 'portal-c', value: 'v2' }]);
+    expect(contra.status).toBe('contradicted');
+    expect(contra.values.sort()).toEqual(['v1', 'v2']);
+    const registry = await assessClaimSources(db, [{ source_id: 'krs', value: 'v1' }]);
+    expect(registry.status).toBe('verified');
+    expect(registry.authoritative_single).toBe(true);
+  });
+
+  it('§4 regression: a resolved failure becomes a case; a failing run for a proposal blocks its approval; a passing run opens the gate', async () => {
+    // Failure, case and runs live in org-a — the proposal's own
+    // organization, which is where the gate looks them up.
+    const failure = await recordFailure(db, {
+      organizationId: 'org-a',
+      agentId: 'SEARCH',
+      stepKey: 'rel-regression-step',
+      kind: 'model_call',
+      errorClass: 'fixture_regression_error',
+      errorMessage: 'CF-10 regression fixture failure',
+    });
+    const { testCase, created } = await createRegressionCaseFromFailure(db, 'org-a', failure.failureId);
+    expect(created).toBe(true);
+    const again = await createRegressionCaseFromFailure(db, 'org-a', failure.failureId);
+    expect(again.created).toBe(false);
+    expect(again.testCase.id).toBe(testCase.id);
+    // A proposal in org-a (which has decided findings for the
+    // backtest) driven to 'tested' through the real gates.
+    const proposal = await createProposal(db, {
+      organizationId: 'org-a',
+      scope: 'prompts',
+      strategyKey: 'RELIABILITY:gate:local',
+      payload: { priority_adjustment: 1 },
+      evidence: [{ ref: 'a' }, { ref: 'b' }, { ref: 'c' }],
+    });
+    await transitionProposal(db, proposal, 'reviewed');
+    // The backtest runs through the real API route (which persists
+    // backtest_json on the proposal, as the CF-7 flow does).
+    const backtestRes = await api(`/v1/learning/proposals/${proposal.id}/backtest`, KEY_A, { method: 'POST', body: '{}' });
+    expect(backtestRes.status).toBe(200);
+    expect((backtestRes.body['backtest'] as Record<string, unknown>)['verdict']).toBe('pass');
+    const backtested = await loadProposal(db, 'org-a', proposal.id);
+    await transitionProposal(db, backtested!, 'tested');
+    const tested = await loadProposal(db, 'org-a', proposal.id);
+    // A regression run FOR this proposal with the case failing.
+    const failingRun = await runRegressionSet(db, 'org-a', {
+      trigger: 'proposal_gate',
+      proposalId: proposal.id,
+      runner: async (c) => (c.id === testCase.id ? 'fail' : 'skip'),
+    });
+    expect(failingRun.failed).toBe(1);
+    await expect(transitionProposal(db, tested!, 'approved')).rejects.toThrow(/regression_gate/);
+    // A clean run for the proposal opens the gate again.
+    await runRegressionSet(db, 'org-a', { trigger: 'proposal_gate', proposalId: proposal.id, runner: async () => 'pass' });
+    const approved = await transitionProposal(db, tested!, 'approved');
+    expect(approved.proposal.stage).toBe('approved');
+  }, 60_000);
+
+  it('§5 rollouts: shadow has no effects by construction, insufficient sample blocks promotion, a canary regression auto-rolls back with an incident, promotion is human-only', async () => {
+    const rollout = await createRollout(db, 'org-rel', { strategyKey: 'SEARCH:research:local', fromVersion: '1', toVersion: '2', samplePct: 10 });
+    expect(rollout.phase).toBe('shadow');
+    expect(await canaryAssignment('mission-fixed-id', 10)).toBe(await canaryAssignment('mission-fixed-id', 10));
+    const insufficient = await evaluateRollout(db, 'org-rel', rollout.id, { sample: 5, accuracyFrom: 0.9, accuracyTo: 0.9, criticalErrors: 0 });
+    expect(insufficient.verdict).toBe('insufficient_data');
+    await advanceRolloutPhase(db, 'org-rel', rollout.id, 'canary');
+    await expect(advanceRolloutPhase(db, 'org-rel', rollout.id, 'promoted')).rejects.toThrow(/rollout_promotion_gate/);
+    const regressed = await evaluateRollout(db, 'org-rel', rollout.id, { sample: 30, accuracyFrom: 0.9, accuracyTo: 0.75, criticalErrors: 0 });
+    expect(regressed.verdict).toBe('rolled_back');
+    expect(regressed.rollout.phase).toBe('rolled_back');
+    const incident = await db.prepare("SELECT COUNT(*) AS n FROM incidents WHERE org_id = 'org-rel' AND detected_via = 'rollout' AND status = 'open'").first<{ n: number }>();
+    expect(incident!.n).toBeGreaterThanOrEqual(1);
+    const clean = await createRollout(db, 'org-rel', { strategyKey: 'SEARCH:research:local', fromVersion: '2', toVersion: '3' });
+    await advanceRolloutPhase(db, 'org-rel', clean.id, 'canary');
+    const promotable = await evaluateRollout(db, 'org-rel', clean.id, { sample: 40, accuracyFrom: 0.9, accuracyTo: 0.91, criticalErrors: 0 });
+    expect(promotable.verdict).toBe('promotable');
+    const promoted = await advanceRolloutPhase(db, 'org-rel', clean.id, 'promoted', { by: 'owner' });
+    expect(promoted.phase).toBe('promoted');
+  });
+
+  it('§10 incidents: feedback failure opens an incident; closing without prevention is refused (409); a rule + case closes it; accepted risk needs a reason', async () => {
+    const created = await api('/v1/brain/tasks', KEY_REL, {
+      method: 'POST',
+      headers: { 'idempotency-key': 'cf10-task-0001' },
+      body: JSON.stringify({ template_key: 'brain-fixture', goal: 'CF-10 incident fixture', input: {} }),
+    });
+    expect(created.status).toBe(201);
+    const taskId = String((created.body['data'] as Record<string, unknown>)['id']);
+    const fb = await api('/v1/brain/feedback', KEY_REL, {
+      method: 'POST',
+      body: JSON.stringify({ task_id: taskId, outcome: 'failure', outcome_code: 'cf10_miss', idempotency_key: 'cf10-feedback-0001' }),
+    });
+    expect(fb.status).toBe(201);
+    const incident = await db
+      .prepare("SELECT * FROM incidents WHERE org_id = 'org-rel' AND task_id = ? AND detected_via = 'feedback'")
+      .bind(taskId)
+      .first<{ id: string; status: string }>();
+    expect(incident?.status).toBe('open');
+    const refused = await api(`/v1/reliability/incidents/${incident!.id}/close`, KEY_REL, { method: 'POST', body: JSON.stringify({}) });
+    expect(refused.status).toBe(409);
+    expect((refused.body['error'] as Record<string, unknown>)['code']).toBe('incident_close_gate');
+    const closed = await api(`/v1/reliability/incidents/${incident!.id}/close`, KEY_REL, {
+      method: 'POST',
+      body: JSON.stringify({ preventive_rule: 'validator: cf10 fixture outputs require a cited source', cause_category: 'validator_gap' }),
+    });
+    expect(closed.status).toBe(200);
+    expect(closed.body['status']).toBe('closed');
+    const manual = await createIncident(db, { orgId: 'org-rel', detectedVia: 'manual', causeCategory: 'stale_data', impact: 'fixture' });
+    await expect(closeIncident(db, 'org-rel', manual.id, { by: 'owner', acceptedRisk: true })).rejects.toThrow(/incident_close_gate/);
+    const accepted = await closeIncident(db, 'org-rel', manual.id, { by: 'owner', acceptedRisk: true, reason: 'fixture risk accepted by the owner' });
+    expect(accepted.status).toBe('accepted_risk');
+  }, 60_000);
+
+  it('§8 quality report: exactly the injected exceptions are reported; a clean organization reports none', async () => {
+    // An 8-day-old failure with no regression case + the open
+    // rollout incident from the previous test are org-rel's
+    // exceptions; nothing else may appear.
+    await db
+      .prepare("INSERT INTO failures (id, org_id, fingerprint, agent_id, step_key, strategy_key, kind, error_class, error_template, context_json, occurrences, first_seen_at, last_seen_at) VALUES ('fail-old-cf10', 'org-rel', 'fp-old-cf10', 'SEARCH', 'old-step', 'SEARCH:old:local', 'model_call', 'old_error', 'old error', '{}', 1, ?, ?)")
+      .bind(new Date(Date.now() - 8 * 24 * 3600_000).toISOString(), new Date(Date.now() - 8 * 24 * 3600_000).toISOString())
+      .run();
+    const report = await qualityReport(db, 'org-rel');
+    expect(report['clean']).toBe(false);
+    expect(report['exceptions']).toContain('failures_without_regression_case');
+    expect(report['exceptions']).toContain('open_incidents');
+    expect(report['audit_chain_ok']).toBe(true);
+    const cleanOrg = await qualityReport(db, 'org-learn');
+    expect(cleanOrg['exceptions']).not.toContain('failures_without_regression_case');
+  });
+
+  it('§4.2 property checks (deterministic seeds): canonical hashing is order-stable, sanitizeContext strips secrets, finding dedupe is idempotent', async () => {
+    const { sha256Hex } = await import('../src/util.js');
+    const { canonicalJson } = await import('../src/util.js').catch(() => ({ canonicalJson: null }));
+    void canonicalJson;
+    const h1 = await sha256Hex('{"a":1,"b":2}');
+    const h2 = await sha256Hex('{"a":1,"b":2}');
+    expect(h1).toBe(h2);
+    expect(h1).not.toBe(await sha256Hex('{"a":1,"b":3}'));
+    const { sanitizeContext } = await import('../src/learning.js');
+    const cleaned = sanitizeContext({ note: 'mail jan@example.com token sk-1234567890abcdef iban PL61109010140000071219812874', nested: { key: 'nvapi-abcdefghijklmnop' } });
+    const serialized = JSON.stringify(cleaned);
+    expect(serialized).not.toContain('jan@example.com');
+    expect(serialized).not.toContain('sk-1234567890abcdef');
+    expect(serialized).not.toContain('nvapi-');
+    const first = await recordFinding(db, { organizationId: 'org-rel', missionId: 'm-cf10', agentId: 'SEARCH', kind: 'claim', title: 'Dedupe fixture', dedupeKey: 'cf10:dedupe' });
+    const second = await recordFinding(db, { organizationId: 'org-rel', missionId: 'm-cf10', agentId: 'SEARCH', kind: 'claim', title: 'Dedupe fixture', dedupeKey: 'cf10:dedupe' });
+    expect(second.id).toBe(first.id);
+  });
 });

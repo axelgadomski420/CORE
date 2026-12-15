@@ -1880,3 +1880,25 @@ where they name Gemini in the chain.
   budget, every item source-tagged, sensitive facts excluded,
   findings deduplicated across sections. Mission Control shows
   the latest cycle.
+
+## 18. What CF-19 and the CF-10 wiring built (2026-12-15)
+
+CF-19 (LUMEN ULTIMATE + Voice Presence): the PWA's own named
+style and a persistent voice dock on every view — conversation
+never covers the application. Deterministic Polish voice commands
+(wake word, call intent, view switching, live balance/approvals/
+learning answers) precede a normal chat turn. The owner voice
+profile recognizes by idiolect from STT transcripts (migration
+0022; transcripts only, never audio); voice biometrics are
+`unconfigured` — no connected free provider has a speaker-
+embedding model, and the API states this in `biometric_status`.
+
+CF-10 wiring (on top of the pushed 0017–0019 foundation):
+`src/incidents.ts` — regression cases from resolved failures,
+the regression set + proposal approval gate, incidents with a
+hard close rule, shadow→canary rollouts with automatic rollback
+and human-only promotion, and the quality exceptions report.
+Seams: kill switch + autonomy ladder gate every mission model
+step; Brain failure feedback opens incidents and burns error
+budget; DREAMS gains the `quality` section; `/v1/reliability/*`
+API + the admin reliability card. Suite: 192/192.

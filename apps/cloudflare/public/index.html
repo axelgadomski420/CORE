@@ -252,11 +252,42 @@
     </div>
     <div class="card">
       <b>Optymalizator LLM — pule, limity, koszty</b>
-      <p class="meta">Stan z modułu llmOptimizer: co się kończy (zużycie darmowych pul dziś), ile kosztują wywołania płatne wobec budżetu, aktywność agentów i ostatnie błędy. Router pomija pulę po osiągnięciu 90% limitu i na 5 minut po błędach 429/5xx (cooldown).</p>
+      <p class="meta">Stan z modułu llmOptimizer: co się kończy (zużycie darmowych pul dziś), ile kosztują wywołania płatne wobec budżetu, aktywność agentów i ostatnie błędy. Router pomija pulę po osiągnięciu 90% jej dziennego limitu; cooldown (bezpiecznik) otwiera się dopiero po serii błędów infrastruktury 5xx/timeout — pojedynczy limit 429 to tylko przełączenie w obrębie tury.</p>
       <div id="llmOptimizerBox" class="meta">—</div>
+    </div>
+    <div class="card">
+      <b>Profil głosowy właściciela (CF-19)</b>
+      <p class="meta">CORE rozpoznaje Twój sposób mówienia i język z odcisku idiolektu budowanego z transkryptów STT (bez zapisu dźwięku). Weryfikacja biometryczna po głosie: <b>unconfigured</b> — żaden podłączony darmowy dostawca nie udostępnia modelu speaker-embedding. Zapisz próbki: podyktuj trzy zdania o tym, jak pracujesz, przyciskiem doku głosowego albo wpisz je poniżej jako tekst próbek.</p>
+      <div id="voiceProfileBox" class="meta">—</div>
+      <label>Próbki głosu (transkrypty, po jednej w linii)
+        <textarea id="voiceSamples" rows="3" placeholder="np. Core, pokaż mi co czeka dziś na akceptację w firmie"></textarea>
+      </label>
+      <div class="row">
+        <button class="act" id="btnVoiceEnroll">Zapisz próbki</button>
+        <span class="meta" id="voiceProfileMsg"></span>
+      </div>
+    </div>
+    <div class="card">
+      <b>Niezawodność CF-10 — jakość, incydenty, regresje</b>
+      <p class="meta">Warstwa niezawodności: integralność łańcucha audytu, dryf kalibracji, błędy bez przypadku regresyjnego, obniżone poziomy autonomii, otwarte incydenty i stan kill switcha. Incydentu nie da się zamknąć bez reguły zapobiegawczej albo świadomej akceptacji ryzyka.</p>
+      <div id="reliabilityBox" class="meta">—</div>
+      <div class="row">
+        <button class="act" id="btnKillGlobal">Kill switch: włącz globalny</button>
+        <button class="act" id="btnKillGlobalOff">Kill switch: wyłącz globalny</button>
+        <button class="act" id="btnRegressionRun">Uruchom zestaw regresyjny</button>
+        <span class="meta" id="reliabilityMsg"></span>
+      </div>
     </div>
   </section>
 </main>
+<div id="voiceDock" data-state="idle" role="region" aria-label="Dok głosowy CORE">
+  <button id="dockOrb" aria-label="Mów do CORE"><span class="halo"></span><span class="orb-core"></span></button>
+  <div class="dock-text">
+    <div id="dockLine">Dotknij kuli i mów — np. „CORE, ile mam minut?" albo „pokaż misje". Aplikacja zostaje widoczna.</div>
+    <div id="dockSub" class="meta">dok głosowy LUMEN ULTIMATE · rozmowa bez zakrywania aplikacji</div>
+  </div>
+  <button id="dockStop" class="act" hidden>Przerwij</button>
+</div>
 <script src="/app.js" defer></script>
 </body>
 </html>

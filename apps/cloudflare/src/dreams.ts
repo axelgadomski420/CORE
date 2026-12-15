@@ -10,6 +10,7 @@ import { getPushConfig } from './push.js';
 import { PROPOSAL_EVIDENCE_THRESHOLD } from './learning.js';
 import { runRetention } from './retention.js';
 import { scanNumberRenewals } from './numbers.js';
+import { qualityReport } from './incidents.js';
 import { getWriteBudget } from './governor.js';
 import type { Env } from './providers.js';
 
@@ -69,6 +70,12 @@ export const DREAM_SECTIONS = [
   // only after link-by-link verification, with the head hash
   // retained in audit_archive_segments).
   'retention',
+  // CF-10 (§8): quality — the nightly self-check. Exceptions and
+  // counts only: audit-chain integrity, calibration drift,
+  // failures older than 7 days without a regression case,
+  // lowered autonomy levels, open incidents. A clean night
+  // reports no items at all.
+  'quality',
 ] as const;
 export type DreamSection = (typeof DREAM_SECTIONS)[number];
 
@@ -713,6 +720,50 @@ async function sectionNumbers(ctx: SectionCtx): Promise<SectionResult> {
   };
 }
 
+/** CF-10 (§8): the nightly quality self-check — exceptions only.
+ * One dream item (an audit_exception) names every exception class
+ * with its offenders; a clean organization produces none. The
+ * section never breaks the run: its own failure settles as a
+ * failed section, like any other. */
+async function sectionQuality(ctx: SectionCtx): Promise<SectionResult> {
+  const { db, organizationId, run } = ctx;
+  try {
+    const report = await qualityReport(db, organizationId);
+    const exceptions = report['exceptions'] as string[];
+    let created = 0;
+    if (exceptions.length > 0) {
+      const titles: Record<string, string> = {
+        audit_chain_broken: 'Łańcuch audytu NIE przechodzi weryfikacji',
+        calibration_drift: 'Dryf kalibracji pewności u agentów',
+        failures_without_regression_case: 'Błędy starsze niż 7 dni bez przypadku regresyjnego',
+        open_incidents: 'Otwarte incydenty niezawodności',
+      };
+      if (
+        await insertDreamItem(db, {
+          organizationId,
+          runId: run.id,
+          kind: 'audit_exception',
+          title: `Wyjątki jakości CF-10: ${exceptions.map((e) => titles[e] ?? e).join('; ')}`,
+          detail: { exceptions, report },
+          evidence: [],
+        })
+      ) {
+        created++;
+      }
+    }
+    return {
+      status: 'ok',
+      proposals_created: 0,
+      exceptions: exceptions.length,
+      items_created: created,
+      clean: report['clean'],
+      open_incidents: report['open_incidents'],
+    };
+  } catch (e) {
+    return { status: 'failed', error: e instanceof Error ? e.message : String(e), proposals_created: 0 };
+  }
+}
+
 const SECTION_FNS: Record<DreamSection, (ctx: SectionCtx) => Promise<SectionResult>> = {
   memory: sectionMemory,
   people: sectionPeople,
@@ -724,6 +775,7 @@ const SECTION_FNS: Record<DreamSection, (ctx: SectionCtx) => Promise<SectionResu
   alerts: sectionAlerts,
   numbers: sectionNumbers,
   retention: sectionRetention,
+  quality: sectionQuality,
 };
 
 // ------------------------------------------------------------ run lifecycle

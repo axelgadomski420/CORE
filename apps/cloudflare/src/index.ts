@@ -114,6 +114,9 @@ import {
   zadarmaConfigured,
 } from './numbers.js';
 import { submitAdminPrompt, listAdminPrompts, decideAdminPrompt } from './admin.js';
+import { enrollVoiceProfile, getVoiceProfile, recognizeSpeaker, voiceProfileDto } from './voice-profile.js';
+import { closeIncident, createIncident, qualityReport, runRegressionSet } from './incidents.js';
+import { calibrationReport, killSwitchEngaged, recordResolution, setKillSwitch, validateClaims, type ClaimInput } from './reliability.js';
 import { setZadarmaCredentials, clearZadarmaCredentials, zadarmaCredentialStatus } from './vault.js';
 import { optimizerAdminView } from './llm-optimizer.js';
 import { chatProviderStatus } from './core-models.js';
@@ -1452,6 +1455,133 @@ async function handleFetch(req: Request, env: Env, ctx?: ExecutionContext): Prom
     // integration -> the named empty state telephony_unconfigured;
     // the browser never pretends to run calls (24/7 telephony is a
     // SIP bridge on the integration side — owner's PWA prompt).
+    // CF-19: the owner voice profile (idiolect fingerprint;
+    // biometrics honestly unconfigured).
+    if (path === '/v1/core/voice-profile' && method === 'GET') {
+      const { key } = await requireBrain(env, req, 'core:read');
+      return json(voiceProfileDto(await getVoiceProfile(db, key.organizationId)));
+    }
+    if (path === '/v1/core/voice-profile/enroll' && method === 'POST') {
+      const { key } = await requireBrain(env, req, 'core:write');
+      const body = (await req.json().catch(() => ({}))) as Record<string, unknown>;
+      const transcripts = Array.isArray(body['transcripts']) ? (body['transcripts'] as unknown[]).map((t) => String(t ?? '')) : [];
+      if (transcripts.filter((t) => t.trim()).length === 0) throw new HttpError(400, 'validation_error', 'transcripts: at least one dictated phrase transcript is required');
+      const row = await enrollVoiceProfile(db, key.organizationId, {
+        transcripts,
+        ...(typeof body['display_name'] === 'string' ? { displayName: body['display_name'] } : {}),
+        ...(typeof body['language'] === 'string' ? { language: body['language'] } : {}),
+      });
+      await appendAudit(db, { organizationId: key.organizationId, actorType: 'api_key', action: 'core.voice_profile_enrolled', entityType: 'voice_profile', entityId: key.organizationId, metadata: { samples: row.samples, mode: 'idiolect', actor_key_id: key.keyId } });
+      return json(voiceProfileDto(row));
+    }
+    if (path === '/v1/core/voice-profile/recognize' && method === 'POST') {
+      const { key } = await requireBrain(env, req, 'core:write');
+      const body = (await req.json().catch(() => ({}))) as Record<string, unknown>;
+      const transcript = typeof body['transcript'] === 'string' ? body['transcript'] : '';
+      return json(await recognizeSpeaker(db, key.organizationId, transcript));
+    }
+    // CF-10: the reliability layer's API (design CF-10 §4/§7/§8/
+    // §9/§10) — summary, kill switch, resolutions, incidents,
+    // regression set, claim verification.
+    if (path === '/v1/reliability/summary' && method === 'GET') {
+      const { key } = await requireBrain(env, req, 'core:read');
+      const [quality, calibration] = await Promise.all([qualityReport(db, key.organizationId), calibrationReport(db, key.organizationId)]);
+      const kill = await killSwitchEngaged(db, key.organizationId);
+      return json({ generated_at: new Date().toISOString(), quality, calibration, kill_switch: kill });
+    }
+    if (path === '/v1/reliability/kill-switch' && method === 'PUT') {
+      const { key } = await requireBrain(env, req, 'core:write');
+      const body = (await req.json().catch(() => ({}))) as Record<string, unknown>;
+      const scope = body['scope'] === 'agent' ? 'agent' : 'global';
+      if (typeof body['engaged'] !== 'boolean') throw new HttpError(400, 'validation_error', 'engaged (boolean) is required');
+      await setKillSwitch(db, {
+        orgId: key.organizationId,
+        scope,
+        ...(typeof body['agent_id'] === 'string' ? { agentId: body['agent_id'] } : {}),
+        engaged: body['engaged'],
+        by: key.keyId,
+        ...(typeof body['reason'] === 'string' ? { reason: body['reason'] } : {}),
+      });
+      return json({ ok: true, kill_switch: await killSwitchEngaged(db, key.organizationId, typeof body['agent_id'] === 'string' ? body['agent_id'] : undefined) });
+    }
+    if (path === '/v1/reliability/resolutions' && method === 'POST') {
+      const { key } = await requireBrain(env, req, 'core:write');
+      const body = (await req.json().catch(() => ({}))) as Record<string, unknown>;
+      if (typeof body['agent_id'] !== 'string' || typeof body['task_type'] !== 'string' || typeof body['correct'] !== 'boolean') {
+        throw new HttpError(400, 'validation_error', 'agent_id, task_type and correct (boolean) are required');
+      }
+      const result = await recordResolution(db, {
+        orgId: key.organizationId,
+        agentId: body['agent_id'],
+        taskType: body['task_type'],
+        correct: body['correct'],
+        ...(typeof body['confidence'] === 'number' ? { confidence: body['confidence'] } : {}),
+        ...(typeof body['caught_before_effect'] === 'boolean' ? { caughtBeforeEffect: body['caught_before_effect'] } : {}),
+      });
+      return json({ ok: true, budget: result.budget });
+    }
+    if (path === '/v1/reliability/incidents' && method === 'POST') {
+      const { key } = await requireBrain(env, req, 'core:write');
+      const body = (await req.json().catch(() => ({}))) as Record<string, unknown>;
+      const incident = await createIncident(db, {
+        orgId: key.organizationId,
+        detectedVia: typeof body['detected_via'] === 'string' ? body['detected_via'] : 'manual',
+        ...(typeof body['task_id'] === 'string' ? { taskId: body['task_id'] } : {}),
+        ...(typeof body['finding_id'] === 'string' ? { findingId: body['finding_id'] } : {}),
+        ...(typeof body['cause_category'] === 'string' ? { causeCategory: body['cause_category'] } : {}),
+        ...(typeof body['impact'] === 'string' ? { impact: body['impact'] } : {}),
+      });
+      return json(incident, 201);
+    }
+    const incidentCloseMatch = path.match(/^\/v1\/reliability\/incidents\/([^/]+)\/close$/);
+    if (incidentCloseMatch && method === 'POST') {
+      const { key } = await requireBrain(env, req, 'core:write');
+      const body = (await req.json().catch(() => ({}))) as Record<string, unknown>;
+      try {
+        const incident = await closeIncident(db, key.organizationId, incidentCloseMatch[1]!, {
+          by: key.keyId,
+          ...(typeof body['preventive_rule'] === 'string' ? { preventiveRule: body['preventive_rule'] } : {}),
+          ...(typeof body['regression_case_id'] === 'string' ? { regressionCaseId: body['regression_case_id'] } : {}),
+          ...(typeof body['cause_category'] === 'string' ? { causeCategory: body['cause_category'] } : {}),
+          ...(body['accepted_risk'] === true ? { acceptedRisk: true } : {}),
+          ...(typeof body['reason'] === 'string' ? { reason: body['reason'] } : {}),
+        });
+        return json(incident);
+      } catch (e) {
+        if (e instanceof Error && e.message.startsWith('incident_close_gate')) throw new HttpError(409, 'incident_close_gate', e.message);
+        if (e instanceof Error && e.message.startsWith('incident_not_found')) throw new HttpError(404, 'incident_not_found', e.message);
+        throw e;
+      }
+    }
+    if (path === '/v1/reliability/regression' && method === 'GET') {
+      const { key } = await requireBrain(env, req, 'core:read');
+      const { results: cases } = await db
+        .prepare('SELECT id, failure_fingerprint, source_kind, status, created_at FROM regression_cases WHERE org_id = ? ORDER BY created_at DESC LIMIT 100')
+        .bind(key.organizationId)
+        .all();
+      const { results: runs } = await db
+        .prepare('SELECT id, trigger, proposal_id, total, passed, failed_cases_json, created_at FROM regression_runs WHERE org_id = ? ORDER BY created_at DESC LIMIT 20')
+        .bind(key.organizationId)
+        .all();
+      return json({ cases, runs });
+    }
+    if (path === '/v1/reliability/regression/run' && method === 'POST') {
+      const { key } = await requireBrain(env, req, 'core:write');
+      const body = (await req.json().catch(() => ({}))) as Record<string, unknown>;
+      const result = await runRegressionSet(db, key.organizationId, {
+        trigger: 'manual',
+        ...(typeof body['proposal_id'] === 'string' ? { proposalId: body['proposal_id'] } : {}),
+      });
+      return json(result);
+    }
+    if (path === '/v1/reliability/claims/verify' && method === 'POST') {
+      const { key } = await requireBrain(env, req, 'core:write');
+      const body = (await req.json().catch(() => ({}))) as Record<string, unknown>;
+      const claims = Array.isArray(body['claims']) ? (body['claims'] as ClaimInput[]) : [];
+      const snapshots = new Map<string, string>(Object.entries((body['snapshots'] as Record<string, string> | undefined) ?? {}));
+      const result = await validateClaims(db, { orgId: key.organizationId, claims, snapshotTextBySource: snapshots });
+      return json(result);
+    }
     if (path === '/v1/core/telephony' && method === 'GET') {
       const { key } = await requireBrain(env, req, 'core:read');
       const { results: tels } = await db

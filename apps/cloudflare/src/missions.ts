@@ -23,6 +23,7 @@ import {
   strategyKeyFor,
 } from './learning.js';
 import { runModelStep } from './models.js';
+import { actionClassOf, autonomyGate, getAutonomyLevel, killSwitchEngaged } from './reliability.js';
 import {
   extractFindingsFromStepOutput,
   listFindings,
@@ -640,6 +641,27 @@ async function executeModelStep(
   if (!contract || !contract.tools.includes('model')) {
     throw new Error(`agent ${step.agent_id} has no 'model' tool in its contract — a model step is a contract violation`);
   }
+  // CF-10 gates (§7 kill switch, §9 autonomy ladder): the kill
+  // switch is consulted before ANY model call; a suspended agent
+  // does not run; an assisted agent's critical step and a
+  // draft_only agent's step never proceed silently. The blocked
+  // shape matches the model-plane blocks below.
+  const kill = await killSwitchEngaged(db, mission.organization_id, step.agent_id);
+  if (kill.engaged) {
+    return { model_blocked: true, reason: 'kill_switch', scope: kill.scope, tier: (step.agent_tier as PyramidTier | null) ?? contract.pyramidTier };
+  }
+  const autonomyLevel = await getAutonomyLevel(db, mission.organization_id, step.agent_id);
+  const criticalStep = input['critical'] === true || actionClassOf(contract) === 'irreversible';
+  const gate = autonomyGate(autonomyLevel, criticalStep);
+  if (!gate.allowed) {
+    return { model_blocked: true, reason: gate.code ?? 'autonomy_suspended', autonomy_level: autonomyLevel, tier: (step.agent_tier as PyramidTier | null) ?? contract.pyramidTier };
+  }
+  if (gate.requires_approval && !gate.draft_only) {
+    return { model_blocked: true, reason: 'autonomy_requires_approval', autonomy_level: autonomyLevel, tier: (step.agent_tier as PyramidTier | null) ?? contract.pyramidTier };
+  }
+  // draft_only: the step RUNS, but its output is stamped as a
+  // draft below — it can never masquerade as an accepted result.
+  const forceDraftOnly = gate.draft_only;
   const dataClass = input['data_class'] === 'confidential' ? ('confidential' as const) : ('public' as const);
   const track = input['track'] === 'meta-muse' ? ('meta-muse' as const) : ('workers-ai' as const);
   // CF-8: a Brain task linked to a person record carries the flag in
@@ -699,6 +721,7 @@ async function executeModelStep(
   }
 
   const output: Record<string, unknown> = { ...(result.output ?? {}), tier };
+  if (forceDraftOnly) output['autonomy_draft_only'] = true;
   // Producer != verifier (design §4.7).
   if (input['verify'] === true && typeof result.text === 'string') {
     const verifierTier = escalateTier(tier);

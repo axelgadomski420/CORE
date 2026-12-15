@@ -101,6 +101,12 @@ export interface AgentContract {
   pyramidTier: PyramidTier;
   runtimeStatus: RuntimeStatus;
   canExecute: false;
+  /** CF-10 (§1/§7): whether this agent's critical outputs go
+   * through model consensus, and the reversibility class of its
+   * actions. Defaults are set by the contract factory; an agent
+   * cannot lower its own classification at runtime. */
+  consensus?: 'none' | 'reduced' | 'full';
+  actionClass?: 'reversible' | 'external_draft' | 'irreversible';
 }
 
 const ERROR_POLICY =
@@ -132,6 +138,12 @@ function contract(
     errorPolicy: ERROR_POLICY,
     successCriteria: ['every produced result is a finding with typed evidence and a rule dedupe_key'],
     canExecute: false,
+    // CF-10 defaults: coordinators' critical syntheses get reduced
+    // consensus; every agent's actions are reversible by default
+    // (canExecute is false platform-wide — classification matters
+    // for the autonomy gate, not for execution rights).
+    consensus: partial.pyramidTier === 'coordinator' ? 'reduced' : 'none',
+    actionClass: 'reversible',
     ...partial,
   };
 }

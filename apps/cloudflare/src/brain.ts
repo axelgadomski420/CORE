@@ -5,6 +5,8 @@ import { createMissionRecord, loadMission, loadSteps, missionDto } from './missi
 import { selectExecutor } from './executor.js';
 import { findingDto, listFindings } from './findings.js';
 import { recordExperience, recordFailure } from './learning.js';
+import { createIncident } from './incidents.js';
+import { recordResolution } from './reliability.js';
 import { addFact, loadPerson, SOURCE_PRECEDENCE, validateFactInput, type BrainApplicationRow } from './people.js';
 import type { Env } from './providers.js';
 
@@ -581,7 +583,7 @@ export async function submitFeedback(
   });
   let failureRecorded = false;
   if (outcome === 'failure') {
-    await recordFailure(db, {
+    const failure = await recordFailure(db, {
       organizationId: key.organizationId,
       agentId: 'BRAIN',
       stepKey: task.template_key,
@@ -591,6 +593,25 @@ export async function submitFeedback(
       missionId: task.mission_id,
     });
     failureRecorded = true;
+    // CF-10 (§9/§10): a post-facto failure is an INCIDENT (an
+    // organizational event, not just a technical failure) and a
+    // resolution that burns the agent's error budget — it passed
+    // every gate, so it was NOT caught before effect.
+    await createIncident(db, {
+      orgId: key.organizationId,
+      detectedVia: 'feedback',
+      taskId,
+      failureFingerprint: failure.fingerprint,
+      impact: typeof body['actual_result'] === 'string' ? (body['actual_result'] as string).slice(0, 500) : `Brain task '${task.template_key}' reported as failed by the application`,
+    }).catch(() => undefined);
+    await recordResolution(db, {
+      orgId: key.organizationId,
+      agentId: 'BRAIN',
+      taskType: task.template_key,
+      correct: false,
+      caughtBeforeEffect: false,
+      source: 'feedback',
+    }).catch(() => undefined);
   }
   await appendAudit(db, {
     organizationId: key.organizationId,

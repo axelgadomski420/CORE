@@ -731,3 +731,39 @@ context pack (brief → learn deltas → per-question retrieval →
 live counters, ~1600-token budget, source-tagged, sensitive
 facts excluded) used by both chat turn paths. Design:
 `../../docs/CF18_LEARN_CONTEXT_DESIGN.md`.
+
+## Reliability layer wired (CF-10) + LUMEN ULTIMATE voice presence (CF-19)
+
+CF-10 is no longer just the pushed foundation (migrations
+0017–0019, `reliability.ts`, `consensus.ts`): the wiring is built.
+`src/incidents.ts` adds regression cases born from resolved
+failures (deduped by fingerprint), a regression set whose default
+runner replays the anti-repeat gate, incidents with a hard close
+rule (no preventive rule / linked case / reasoned accepted-risk =
+refusal), and shadow→canary rollouts with automatic rollback on
+regression or a critical error (promotion is human-only).
+`qualityReport` folds chain verification, calibration drift,
+stale failures without cases, lowered autonomy and open incidents
+into one exceptions report. Seams: the mission step executor stops
+on the kill switch and applies the autonomy ladder before every
+model step (`draft_only` stamps its output); Brain `failure`
+feedback opens an incident and burns error budget; the learning
+proposal approval gate now also requires a clean regression run;
+DREAMS has an eleventh section, `quality`. API: `/v1/reliability/*`
+(summary, kill-switch, resolutions, incidents, regression,
+claims/verify); the admin PWA shows the reliability card. The chat
+sanitizer additionally strips provider-key prefixes (`nvapi-`,
+`AIza`, `sk-`, `ghp_`…) regardless of length.
+
+CF-19 gives the PWA its own named style (LUMEN ULTIMATE: the
+living brain-signal line, light typography, glass depth) and a
+voice dock pinned to the bottom of EVERY view — the app is never
+covered, conversation happens alongside the panels. Deterministic
+Polish commands (`src/voice-commands.ts`: wake word, call intent,
+view switching, balance / approvals / learning status spoken from
+live APIs) run before a normal chat turn. The owner voice profile
+(`src/voice-profile.ts`, migration 0022) recognizes the owner by
+idiolect — the fingerprint of how they speak, learned from STT
+transcripts only (audio is never stored). Voice BIOMETRICS stay
+`unconfigured`: no connected free provider offers a speaker-
+embedding model, and the API says so in `biometric_status`.

@@ -71,6 +71,10 @@ export function sanitizeContext(value: unknown, depth = 0): unknown {
       .replace(EMAIL_RE, '[email]')
       .replace(IBAN_RE, '[iban]')
       .replace(UUID_RE, '[uuid]')
+      // Provider API keys have distinctive prefixes and are often
+      // shorter than LONG_TOKEN_RE's 24 chars (CF-10 §4.2 property:
+      // no key pattern may survive sanitization).
+      .replace(/\b(?:nvapi-|AIza|ghp_|gho_|sk-|xai-)[A-Za-z0-9_-]{6,}\b/g, '[key]')
       .replace(LONG_TOKEN_RE, '[token]')
       .slice(0, 200);
   }
@@ -725,6 +729,17 @@ export async function transitionProposal(
     const backtest = proposal.backtest_json ? (JSON.parse(proposal.backtest_json) as BacktestResult) : null;
     if (!backtest || backtest.verdict !== 'pass') {
       throw new Error(`backtest_gate: approval requires a passing backtest (current: ${backtest?.verdict ?? 'none'})`);
+    }
+    // CF-10 (§4.1): the regression gate — when a regression run
+    // exists for this proposal and any case failed, approval is
+    // refused with the failing cases named. The gate is active
+    // only when such a run exists; it never invents a verdict.
+    const { regressionGateForProposal } = await import('./incidents.js');
+    const regression = await regressionGateForProposal(db, proposal.org_id, proposal.id);
+    if (regression.blocked) {
+      throw new Error(
+        `regression_gate: regression run ${regression.runId} has ${regression.failedCaseIds.length} failing case(s): ${regression.failedCaseIds.join(', ')}`,
+      );
     }
     // Design §4.6 pkt 5: a strategy with a critical error cost needs
     // an explicit human acknowledgement regardless of the backtest.
