@@ -1,15 +1,15 @@
-# RADAR — Cloudflare edition (Stages CF-1 + CF-2 + CF-3 + CF-4 + CF-5 + CF-6 + CF-7 + CF-8).
+# CORE — Cloudflare edition (Stages CF-1..CF-8 + CF-11 CORE; built under the former name RADAR).
 # Local development/testing only until the owner creates a Cloudflare
 # account: database_id below is a placeholder; `wrangler deploy` requires
 # a real D1 database id from the owner's account (see
 # docs/CLOUDFLARE_ARCHITECTURE.md and docs/runbooks/STAGING.md).
-name = "radar-cf"
+name = "core"
 main = "src/index.ts"
 compatibility_date = "2025-09-01"
 
 [[d1_databases]]
 binding = "DB"
-database_name = "radar-cf"
+database_name = "core"
 database_id = "00000000-0000-0000-0000-000000000000"
 migrations_dir = "migrations"
 
@@ -24,12 +24,23 @@ class_name = "RateLimiter"
 tag = "v1"
 new_sqlite_classes = ["RateLimiter"]
 
+# CF-11 CORE: one CoreBrainDO per conversation session (SQLite,
+# src/do/CoreBrainDO.ts) — the live session state; D1 keeps the
+# durable record.
+[[durable_objects.bindings]]
+name = "CORE_BRAIN"
+class_name = "CoreBrainDO"
+
+[[migrations]]
+tag = "v2"
+new_sqlite_classes = ["CoreBrainDO"]
+
 # CF-2 missions: one Workflow instance per mission (src/workflow.ts).
 # Free plan: 3,000 steps/day per account — the engine enforces the
 # same number from D1 (WORKFLOW_STEPS_DAILY_LIMIT below) so a mission
 # is refused honestly instead of dying inside the platform quota.
 [[workflows]]
-name = "radar-missions"
+name = "core-missions"
 binding = "MISSIONS_WORKFLOW"
 class_name = "MissionWorkflow"
 
@@ -41,7 +52,7 @@ class_name = "MissionWorkflow"
 # (named in docs/CLOUDFLARE_ARCHITECTURE.md, section 10).
 [[queues.producers]]
 binding = "PUSH_QUEUE"
-queue = "radar-push"
+queue = "core-push"
 
 # Consumer sizing, conservative against the Free plan's 50
 # subrequests per invocation: a batch of 10 messages costs at most 10
@@ -55,13 +66,34 @@ queue = "radar-push"
 # consumer crashes only — application-level failures are settled on
 # the delivery row and acked, so they never land here by design.
 [[queues.consumers]]
-queue = "radar-push"
+queue = "core-push"
 max_batch_size = 10
 max_batch_timeout = 5
 max_retries = 3
 max_concurrency = 5
 retry_delay = 60
-dead_letter_queue = "radar-push-dlq"
+dead_letter_queue = "core-push-dlq"
+
+# CF-11 CORE events: session summaries (-> brain_memories) and
+# asynchronous integration calls. A SEPARATE queue from radar-push
+# on purpose: push messages are delivery capabilities settled on
+# push_deliveries, CORE events settle on core_sessions /
+# core_tool_calls — different domains, different settlement
+# (src/corequeue.ts). Without this binding the Worker records
+# events in the D1 outbox (core_events_outbox) and processes
+# session summaries inline — the named fallback.
+[[queues.producers]]
+binding = "CORE_EVENTS_QUEUE"
+queue = "core-events-queue"
+
+[[queues.consumers]]
+queue = "core-events-queue"
+max_batch_size = 10
+max_batch_timeout = 5
+max_retries = 3
+max_concurrency = 5
+retry_delay = 60
+dead_letter_queue = "core-events-dlq"
 
 # CF-7 agent pyramid: the Workers AI binding (src/models.ts). Free
 # plan: 10,000 Neurons/day per account, split per pyramid tier
@@ -85,7 +117,7 @@ crons = ["*/15 * * * *"]
 # cannot reach private ranges from the edge anyway, and this flag exists
 # solely so Miniflare tests can use a local HTTP fixture server.
 ALLOW_PRIVATE_TARGETS = "false"
-APP_VERSION = "0.8.0-cf8"
+APP_VERSION = "0.11.0-cf11-core"
 # CF-6 daily Queues operation budget enforced in D1 (queue_budget_days).
 # Default in code: 9000 = the Free plan's 10,000 ops/day minus a 10%
 # margin for redeliveries and other account queue traffic.
@@ -144,6 +176,17 @@ WORKFLOW_STEPS_DAILY_LIMIT = "3000"
 # the only module that calls fetch, Brain data lives in the same D1
 # database (migrations 0009-0011), and there are no webhooks or
 # callbacks to configure — applications poll the Brain API.
+# CF-11 CORE chat/voice providers — all SECRETS, never vars:
+#   GROQ_API_KEY     -> `wrangler secret put GROQ_API_KEY`
+#                       (chat + Whisper STT; absent = groq
+#                       unconfigured, the router fails over)
+#   MISTRAL_API_KEY  -> `wrangler secret put MISTRAL_API_KEY`
+#   GEMINI_API_KEY   -> `wrangler secret put GEMINI_API_KEY`
+#   CORE_PROVIDER_TIMEOUT_MS -> plain var: per-provider chat
+#                       timeout, default 20000, clamped [1000,60000].
+# Integration auth secrets (core_integrations.auth_secret_name
+# stores only the NAME) are ordinary Worker secrets too, e.g.
+# `wrangler secret put CRM_API_TOKEN`.
 # CF-5 watch adapters — all optional operator vars:
 #   WIKIDATA_BASE_URL   -> default https://www.wikidata.org
 #   WIKIPEDIA_API_URL   -> URL template with {lang},

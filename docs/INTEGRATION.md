@@ -1,12 +1,12 @@
-# RADAR Integration Guide (Stage 8 — INTEGRATION READY)
+# CORE Integration Guide (Stage 8 — INTEGRATION READY; wydany pod nazwą RADAR, produkt od 2026-12-15 to CORE)
 
-How an external application talks to RADAR: API keys with scopes, the
+How an external application talks to CORE: API keys with scopes, the
 versioned integration API surfaces, outbound webhooks with HMAC
 signatures, and the TypeScript SDK (`packages/sdk`).
 
 Design rules that shape everything below:
 
-- RADAR does **not** integrate directly with any specific product (no
+- CORE does **not** integrate directly with any specific product (no
   SALDO coupling, no shared database). Stage 8 ships only stable
   contracts and surfaces; a future universal plugin is a separate product
   that would consume exactly these APIs.
@@ -14,7 +14,7 @@ Design rules that shape everything below:
   to one integration app in one organization and can only ever see that
   organization's data. There is no organization selector on the
   integration API — the key *is* the tenant context.
-- No key gets access to RADAR's whole memory: knowledge access is limited
+- No key gets access to CORE's whole memory: knowledge access is limited
   to the key's organization and to the `knowledge:read` scope.
 
 ## 1. Concepts
@@ -39,7 +39,7 @@ POST /v1/integrations/apps/{appId}/keys
 ```
 
 - The `key` field appears **only in this response**. Store it in your
-  secret manager; RADAR cannot show it again (only the hash is kept).
+  secret manager; CORE cannot show it again (only the hash is kept).
 - Format: `rdr_<8 hex>.<32-byte base64url secret>`. The prefix identifies
   the key in lists and audit logs without revealing secret material.
 - Authenticate with `Authorization: Bearer <key>`. This is a separate
@@ -77,7 +77,7 @@ settings and membership, model policies, budgets, approvals, learning
 administration, push subscriptions — and key/webhook management itself.
 Approvals in particular stay human: a key can create a *draft* mission,
 but approving plans, starting missions and deciding approvals require a
-RADAR user session.
+CORE user session.
 
 ## 3. Integration API surfaces (all under `/v1/integration/*`)
 
@@ -86,7 +86,7 @@ generated from the Zod contracts (`GET /v1/openapi.json`).
 
 | Surface | Endpoints | Notes |
 |---|---|---|
-| Workflow | `GET /integration/missions` (cursor page), `POST /integration/missions`, `GET /integration/missions/{id}` | Creation requires the `Idempotency-Key` header and returns a **draft** with the deterministic rule-based plan (provenance `rule_based`); the response `notice` states that approval/start stay with RADAR users. Model enrichment is not applied on this path. Idempotency is scoped **per API key**: replaying the same header value with the same key returns the stored response (including under concurrent duplicates — exactly one mission is created), while a different key with the same value creates its own mission. |
+| Workflow | `GET /integration/missions` (cursor page), `POST /integration/missions`, `GET /integration/missions/{id}` | Creation requires the `Idempotency-Key` header and returns a **draft** with the deterministic rule-based plan (provenance `rule_based`); the response `notice` states that approval/start stay with CORE users. Model enrichment is not applied on this path. Idempotency is scoped **per API key**: replaying the same header value with the same key returns the stored response (including under concurrent duplicates — exactly one mission is created), while a different key with the same value creates its own mission. |
 | Task | `GET /integration/missions/{id}/tasks` | Mission steps, read-only. |
 | Verification | `GET /integration/missions/{id}/verification` | Claims with citations + report outcome, read-only. |
 | Agent | `GET /integration/agents` | Versioned agent contracts incl. pyramid tier, read-only. |
@@ -97,7 +97,7 @@ generated from the Zod contracts (`GET /v1/openapi.json`).
 | Event | `GET /integration/events?type=&cursor=` | Cursor-paginated integration events of the key's organization. |
 | Audit | `GET /integration/audit` | Audit entries of the key's organization only. Entries are hash-chained (migration 0010): each entry commits to the previous entry's hash, so post-hoc edits are detectable. Operators verify the chain at `GET /v1/integrations/audit-chain/verify` (session auth, org admin; the chain is global, not per-organization). |
 
-Errors use the standard RADAR envelope:
+Errors use the standard CORE envelope:
 `{ "error": { "code", "message", "details", "request_id" } }`.
 Relevant codes: `unauthorized` (401 — bad/revoked/expired key),
 `insufficient_scope` (403, `details.required_scope`),

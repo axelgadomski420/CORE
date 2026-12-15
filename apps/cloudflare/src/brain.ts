@@ -122,7 +122,7 @@ export interface ForecastOutcomeProb {
 
 const FORECAST_CONSEQUENCES: Record<ForecastOutcome, string> = {
   success:
-    'The verified result becomes available to the calling application through the Brain API. RADAR itself takes no external action — drafts stay drafts until a human approval gate.',
+    'The verified result becomes available to the calling application through the Brain API. CORE itself takes no external action — drafts stay drafts until a human approval gate.',
   partial:
     'The result is incomplete: findings may carry unverified claims and the application must treat the output as a draft, not as a settled fact.',
   failure:

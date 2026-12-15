@@ -1,6 +1,8 @@
 import { appendAudit, newId, nowIso } from './db.js';
 import { canonicalJson, sha256Hex } from './util.js';
-import { assertPublicUrl, ProviderError, type Env } from './providers.js';
+import { assertPublicUrl, ChatProviderError, ProviderError, type Env } from './providers.js';
+
+export { ChatProviderError };
 
 /**
  * CF-8a — the ONE egress gateway (design: docs/CF8_BRAIN_DESIGN.md §1).
@@ -42,7 +44,7 @@ import { assertPublicUrl, ProviderError, type Env } from './providers.js';
  * in deployment.
  */
 
-export type EgressClass = 'source_read' | 'model_call' | 'web_push';
+export type EgressClass = 'source_read' | 'model_call' | 'web_push' | 'integration_call';
 export type EgressActorType = 'api_key' | 'workflow' | 'cron' | 'queue' | 'system';
 
 export interface EgressContext {
@@ -315,7 +317,7 @@ export interface EgressFetchResult {
 }
 
 const SOURCE_READ_CALLER_HEADERS: ReadonlySet<string> = new Set(['accept', 'user-agent', 'x-github-api-version']);
-const DEFAULT_USER_AGENT = 'RADAR-CF/0.1 (+https://github.com/axelgadomski420/RADAR)';
+const DEFAULT_USER_AGENT = 'CORE-CF/0.11 (+https://github.com/axelgadomski420/RADAR)';
 
 /**
  * The source_read operation (design §1.5A): GET only, no body, no
@@ -782,6 +784,425 @@ export async function callWorkersAiBinding(
   } catch (e) {
     await settleEgress(env, handle, 'failed', { errorCode: 'provider_error', latencyMs: Date.now() - started });
     throw e;
+  }
+}
+
+// ------------------------------------------------------------ CF-11 chat models (CORE)
+/**
+ * CF-11 — the conversational model plane's destinations (CORE, the
+ * talking-assistant layer). Same fortress rules as every other
+ * class: the caller names a provider id and an exact model from
+ * this code registry — never a URL, never headers; the API key is
+ * injected by the gateway after the host check; a fresh CF-7 policy
+ * decision must be presented and is re-validated before connecting;
+ * the audit entry is written BEFORE the connection.
+ *
+ * Provider facts verified against the providers' public API
+ * documentation on 2026-12-15:
+ *  - Groq: OpenAI-compatible, POST {base}/openai/v1/chat/completions,
+ *    Bearer key (console.groq.com/docs). STT: POST
+ *    {base}/openai/v1/audio/transcriptions (multipart), models
+ *    whisper-large-v3 / whisper-large-v3-turbo.
+ *  - Mistral: POST {base}/v1/chat/completions, Bearer key
+ *    (docs.mistral.ai).
+ *  - Gemini: POST {base}/v1beta/models/{model}:generateContent,
+ *    key in the `x-goog-api-key` header (ai.google.dev API
+ *    reference) — the key is never placed in the URL.
+ * Operator base-URL overrides (GROQ_BASE_URL / MISTRAL_BASE_URL /
+ * GEMINI_BASE_URL) pin the destination exactly like the source
+ * registry's operator bases: the gateway connects only to the
+ * override's own origin.
+ */
+export interface ChatMessage {
+  role: 'system' | 'user' | 'assistant';
+  content: string;
+}
+
+interface ChatDestination {
+  providerId: string;
+  baseUrl: string;
+  credential: 'GROQ_API_KEY' | 'MISTRAL_API_KEY' | 'GEMINI_API_KEY';
+  models: readonly string[];
+  shape: 'openai' | 'gemini';
+}
+
+export const GROQ_CHAT_MODELS: readonly string[] = ['llama-3.3-70b-versatile', 'llama-3.1-8b-instant'];
+export const MISTRAL_CHAT_MODELS: readonly string[] = ['mistral-small-latest', 'mistral-large-latest'];
+export const GEMINI_CHAT_MODELS: readonly string[] = ['gemini-2.5-flash'];
+export const GROQ_STT_MODELS: readonly string[] = ['whisper-large-v3-turbo', 'whisper-large-v3'];
+
+export function resolveChatDestination(env: Env, providerId: string): ChatDestination | null {
+  switch (providerId) {
+    case 'groq':
+      return {
+        providerId,
+        baseUrl: base(env.GROQ_BASE_URL, 'https://api.groq.com'),
+        credential: 'GROQ_API_KEY',
+        models: GROQ_CHAT_MODELS,
+        shape: 'openai',
+      };
+    case 'mistral':
+      return {
+        providerId,
+        baseUrl: base(env.MISTRAL_BASE_URL, 'https://api.mistral.ai'),
+        credential: 'MISTRAL_API_KEY',
+        models: MISTRAL_CHAT_MODELS,
+        shape: 'openai',
+      };
+    case 'gemini':
+      return {
+        providerId,
+        baseUrl: base(env.GEMINI_BASE_URL, 'https://generativelanguage.googleapis.com'),
+        credential: 'GEMINI_API_KEY',
+        models: GEMINI_CHAT_MODELS,
+        shape: 'gemini',
+      };
+    default:
+      return null;
+  }
+}
+
+function chatTimeoutMs(env: Env): number {
+  const n = Number(env.CORE_PROVIDER_TIMEOUT_MS);
+  return Number.isFinite(n) && n >= 1000 && n <= 60_000 ? Math.floor(n) : 20_000;
+}
+
+export interface ChatCompletionResult {
+  text: string;
+  usage: { inputTokens: number; outputTokens: number };
+  httpStatus: number;
+}
+
+/**
+ * The chat model_call operation (CF-11): a conversation, not a
+ * mission payload. The conversation is the user's own session text —
+ * it is built by CoreBrainDO from the session's turns and the CORE
+ * system prompt template in code (src/core-models.ts); profiles,
+ * person facts and organizational memory are never conversation
+ * material (the CF-8 rule stands: memory has no channel into a
+ * model call — the summary flows the other way, from the session
+ * into memory, after the session ends).
+ */
+export async function callChatCompletion(
+  env: Env,
+  ctx: EgressContext,
+  request: { providerId: string; modelId: string; messages: ChatMessage[]; policyDecisionId?: string; maxOutputTokens?: number },
+): Promise<ChatCompletionResult> {
+  const beginBase: BeginEgressInput = {
+    egressClass: 'model_call',
+    destinationId: request.providerId,
+    destinationHost: 'unknown',
+    method: 'POST',
+    requestBytes: 0,
+    policyDecisionId: request.policyDecisionId ?? null,
+  };
+  const fail = async (code: string, message: string, httpStatus: number | null, failover: boolean): Promise<never> => {
+    try {
+      await blockEgress(env, ctx, beginBase, code, message);
+    } catch (e) {
+      if (e instanceof ProviderError) throw new ChatProviderError(e.code, e.message, httpStatus, failover);
+      throw e;
+    }
+    throw new ChatProviderError(code, message, httpStatus, failover);
+  };
+  const destination = resolveChatDestination(env, request.providerId);
+  if (!destination) {
+    return fail('egress_destination_denied', `Chat provider '${request.providerId}' is not in the egress registry`, null, false);
+  }
+  beginBase.destinationHost = hostOf(destination.baseUrl);
+  if (!destination.models.includes(request.modelId)) {
+    return fail('egress_destination_denied', `Model '${request.modelId}' is not registered for chat provider '${request.providerId}'`, null, false);
+  }
+  if (!Array.isArray(request.messages) || request.messages.length === 0 || request.messages.some((m) => typeof m?.content !== 'string' || m.content.length > 20_000)) {
+    return fail('egress_payload_denied', 'chat messages must be a non-empty list of texts of at most 20000 characters', null, false);
+  }
+  // The identifier scan from the CF-8 payload contract applies to
+  // conversation text too: credentials and PESEL numbers are refused
+  // before any provider sees them.
+  for (const m of request.messages) {
+    try {
+      scanForIdentifiers(m.content, 'chat message');
+    } catch (e) {
+      if (e instanceof ProviderError) return fail(e.code, e.message, null, false);
+      throw e;
+    }
+  }
+  if (!(await validatePolicyDecision(env, ctx, request.providerId, request.modelId, request.policyDecisionId))) {
+    return fail('egress_policy_denied', 'No fresh approved policy decision for this chat provider, model and organization — the CF-7 policy gate must decide first', null, true);
+  }
+  const apiKey = env[destination.credential];
+  if (!apiKey) {
+    return fail('unconfigured', `${request.providerId} API key is not configured (${destination.credential} secret missing); nothing was called`, null, true);
+  }
+  const maxTokens = request.maxOutputTokens ?? 512;
+  let url: string;
+  let body: string;
+  const headers: Record<string, string> = { 'content-type': 'application/json' };
+  if (destination.shape === 'openai') {
+    url = request.providerId === 'groq' ? `${destination.baseUrl}/openai/v1/chat/completions` : `${destination.baseUrl}/v1/chat/completions`;
+    body = JSON.stringify({ model: request.modelId, messages: request.messages, max_tokens: maxTokens });
+    headers['authorization'] = `Bearer ${apiKey}`;
+  } else {
+    url = `${destination.baseUrl}/v1beta/models/${encodeURIComponent(request.modelId)}:generateContent`;
+    const system = request.messages.find((m) => m.role === 'system');
+    body = JSON.stringify({
+      ...(system ? { system_instruction: { parts: [{ text: system.content }] } } : {}),
+      contents: request.messages
+        .filter((m) => m.role !== 'system')
+        .map((m) => ({ role: m.role === 'assistant' ? 'model' : 'user', parts: [{ text: m.content }] })),
+      generationConfig: { maxOutputTokens: maxTokens },
+    });
+    headers['x-goog-api-key'] = apiKey;
+  }
+  beginBase.requestBytes = new TextEncoder().encode(body).byteLength;
+  const handle = await beginEgress(env, ctx, beginBase);
+  const started = Date.now();
+  const timeoutMs = chatTimeoutMs(env);
+  try {
+    const res = await fetch(url, {
+      method: 'POST',
+      headers,
+      body,
+      redirect: 'manual',
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    const { text, bytes } = await readBodyCapped(res, MAX_MODEL_BYTES);
+    await settleEgress(env, handle, res.ok ? 'completed' : 'failed', {
+      httpStatus: res.status,
+      responseBytes: bytes,
+      errorCode: res.ok ? null : 'http_error',
+      latencyMs: Date.now() - started,
+    });
+    if (!res.ok) {
+      throw new ChatProviderError('http_error', `${request.providerId} returned HTTP ${res.status}`, res.status, res.status === 429 || res.status >= 500);
+    }
+    let json: {
+      choices?: { message?: { content?: string } }[];
+      candidates?: { content?: { parts?: { text?: string }[] } }[];
+      usage?: { prompt_tokens?: number; completion_tokens?: number };
+      usageMetadata?: { promptTokenCount?: number; candidatesTokenCount?: number };
+    };
+    try {
+      json = JSON.parse(text) as typeof json;
+    } catch {
+      throw new ChatProviderError('bad_json', `${request.providerId} response is not JSON`, res.status, true);
+    }
+    const outText =
+      destination.shape === 'openai'
+        ? (json.choices?.[0]?.message?.content ?? '')
+        : (json.candidates?.[0]?.content?.parts ?? []).map((p) => p.text ?? '').join('');
+    return {
+      text: outText,
+      usage: {
+        inputTokens: json.usage?.prompt_tokens ?? json.usageMetadata?.promptTokenCount ?? 0,
+        outputTokens: json.usage?.completion_tokens ?? json.usageMetadata?.candidatesTokenCount ?? 0,
+      },
+      httpStatus: res.status,
+    };
+  } catch (e) {
+    if (e instanceof ChatProviderError) throw e; // settled above where applicable
+    const isTimeout = e instanceof Error && (e.name === 'TimeoutError' || e.name === 'AbortError');
+    const code = isTimeout ? 'timeout' : e instanceof ProviderError ? e.code : 'network_error';
+    await settleEgress(env, handle, 'failed', { errorCode: code, latencyMs: Date.now() - started });
+    throw new ChatProviderError(code, isTimeout ? `${request.providerId} timed out after ${timeoutMs} ms` : `${request.providerId} request failed: ${e instanceof Error ? e.message : String(e)}`, null, true);
+  }
+}
+
+/**
+ * Server-side speech-to-text (CF-11 VoiceProvider): Groq's Whisper
+ * endpoint, verified in Groq's public Speech-to-Text documentation
+ * (POST {base}/openai/v1/audio/transcriptions, multipart form with
+ * `file` and `model`). The audio bytes are the caller's own session
+ * material; the gateway builds the multipart body itself, injects
+ * the key after the host check and audits before connecting, like
+ * every other operation.
+ */
+export async function transcribeAudio(
+  env: Env,
+  ctx: EgressContext,
+  request: { audio: Uint8Array; filename: string; contentType: string; modelId: string; language?: string },
+): Promise<{ text: string }> {
+  const beginBase: BeginEgressInput = {
+    egressClass: 'model_call',
+    destinationId: 'groq-stt',
+    destinationHost: 'unknown',
+    method: 'POST',
+    requestBytes: request.audio.byteLength,
+  };
+  const fail = async (code: string, message: string): Promise<never> => {
+    try {
+      await blockEgress(env, ctx, beginBase, code, message);
+    } catch (e) {
+      if (e instanceof ProviderError) throw new ChatProviderError(e.code, e.message, null, true);
+      throw e;
+    }
+    throw new ChatProviderError(code, message, null, true);
+  };
+  const destination = resolveChatDestination(env, 'groq');
+  if (!destination) return fail('egress_destination_denied', 'groq destination is not registered');
+  beginBase.destinationHost = hostOf(destination.baseUrl);
+  if (!GROQ_STT_MODELS.includes(request.modelId)) {
+    return fail('egress_destination_denied', `STT model '${request.modelId}' is not registered for groq`);
+  }
+  if (request.audio.byteLength === 0 || request.audio.byteLength > 25_000_000) {
+    return fail('egress_payload_denied', 'audio must be between 1 byte and 25 MB (the provider documented file limit)');
+  }
+  const apiKey = env.GROQ_API_KEY;
+  if (!apiKey) {
+    return fail('unconfigured', 'Groq API key is not configured (GROQ_API_KEY secret missing); speech-to-text is unavailable');
+  }
+  const form = new FormData();
+  form.append('file', new Blob([request.audio.slice().buffer as ArrayBuffer], { type: request.contentType }), request.filename);
+  form.append('model', request.modelId);
+  form.append('response_format', 'json');
+  if (request.language) form.append('language', request.language);
+  const handle = await beginEgress(env, ctx, beginBase);
+  const started = Date.now();
+  try {
+    const res = await fetch(`${destination.baseUrl}/openai/v1/audio/transcriptions`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${apiKey}` },
+      body: form,
+      redirect: 'manual',
+      signal: AbortSignal.timeout(30_000),
+    });
+    const { text, bytes } = await readBodyCapped(res, MAX_MODEL_BYTES);
+    await settleEgress(env, handle, res.ok ? 'completed' : 'failed', {
+      httpStatus: res.status,
+      responseBytes: bytes,
+      errorCode: res.ok ? null : 'http_error',
+      latencyMs: Date.now() - started,
+    });
+    if (!res.ok) throw new ChatProviderError('http_error', `groq STT returned HTTP ${res.status}`, res.status, res.status === 429 || res.status >= 500);
+    const json = JSON.parse(text) as { text?: string };
+    return { text: json.text ?? '' };
+  } catch (e) {
+    if (e instanceof ChatProviderError) throw e;
+    await settleEgress(env, handle, 'failed', { errorCode: 'network_error', latencyMs: Date.now() - started });
+    throw new ChatProviderError('network_error', `groq STT request failed: ${e instanceof Error ? e.message : String(e)}`, null, true);
+  }
+}
+
+// ------------------------------------------------------------ CF-11 integration_call
+export interface IntegrationRowLike {
+  id: string;
+  organization_id: string;
+  tool_name: string;
+  endpoint_url: string;
+  method: string;
+  auth_secret_name: string | null;
+  timeout_ms: number;
+  status: string;
+}
+
+export interface IntegrationCallResult {
+  httpStatus: number;
+  text: string;
+  latencyMs: number;
+}
+
+/**
+ * The integration_call operation (CF-11) — the fortress's fourth
+ * class, and the only one whose destinations are data rather than
+ * code. That is safe here for exactly one reason: the row is loaded
+ * from D1 by id + organization, and rows are created only by the
+ * organization owner's own API keys (the registry IS the owner's
+ * decision, recorded and auditable). The caller passes an
+ * integration id — never a URL, never headers. Rules:
+ *  - the integration must exist in the caller's organization and be
+ *    active; the HTTP method is the registered one;
+ *  - the endpoint passes the same SSRF guard as every dynamic
+ *    target (https, no private/metadata addresses; the local-test
+ *    override ALLOW_PRIVATE_TARGETS works exactly as elsewhere);
+ *  - auth is the VALUE of the Worker secret whose NAME is
+ *    registered — the value exists only in this function, injected
+ *    after the URL check, as `Authorization: Bearer`;
+ *  - the audit entry is written before connecting (fail closed);
+ *  - no redirects are followed (a redirect would leave the
+ *    registered endpoint); the response is capped.
+ */
+export async function callIntegration(
+  env: Env,
+  ctx: EgressContext,
+  request: { integrationId: string; organizationId: string; params: Record<string, unknown> },
+): Promise<IntegrationCallResult> {
+  const beginBase: BeginEgressInput = {
+    egressClass: 'integration_call',
+    destinationId: request.integrationId,
+    destinationHost: 'unknown',
+    method: 'POST',
+    requestBytes: 0,
+  };
+  const fail = async (code: string, message: string): Promise<never> => blockEgress(env, ctx, beginBase, code, message);
+  if (!env.DB) {
+    throw new ProviderError('no_provider', 'callIntegration requires the D1 binding to load the registered endpoint');
+  }
+  const row = await env.DB
+    .prepare(
+      'SELECT id, organization_id, tool_name, endpoint_url, method, auth_secret_name, timeout_ms, status FROM core_integrations WHERE id = ? AND organization_id = ?',
+    )
+    .bind(request.integrationId, request.organizationId)
+    .first<IntegrationRowLike>();
+  if (!row) {
+    return fail('egress_destination_denied', 'Integration not found in this organization — no endpoint was contacted');
+  }
+  beginBase.destinationId = `integration:${row.tool_name}`;
+  beginBase.method = row.method;
+  if (row.status !== 'active') {
+    return fail('egress_destination_denied', `Integration '${row.tool_name}' is disabled — no endpoint was contacted`);
+  }
+  let endpoint: URL;
+  try {
+    endpoint = new URL(row.endpoint_url);
+  } catch {
+    return fail('invalid_url', 'Registered integration endpoint is not a valid URL');
+  }
+  beginBase.destinationHost = endpoint.host;
+  if (env.ALLOW_PRIVATE_TARGETS !== 'true') {
+    try {
+      assertPublicUrl(row.endpoint_url, env);
+    } catch (e) {
+      if (e instanceof ProviderError) return fail(e.code, e.message);
+      throw e;
+    }
+  } else if (endpoint.protocol !== 'http:' && endpoint.protocol !== 'https:') {
+    return fail('blocked_scheme', `Blocked integration endpoint scheme: ${endpoint.protocol}`);
+  }
+  const headers: Record<string, string> = { 'user-agent': DEFAULT_USER_AGENT };
+  let body: string | undefined;
+  if (row.method !== 'GET') {
+    body = JSON.stringify(request.params ?? {});
+    headers['content-type'] = 'application/json';
+    beginBase.requestBytes = new TextEncoder().encode(body).byteLength;
+  }
+  if (row.auth_secret_name) {
+    const secret = (env as unknown as Record<string, unknown>)[row.auth_secret_name];
+    if (typeof secret !== 'string' || !secret) {
+      return fail('unconfigured', `Integration '${row.tool_name}' names the Worker secret '${row.auth_secret_name}', which is not set`);
+    }
+    headers['authorization'] = `Bearer ${secret}`;
+  }
+  const handle = await beginEgress(env, ctx, beginBase);
+  const started = Date.now();
+  const timeoutMs = Math.min(30_000, Math.max(250, row.timeout_ms || 10_000));
+  try {
+    const res = await fetch(endpoint.toString(), {
+      method: row.method,
+      headers,
+      ...(body !== undefined ? { body } : {}),
+      redirect: 'manual',
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    const { text, bytes } = await readBodyCapped(res, MAX_MODEL_BYTES);
+    const latencyMs = Date.now() - started;
+    await settleEgress(env, handle, 'completed', { httpStatus: res.status, responseBytes: bytes, latencyMs });
+    return { httpStatus: res.status, text, latencyMs };
+  } catch (e) {
+    const isTimeout = e instanceof Error && (e.name === 'TimeoutError' || e.name === 'AbortError');
+    const code = isTimeout ? 'timeout' : e instanceof ProviderError ? e.code : 'network_error';
+    await settleEgress(env, handle, 'failed', { errorCode: code, latencyMs: Date.now() - started });
+    if (e instanceof ProviderError) throw e;
+    throw new ProviderError(code, isTimeout ? `Integration '${row.tool_name}' timed out after ${timeoutMs} ms` : `Integration '${row.tool_name}' request failed: ${e instanceof Error ? e.message : String(e)}`);
   }
 }
 

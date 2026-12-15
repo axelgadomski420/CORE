@@ -1,4 +1,4 @@
-# RADAR — FINAL READINESS (Etap 9, część kodowa)
+# CORE — FINAL READINESS (dokument z okresu nazwy RADAR) (Etap 9, część kodowa)
 
 | Pole | Wartość |
 |---|---|

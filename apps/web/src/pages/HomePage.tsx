@@ -113,13 +113,13 @@ export function HomePage(props: {
   }
 
   const modules: ModuleShortcut[] = [
-    { id: 'search', label: 'RADAR SEARCH', available: true },
+    { id: 'search', label: 'CORE SEARCH', available: true },
     { id: 'missions', label: 'NEXUS / Misje', available: true, action: () => props.onNavigate('workflow') },
     { id: 'agents', label: 'NEXUS / Agenci, modele, budżety', available: true, action: () => props.onNavigate('agents') },
-    { id: 'knowledge', label: 'RADAR KNOWLEDGE', available: true, action: () => props.onNavigate('knowledge') },
-    { id: 'watch', label: 'RADAR WATCH', available: true, action: () => props.onNavigate('watch') },
-    { id: 'social', label: 'RADAR SOCIAL', available: false, phase: 9 },
-    { id: 'onion', label: 'RADAR ONION', available: false, phase: 10 },
+    { id: 'knowledge', label: 'CORE KNOWLEDGE', available: true, action: () => props.onNavigate('knowledge') },
+    { id: 'watch', label: 'CORE WATCH', available: true, action: () => props.onNavigate('watch') },
+    { id: 'social', label: 'CORE SOCIAL', available: false, phase: 9 },
+    { id: 'onion', label: 'CORE ONION', available: false, phase: 10 },
     { id: 'security', label: 'Control Center', available: true, action: () => props.onNavigate('settings') },
   ];
 
@@ -127,7 +127,7 @@ export function HomePage(props: {
     <div style={{ display: 'grid', gap: 20 }}>
       {!props.online ? <OfflineBanner text={t(locale, 'common.offline')} /> : null}
       <Card>
-        <h1 style={{ marginTop: 0, fontSize: 20 }}>RADAR — {t(locale, 'app.tagline')}</h1>
+        <h1 style={{ marginTop: 0, fontSize: 20 }}>CORE — {t(locale, 'app.tagline')}</h1>
         <SearchField
           value={query}
           onChange={setQuery}
@@ -161,7 +161,7 @@ export function HomePage(props: {
       {executed ? (
         <Card>
           <h2 style={{ marginTop: 0, fontSize: 16 }}>
-            RADAR SEARCH — {executed.query}
+            CORE SEARCH — {executed.query}
             <span style={{ color: 'var(--radar-muted)', fontSize: 13 }}>
               {' '}
               ({executed.planner?.kind ?? executed.intent ?? 'general'})

@@ -178,7 +178,7 @@ export function SettingsPage(props: {
         <h2 style={{ marginTop: 0, fontSize: 16 }}>{pl ? 'Instalacja aplikacji (PWA)' : 'App installation (PWA)'}</h2>
         {props.install.installed || isStandalone(env) ? (
           <p role="status" style={{ fontSize: 13, margin: 0 }}>
-            {pl ? 'RADAR działa jako zainstalowana aplikacja.' : 'RADAR runs as an installed app.'}
+            {pl ? 'CORE działa jako zainstalowana aplikacja.' : 'CORE runs as an installed app.'}
           </p>
         ) : iosHint ? (
           <p role="status" style={{ fontSize: 13, margin: 0 }}>
@@ -187,7 +187,7 @@ export function SettingsPage(props: {
               : 'On iOS: tap Share in Safari, then "Add to Home Screen" — the app installs without the App Store. Push notifications on iOS work only after such an install.'}
           </p>
         ) : props.install.canInstall ? (
-          <Button onClick={props.install.onInstall}>{pl ? 'Zainstaluj RADAR' : 'Install RADAR'}</Button>
+          <Button onClick={props.install.onInstall}>{pl ? 'Zainstaluj CORE' : 'Install CORE'}</Button>
         ) : (
           <p style={{ fontSize: 13, margin: 0, color: 'var(--radar-muted)' }}>
             {pl
@@ -317,7 +317,7 @@ export function SettingsPage(props: {
       <Card>
         <h2 style={{ marginTop: 0, fontSize: 16 }}>{pl ? 'Wersja aplikacji' : 'App version'}</h2>
         <p style={{ fontSize: 13, margin: 0 }}>
-          RADAR {buildInfo.version} · build: {buildInfo.buildDate} · commit: <code>{buildInfo.commit}</code>
+          CORE {buildInfo.version} · build: {buildInfo.buildDate} · commit: <code>{buildInfo.commit}</code>
           <br />
           <span style={{ color: 'var(--radar-muted)' }}>
             {pl

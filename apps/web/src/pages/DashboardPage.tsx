@@ -68,7 +68,7 @@ export function DashboardPage(props: {
       {props.install?.canInstall && !props.install.installed ? (
         <p style={{ margin: 0 }}>
           <Button variant="secondary" onClick={props.install.onInstall}>
-            {pl ? 'Zainstaluj RADAR jako aplikację' : 'Install RADAR as an app'}
+            {pl ? 'Zainstaluj CORE jako aplikację' : 'Install CORE as an app'}
           </Button>
         </p>
       ) : null}

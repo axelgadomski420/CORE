@@ -1,4 +1,7 @@
-# CF-7 — Piramida agentów samouczących się dla edycji Cloudflare RADAR
+# CF-7 — Piramida agentów samouczących się dla edycji Cloudflare CORE (dawniej RADAR)
+
+> **Rebranding 2026-12-15:** produkt nazywa się obecnie **CORE** (decyzja właściciela). Dokument powstał pod nazwą RADAR — wystąpienia „RADAR" w treści historycznej (etapy, commity, migracje) pozostają jako zapis historii.
+
 
 **Status: FAZA 1 — projekt (analiza + design). Bez kodu. Budowa (faza 2) rusza po zakończeniu audytu CF-1..CF-6.**
 
@@ -109,7 +112,7 @@ Tryby `ZERO_COST` (domyślny) / `EMERGENCY` / `AUTONOMOUS_BUDGET`; adaptery Open
 
 ### 2.6 Klasyfikacja S1–S16
 
-`docs/RADAR_AUTONOMY_AUDIT.md` §4 klasyfikuje 16 wzorców SALDO (klasy 1 zachować – 5 zastąpić): m.in. S9 bramki uczenia i S10 ograniczony wpływ przyjęte bez zmian koncepcyjnych; S2/S3/S4 (GUARDIAN/RED TEAM/PCAFE) przyjęte z ulepszeniem „werdykt jako część maszyny stanów"; S13 hash-chain wdrożony później w migracji 0010 monolitu i w CF-1; S16 (styl monolitycznych plików + domena podatkowa) odrzucony. CF-7 **nie klasyfikuje od nowa** — dziedziczy tę macierz i dokłada tylko to, czego klasyfikacja nie obejmowała (patrz §4.6).
+`docs/CORE_AUTONOMY_AUDIT.md` §4 klasyfikuje 16 wzorców SALDO (klasy 1 zachować – 5 zastąpić): m.in. S9 bramki uczenia i S10 ograniczony wpływ przyjęte bez zmian koncepcyjnych; S2/S3/S4 (GUARDIAN/RED TEAM/PCAFE) przyjęte z ulepszeniem „werdykt jako część maszyny stanów"; S13 hash-chain wdrożony później w migracji 0010 monolitu i w CF-1; S16 (styl monolitycznych plików + domena podatkowa) odrzucony. CF-7 **nie klasyfikuje od nowa** — dziedziczy tę macierz i dokłada tylko to, czego klasyfikacja nie obejmowała (patrz §4.6).
 
 ---
 

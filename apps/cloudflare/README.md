@@ -1,6 +1,6 @@
-# @radar/cloudflare — RADAR Cloudflare edition (slices CF-1 + CF-2 + CF-3 + CF-4 + CF-5 + CF-6 + CF-7)
+# CORE — Cloudflare edition (apps/cloudflare; slices CF-1..CF-8 + CF-11 CORE)
 
-The monitoring heart and the mission engine of RADAR as a single
+The monitoring heart and the mission engine of CORE (built under the former name RADAR) as a single
 Cloudflare Worker + D1:
 
 - **Cron Trigger** (`*/15 * * * *`) runs due WATCH checks: fetch →
@@ -123,14 +123,14 @@ Examples:
 
 **Wikimedia fair use** (Wikidata + Wikipedia): one request per
 check, and the adapters send a descriptive User-Agent —
-`RADAR-CF/0.5 (+https://github.com/axelgadomski420/RADAR; contact:
+`CORE-CF/0.11 (+https://github.com/axelgadomski420/RADAR; contact:
 not-configured)`. The contact is a **placeholder**: Wikimedia's
 User-Agent policy asks for a reachable operator contact, so put a
 real one in `WIKIMEDIA_USER_AGENT` (`src/providers.ts`) before any
 production deployment; no production contact is invented here.
 
 **EUR-Lex honesty box.** Live verification on 2026-12-14 (full table
-in `docs/RADAR_AUTONOMY_AUDIT.md` §11) showed: subject-bound SPARQL
+in `docs/CORE_AUTONOMY_AUDIT.md` §11) showed: subject-bound SPARQL
 queries answer in ~0.55–0.8 s, but a literal pattern match on
 `cdm:work_id_document` returns **0 rows for an existing CELEX**
 (false negative), `STR()`/`CONTAINS()` filter scans take
@@ -458,3 +458,73 @@ interface; the first live call waits for the owner's test deploy.
 The meta-muse track is still `unconfigured` (no key; paid budget
 0 USD). No client application consumes the Brain API yet — it is
 proven by the Miniflare suite (102 tests), not by a live app.
+
+## CORE (CF-11): the talking assistant, joined into this application
+
+Owner correction 2026-12-15: CORE is built **inside this
+application** — same Worker, same D1, same API keys and
+organizations. (A standalone `~/workspace/core` build was started
+in parallel and cancelled; ignore it.) The product name in the UI
+and prompts is exclusively **CORE**. Version `0.11.0-cf11-core`,
+migration `0012_core.sql`.
+
+- **PWA**: `GET /` serves the CORE shell (dark pro-tool, Polish):
+  conversation (text + browser Web Speech pl-PL, barge-in button,
+  live provider/model badge, filler phrases), counter (agents,
+  minutes), integration manager, memory & logs, settings. The API
+  key is entered in Settings and kept in the browser's
+  localStorage. Assets are embedded in `src/coreweb.ts` (no assets
+  binding in this edition — see docs/CLOUDFLARE_ARCHITECTURE.md
+  §14 for the named deviation from a `public/` layout).
+- **Sessions**: `CoreBrainDO` (SQLite Durable Object, one per
+  session) holds live state; turns mirror into D1 `core_turns`.
+  Without the binding, the named D1 fallback serves sessions
+  (`session_engine: 'd1_fallback'` in responses).
+  - `POST /v1/core/sessions` `{mode: 'text'|'voice'}` → 201 (402
+    when the minutes balance is exhausted)
+  - `POST /v1/core/sessions/:id/turns` `{text, tool_call?,
+    provider?}` → `{reply, provider, model, attempts,
+    filler_phrase, tool_result, minutes_remaining}`
+  - `POST /v1/core/sessions/:id/barge-in` → cancels the current
+    generation; its answer is discarded, never appended
+  - `POST /v1/core/sessions/:id/end` → charges minutes once,
+    emits the summary event
+  - Session end → `core-events-queue` (or the D1 outbox + inline
+    processing when unbound) → explicit user statements
+    ("Zapamiętaj: …", "Ustaliliśmy: …") land in `brain_memories`
+    with provenance `session_summary`.
+- **Model chain**: preferred provider → Groq → Mistral → Gemini →
+  Workers AI, failover on 429/5xx/timeout/unconfigured, every call
+  through the CF-8 egress gateway with a fresh CF-7 policy
+  decision. Set the secrets to enable providers:
+  `wrangler secret put GROQ_API_KEY` / `MISTRAL_API_KEY` /
+  `GEMINI_API_KEY`. Without them those providers report
+  `unconfigured` and the chain moves on; Workers AI stays
+  `unverified_live` until the first post-deploy call.
+- **Minutes & agents**: one CORE agent = **99 PLN gross/month**,
+  **300 minutes** per agent (`POST /v1/core/agents` buys another;
+  `GET /v1/core/balance` shows the derived balance). Checked
+  before sessions and turns (hard 402), charged after sessions
+  (real time, rounded up, exactly once). Payments are
+  `payment_unconfigured` — activation is manual and labelled; no
+  Stripe charge is pretended.
+- **Integrations**: `POST /v1/core/integrations` registers a tool
+  (`app_key` `*` or own application, `tool_name`, JSON Schema
+  `parameters`, `endpoint_url`, `method`, `filler_phrase`,
+  `async_queue_after`, `timeout_ms`). Auth is registered ONLY as
+  `auth_secret_name` — the NAME of a Worker secret (e.g.
+  `wrangler secret put CRM_API_TOKEN`); raw header values are
+  refused. Calls run exclusively through the egress gateway's
+  `callIntegration` (registered endpoints only, SSRF rules, audit
+  before connecting), parameters are schema-validated before any
+  call, and every call is logged in `core_tool_calls`
+  (`GET /v1/core/tool-calls`). Direct call:
+  `POST /v1/core/integrations/:id/call` `{params}`.
+- **Voice**: `POST /v1/core/voice/transcribe` (multipart `file`)
+  uses the verified Groq Whisper endpoint through the gateway;
+  without `GROQ_API_KEY` it answers 503 `unconfigured` and the PWA
+  uses browser recognition. Server-side TTS is `unconfigured` —
+  speech output is the browser's synthesis, labelled as such.
+- **Scopes**: CORE routes use `core:read` / `core:write` (plus
+  `brain:memory:read` for the memory view). All data stays
+  organization-scoped, like every other surface in this edition.

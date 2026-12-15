@@ -113,6 +113,30 @@ export interface Env {
    * used — production must set it so tombstones cannot be forged or
    * correlated across deployments. */
   PEOPLE_HMAC_KEY?: string;
+  // CF-11 CORE (the talking-assistant layer, src/core*.ts): the
+  // CoreBrainDO session object and the core-events queue. Optional in
+  // the type for the same reason as the other bindings: production
+  // wrangler.toml binds both, and src/core.ts names its fallbacks
+  // (D1 session state, inline summary processing) when they are
+  // absent instead of silently degrading.
+  CORE_BRAIN?: DurableObjectNamespace;
+  CORE_EVENTS_QUEUE?: Queue<import('./core.js').CoreEventMessage>;
+  /** CF-11 chat providers (SECRETS — `wrangler secret put`). Absent =
+   * that provider is `unconfigured` and the CORE router fails over
+   * to the next one; no key is ever a committed var. */
+  GROQ_API_KEY?: string;
+  MISTRAL_API_KEY?: string;
+  GEMINI_API_KEY?: string;
+  /** CF-11 operator base-URL overrides for the chat destinations
+   * (same convention as the watch providers): they pin the egress
+   * destination to the override's own origin. Used by tests to point
+   * Groq/Mistral at a local fixture server. */
+  GROQ_BASE_URL?: string;
+  MISTRAL_BASE_URL?: string;
+  GEMINI_BASE_URL?: string;
+  /** CF-11 per-provider chat timeout in ms, clamped [1000, 60000],
+   * default 20000. */
+  CORE_PROVIDER_TIMEOUT_MS?: string;
 }
 
 export class ProviderError extends Error {
@@ -125,6 +149,27 @@ export class ProviderError extends Error {
   ) {
     super(message);
     this.name = 'ProviderError';
+  }
+}
+
+/** CF-11: a chat-provider failure the CORE router may fail over on.
+ * HTTP status is preserved so the router can apply the owner's
+ * rule: 429 / 5xx / timeout / unconfigured fail over; our own
+ * payload refusals (egress_payload_denied) do not — they are not
+ * the provider's fault and the next provider would refuse them too.
+ * Defined here (next to ProviderError) rather than in egress.ts:
+ * egress and providers already import each other, and a top-level
+ * `extends` across that cycle would evaluate before ProviderError
+ * exists. */
+export class ChatProviderError extends ProviderError {
+  constructor(
+    code: string,
+    message: string,
+    public readonly httpStatus: number | null = null,
+    public readonly failover: boolean = true,
+  ) {
+    super(code, message);
+    this.name = 'ChatProviderError';
   }
 }
 
@@ -468,7 +513,7 @@ export async function fetchBzp(env: Env, query: string): Promise<WatchContent & 
 
 // ------------------------------------------- whole-network integrations
 // Adapters added in CF-1 after live verification from the RADAR VM
-// (evidence: docs/RADAR_AUTONOMY_AUDIT.md CF-1 section). Each is keyless
+// (evidence: docs/CORE_AUTONOMY_AUDIT.md CF-1 section). Each is keyless
 // and costs one subrequest per check.
 
 export async function fetchGdelt(env: Env, query: string): Promise<WatchContent & { latencyMs: number }> {
@@ -509,7 +554,7 @@ export async function fetchHackerNews(env: Env, _query: string): Promise<WatchCo
 // Sejm proceedings/votings, dane.gov.pl and GitHub — registry-only
 // since CF-1, promoted to watch adapters in CF-4 after live endpoint
 // verification from the RADAR VM on 2026-12-14 (evidence in
-// docs/RADAR_AUTONOMY_AUDIT.md §11, CF-4 subsection). Target grammar:
+// docs/CORE_AUTONOMY_AUDIT.md §11, CF-4 subsection). Target grammar:
 //
 //   sejm:        "10"      term overview — votings index of the term
 //                          + the latest proceeding (title/dates/agenda)
@@ -952,7 +997,7 @@ export async function fetchGithub(env: Env, targetRef: string): Promise<WatchCon
 // ------------------------------------------- CF-5 watch adapters
 // Wikidata, Wikipedia and EUR-Lex — registry-only since CF-1,
 // promoted in CF-5 after live endpoint verification from the RADAR VM
-// on 2026-12-14 (evidence: docs/RADAR_AUTONOMY_AUDIT.md §11, CF-5
+// on 2026-12-14 (evidence: docs/CORE_AUTONOMY_AUDIT.md §11, CF-5
 // subsection). Target grammar:
 //
 //   wikidata:  "Q270"              whole entity (labels PL/EN,
@@ -974,7 +1019,7 @@ export async function fetchGithub(env: Env, targetRef: string): Promise<WatchCon
 // is exactly one request.
 
 export const WIKIMEDIA_USER_AGENT =
-  'RADAR-CF/0.5 (+https://github.com/axelgadomski420/RADAR; contact: not-configured)';
+  'CORE-CF/0.11 (+https://github.com/axelgadomski420/RADAR; contact: not-configured)';
 
 // ------------------------------------------------------------ Wikidata
 // Live-verified 2026-12-14: GET /w/api.php?action=wbgetentities&

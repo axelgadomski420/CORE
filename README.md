@@ -1,6 +1,8 @@
-# RADAR — SEE EVERYTHING THAT MATTERS
+# CORE
 
-Multi-source intelligence platform: RADAR SEARCH, NEXUS orchestrator, RADAR
+> **Rebranding 2026-12-15:** produkt nazywa się obecnie **CORE** (decyzja właściciela) — gadający asystent i mózg aplikacji, budowany w edycji Cloudflare (`apps/cloudflare`, warstwa CORE / CF-11) na fundamencie dawnego projektu RADAR. Nazwy modułów poniżej (RADAR SEARCH, NEXUS, RADAR WATCH itd.) to nazewnictwo historyczne etapów budowy; bieżąca nazwa produktu to wyłącznie CORE.
+
+Multi-source intelligence platform (etapy historyczne): RADAR SEARCH, NEXUS orchestrator, RADAR
 WATCH, RADAR KNOWLEDGE, NEXUS VERIFY, RADAR SOCIAL, RADAR ONION.
 
 **Status: Phase 2 — Foundation (local).** Implemented and tested: monorepo,

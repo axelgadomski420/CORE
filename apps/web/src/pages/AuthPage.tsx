@@ -48,7 +48,7 @@ export function AuthPage(props: { locale: Locale; onAuthed: (user: UserDto) => v
       <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 16 }}>
         <RadarIcon width={30} height={30} />
         <div>
-          <strong style={{ fontSize: 22 }}>RADAR</strong>
+          <strong style={{ fontSize: 22 }}>CORE</strong>
           <div style={{ color: 'var(--radar-muted)', fontSize: 12 }}>{t(locale, 'app.tagline')}</div>
         </div>
       </div>

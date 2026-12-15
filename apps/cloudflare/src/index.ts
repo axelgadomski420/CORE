@@ -74,8 +74,33 @@ import { base64UrlDecode, getPushConfig } from './push.js';
 import { fanOutMode, getQueueBudget, handlePushQueueBatch, type PushQueueMessage } from './pushqueue.js';
 import { runDueChecks, runWatchCheck, type WatchRow } from './watch.js';
 
+import {
+  agentDto,
+  buyCoreAgent,
+  createCoreSession,
+  createIntegration,
+  endCoreSession,
+  getCoreBalance,
+  integrationDto,
+  invokeIntegration,
+  listCoreTurns,
+  loadCoreSession,
+  loadIntegration,
+  requireMinutes,
+  runCoreTurnD1,
+  sessionDto,
+  toolCallDto,
+  CORE_CONTRACT,
+  type CoreEventMessage,
+} from './core.js';
+import { handleCoreEventsBatch } from './corequeue.js';
+import { chatProviderStatus } from './core-models.js';
+import { voiceProvider } from './voice.js';
+import { CORE_ICON_SVG, CORE_INDEX_HTML, CORE_MANIFEST, CORE_SERVICE_WORKER } from './coreweb.js';
+
 export { MissionWorkflow } from './workflow.js';
 export { RateLimiter } from './ratelimit.js';
+export { CoreBrainDO } from './do/CoreBrainDO.js';
 
 /**
  * RADAR — Cloudflare edition (Stages CF-1 + CF-2 + CF-3 + CF-4 + CF-5 + CF-6 + CF-7).
@@ -226,6 +251,25 @@ async function handleFetch(req: Request, env: Env, ctx?: ExecutionContext): Prom
   const db = env.DB;
 
   try {
+    // ---------------------------------------------------------- CORE PWA (CF-11)
+    // The talking assistant's shell, served by the Worker itself
+    // (src/coreweb.ts — embedded assets, versioned with the code).
+    // Static and unauthenticated by design: the shell holds no data;
+    // the API key lives in the user's browser and every /v1 call is
+    // authenticated as usual.
+    if (method === 'GET' && (path === '/' || path === '/core' || path === '/index.html')) {
+      return new Response(CORE_INDEX_HTML, { headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-cache' } });
+    }
+    if (method === 'GET' && path === '/manifest.webmanifest') {
+      return new Response(CORE_MANIFEST, { headers: { 'content-type': 'application/manifest+json; charset=utf-8' } });
+    }
+    if (method === 'GET' && path === '/sw.js') {
+      return new Response(CORE_SERVICE_WORKER, { headers: { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'no-cache' } });
+    }
+    if (method === 'GET' && path === '/icon.svg') {
+      return new Response(CORE_ICON_SVG, { headers: { 'content-type': 'image/svg+xml; charset=utf-8' } });
+    }
+
     // ---------------------------------------------------------- health
     if (path === '/healthz' && method === 'GET') {
       return json({ status: 'ok', runtime: 'cloudflare-workers', version: env.APP_VERSION ?? '0.1.0-cf1' });
@@ -913,6 +957,318 @@ async function handleFetch(req: Request, env: Env, ctx?: ExecutionContext): Prom
       }
     }
 
+    // ---------------------------------------------------------- CF-11 CORE (talking assistant)
+    // CORE is joined into THIS application (owner correction
+    // 2026-12-15): same Worker, same D1, same API keys and
+    // organizations as the Brain. Sessions live in CoreBrainDO when
+    // the binding exists; otherwise the named D1 fallback in
+    // src/core.ts serves them (session_engine says which).
+    const coreEngine = (): 'durable_object' | 'd1_fallback' => (env.CORE_BRAIN ? 'durable_object' : 'd1_fallback');
+    const coreStub = (sessionId: string): DurableObjectStub | null => {
+      if (!env.CORE_BRAIN) return null;
+      return env.CORE_BRAIN.getByName(sessionId);
+    };
+    if (path === '/v1/core/status' && method === 'GET') {
+      const { key } = await requireBrain(env, req, 'core:read');
+      return json({
+        product: 'CORE',
+        contract: CORE_CONTRACT,
+        version: env.APP_VERSION ?? 'unknown',
+        session_engine: coreEngine(),
+        providers: chatProviderStatus(env),
+        voice: {
+          stt: env.GROQ_API_KEY ? { provider: 'groq', model: 'whisper-large-v3-turbo', status: 'unverified_live' } : { status: 'unconfigured', note: 'GROQ_API_KEY missing — the PWA uses browser Web Speech recognition (pl-PL)' },
+          tts: voiceProvider.synthesizeStatus(),
+        },
+        balance: await getCoreBalance(db, key.organizationId),
+      });
+    }
+    if (path === '/v1/core/balance' && method === 'GET') {
+      const { key } = await requireBrain(env, req, 'core:read');
+      return json(await getCoreBalance(db, key.organizationId));
+    }
+    if (path === '/v1/core/agents' && method === 'GET') {
+      const { key } = await requireBrain(env, req, 'core:read');
+      const { results } = await db
+        .prepare('SELECT * FROM core_agents WHERE organization_id = ? ORDER BY created_at ASC')
+        .bind(key.organizationId)
+        .all<Parameters<typeof agentDto>[0]>();
+      return json({ items: results.map(agentDto), balance: await getCoreBalance(db, key.organizationId) });
+    }
+    if (path === '/v1/core/agents' && method === 'POST') {
+      const { key } = await requireBrain(env, req, 'core:write');
+      const body = (await req.json().catch(() => ({}))) as Record<string, unknown>;
+      const { agent, balance } = await buyCoreAgent(env, key, { label: typeof body['label'] === 'string' ? body['label'] : undefined });
+      return json(
+        {
+          ...agentDto(agent),
+          balance,
+          payment: { status: 'payment_unconfigured', note: 'No payment was taken: Stripe is not wired in this edition. The agent was activated manually and the record says so.' },
+        },
+        201,
+      );
+    }
+    if (path === '/v1/core/sessions' && method === 'POST') {
+      const { key, app } = await requireBrain(env, req, 'core:write');
+      const body = (await req.json().catch(() => ({}))) as Record<string, unknown>;
+      const mode = body['mode'] === 'voice' ? 'voice' : 'text';
+      // The DO object is addressed by a Worker-generated id that
+      // becomes the session id (the DO stores it as the D1 row id),
+      // so later calls find the object by the session id alone.
+      if (env.CORE_BRAIN) {
+        const doName = newId();
+        const namedStub = env.CORE_BRAIN.getByName(doName);
+        const res = await namedStub.fetch('https://core.internal/init', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ organization_id: key.organizationId, application_id: app.id, api_key_id: key.keyId, mode, session_id: doName }),
+        });
+        const payload = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+        if (res.status >= 400) {
+          const err = (payload['error'] ?? {}) as { code?: string; message?: string };
+          throw new HttpError(res.status, err.code ?? 'core_error', err.message ?? 'CORE session init failed');
+        }
+        const created = await loadCoreSession(db, key.organizationId, String(payload['session_id']));
+        return json({ ...sessionDto(created), session_engine: 'durable_object' }, 201);
+      }
+      await requireMinutes(db, key.organizationId);
+      const session = await createCoreSession(db, { organizationId: key.organizationId, applicationId: app.id, apiKeyId: key.keyId, mode });
+      await appendAudit(db, {
+        organizationId: key.organizationId,
+        actorType: 'api_key',
+        action: 'core.session_started',
+        entityType: 'core_session',
+        entityId: session.id,
+        metadata: { mode, engine: 'd1_fallback' },
+      });
+      return json({ ...sessionDto(session), session_engine: 'd1_fallback' }, 201);
+    }
+    if (path === '/v1/core/sessions' && method === 'GET') {
+      const { key } = await requireBrain(env, req, 'core:read');
+      const { results } = await db
+        .prepare('SELECT * FROM core_sessions WHERE organization_id = ? ORDER BY created_at DESC LIMIT 100')
+        .bind(key.organizationId)
+        .all<Parameters<typeof sessionDto>[0]>();
+      return json({ items: results.map((s) => sessionDto(s)) });
+    }
+    const coreSessionMatch = /^\/v1\/core\/sessions\/([0-9a-f-]{36})(?:\/(turns|barge-in|end))?$/.exec(path);
+    if (coreSessionMatch) {
+      const sessionId = coreSessionMatch[1]!;
+      const action = coreSessionMatch[2];
+      if (method === 'GET' && !action) {
+        const { key } = await requireBrain(env, req, 'core:read');
+        const session = await loadCoreSession(db, key.organizationId, sessionId);
+        const turns = await listCoreTurns(db, sessionId);
+        return json({ ...sessionDto(session, turns), session_engine: coreEngine() });
+      }
+      if (method === 'POST' && action === 'turns') {
+        const { key, app } = await requireBrain(env, req, 'core:write');
+        const session = await loadCoreSession(db, key.organizationId, sessionId);
+        const body = (await req.json().catch(() => null)) as Record<string, unknown> | null;
+        const text = typeof body?.['text'] === 'string' ? body['text'] : '';
+        if (!text.trim()) throw new HttpError(400, 'invalid_body', 'text is required');
+        const stub = coreStub(sessionId);
+        if (stub) {
+          const res = await stub.fetch('https://core.internal/turn', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+              text,
+              ...(body?.['tool_call'] !== undefined ? { tool_call: body['tool_call'] } : {}),
+              ...(typeof body?.['provider'] === 'string' ? { provider: body['provider'] } : {}),
+            }),
+          });
+          const payload = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+          if (res.status >= 400 && payload['status'] !== 'failed') {
+            const err = (payload['error'] ?? {}) as { code?: string; message?: string };
+            if (err.code) throw new HttpError(res.status, err.code, err.message ?? 'CORE turn failed');
+          }
+          return json({ ...payload, session_engine: 'durable_object' }, res.status);
+        }
+        const { result, generation, fillerPhrase, toolResult, balance } = await runCoreTurnD1(env, {
+          key,
+          app,
+          session,
+          text,
+          toolCall: (body?.['tool_call'] ?? undefined) as { tool_name: string; arguments?: Record<string, unknown> } | undefined,
+          ...(typeof body?.['provider'] === 'string' ? { preferredProvider: body['provider'] } : {}),
+        });
+        if (result.status === 'failed') {
+          return json({ session_id: sessionId, generation, status: 'failed', error: result.error, attempts: result.attempts, filler_phrase: fillerPhrase, tool_result: toolResult, session_engine: 'd1_fallback' }, 502);
+        }
+        if (result.status === 'interrupted') {
+          return json({ session_id: sessionId, generation, status: 'interrupted', attempts: result.attempts, filler_phrase: fillerPhrase, tool_result: toolResult, session_engine: 'd1_fallback' });
+        }
+        return json({
+          session_id: sessionId,
+          generation,
+          status: 'completed',
+          reply: result.text,
+          provider: result.provider,
+          model: result.model,
+          attempts: result.attempts,
+          filler_phrase: fillerPhrase,
+          tool_result: toolResult,
+          minutes_remaining: balance.minutes_remaining,
+          session_engine: 'd1_fallback',
+        });
+      }
+      if (method === 'POST' && action === 'barge-in') {
+        const { key } = await requireBrain(env, req, 'core:write');
+        const session = await loadCoreSession(db, key.organizationId, sessionId);
+        const stub = coreStub(sessionId);
+        if (stub) {
+          const res = await stub.fetch('https://core.internal/barge-in', { method: 'POST' });
+          const payload = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+          if (res.status >= 400) {
+            const err = (payload['error'] ?? {}) as { code?: string; message?: string };
+            if (err.code === 'session_not_initialized') {
+              // The session row exists in D1 but its object was
+              // never initialized (created on the fallback path):
+              // fall through to the D1 flag below.
+            } else {
+              throw new HttpError(res.status, err.code ?? 'core_error', err.message ?? 'barge-in failed');
+            }
+          } else {
+            return json({ ...payload, session_engine: 'durable_object' });
+          }
+        }
+        await db
+          .prepare('UPDATE core_sessions SET barge_generation = generation, updated_at = ? WHERE id = ?')
+          .bind(nowIso(), sessionId)
+          .run();
+        return json({ session_id: sessionId, interrupted_generation: session.generation, session_engine: 'd1_fallback' });
+      }
+      if (method === 'POST' && action === 'end') {
+        const { key } = await requireBrain(env, req, 'core:write');
+        const session = await loadCoreSession(db, key.organizationId, sessionId);
+        const stub = coreStub(sessionId);
+        if (stub) {
+          const res = await stub.fetch('https://core.internal/end', { method: 'POST' });
+          const payload = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+          if (res.status < 400) {
+            return json({ ...payload, session_engine: 'durable_object' });
+          }
+          const err = (payload['error'] ?? {}) as { code?: string };
+          if (err.code !== 'session_not_initialized') {
+            throw new HttpError(res.status, err.code ?? 'core_error', 'session end failed');
+          }
+          // fall through to the D1 end below
+        }
+        const { session: settled, chargedMinutes, summaryMode } = await endCoreSession(env, session);
+        return json({
+          session_id: settled.id,
+          status: settled.status,
+          charged_minutes: chargedMinutes,
+          summary_status: settled.summary_status,
+          summary_mode: summaryMode,
+          balance: await getCoreBalance(db, key.organizationId),
+          session_engine: 'd1_fallback',
+        });
+      }
+    }
+    if (path === '/v1/core/integrations' && method === 'GET') {
+      const { key } = await requireBrain(env, req, 'core:read');
+      const { results } = await db
+        .prepare('SELECT * FROM core_integrations WHERE organization_id = ? ORDER BY created_at ASC')
+        .bind(key.organizationId)
+        .all<Parameters<typeof integrationDto>[0]>();
+      return json({ items: results.map(integrationDto) });
+    }
+    if (path === '/v1/core/integrations' && method === 'POST') {
+      const { key, app } = await requireBrain(env, req, 'core:write');
+      const body = (await req.json().catch(() => null)) as Record<string, unknown> | null;
+      if (!body) throw new HttpError(400, 'invalid_body', 'JSON body required');
+      const row = await createIntegration(env, key, app, body);
+      return json(integrationDto(row), 201);
+    }
+    const coreIntegrationMatch = /^\/v1\/core\/integrations\/([0-9a-f-]{36})(?:\/(call))?$/.exec(path);
+    if (coreIntegrationMatch) {
+      const integrationId = coreIntegrationMatch[1]!;
+      const action = coreIntegrationMatch[2];
+      if (method === 'GET' && !action) {
+        const { key } = await requireBrain(env, req, 'core:read');
+        return json(integrationDto(await loadIntegration(db, key.organizationId, integrationId)));
+      }
+      if (method === 'DELETE' && !action) {
+        const { key } = await requireBrain(env, req, 'core:write');
+        await loadIntegration(db, key.organizationId, integrationId);
+        await db.prepare("UPDATE core_integrations SET status = 'disabled', updated_at = ? WHERE id = ?").bind(nowIso(), integrationId).run();
+        await appendAudit(db, {
+          organizationId: key.organizationId,
+          actorType: 'api_key',
+          action: 'core.integration_disabled',
+          entityType: 'core_integration',
+          entityId: integrationId,
+          metadata: {},
+        });
+        return json({ disabled: true });
+      }
+      if (method === 'POST' && action === 'call') {
+        const { key, app } = await requireBrain(env, req, 'core:write');
+        const integration = await loadIntegration(db, key.organizationId, integrationId);
+        const body = (await req.json().catch(() => ({}))) as Record<string, unknown>;
+        const params = (body['params'] ?? body['arguments'] ?? {}) as Record<string, unknown>;
+        const invoked = await invokeIntegration(env, {
+          organizationId: key.organizationId,
+          applicationId: app.id,
+          actorId: key.keyId,
+          integration,
+          params,
+          sessionId: typeof body['session_id'] === 'string' ? body['session_id'] : null,
+        });
+        return json({ ...toolCallDto(invoked.toolCall), mode: invoked.mode, filler_phrase: invoked.fillerPhrase }, invoked.mode === 'queued' ? 202 : 200);
+      }
+    }
+    if (path === '/v1/core/tool-calls' && method === 'GET') {
+      const { key } = await requireBrain(env, req, 'core:read');
+      const sessionFilter = url.searchParams.get('session_id');
+      const { results } = sessionFilter
+        ? await db
+            .prepare('SELECT * FROM core_tool_calls WHERE organization_id = ? AND session_id = ? ORDER BY created_at DESC LIMIT 100')
+            .bind(key.organizationId, sessionFilter)
+            .all<Parameters<typeof toolCallDto>[0]>()
+        : await db
+            .prepare('SELECT * FROM core_tool_calls WHERE organization_id = ? ORDER BY created_at DESC LIMIT 100')
+            .bind(key.organizationId)
+            .all<Parameters<typeof toolCallDto>[0]>();
+      return json({ items: results.map(toolCallDto) });
+    }
+    if (path === '/v1/core/voice/transcribe' && method === 'POST') {
+      const { key } = await requireBrain(env, req, 'core:write');
+      const form = await req.formData().catch(() => null);
+      const file = form?.get('file');
+      // A real multipart upload arrives as a File/Blob; some
+      // clients (and Miniflare's dispatchFetch) surface the part as
+      // a string — accept both, refuse only a missing/empty field.
+      let bytes: Uint8Array;
+      let filename = 'audio.webm';
+      let contentType = 'audio/webm';
+      if (file instanceof Blob) {
+        bytes = new Uint8Array(await file.arrayBuffer());
+        filename = (file as Blob & { name?: string }).name ?? filename;
+        contentType = file.type || contentType;
+      } else if (typeof file === 'string' && file.length > 0) {
+        bytes = new TextEncoder().encode(file);
+      } else {
+        throw new HttpError(400, 'invalid_audio', "multipart form with an audio 'file' field is required");
+      }
+      const result = await voiceProvider.transcribe(
+        env,
+        { organizationId: key.organizationId, actorId: key.keyId },
+        {
+          bytes,
+          filename,
+          contentType,
+          ...(typeof form?.get('language') === 'string' ? { language: String(form?.get('language')) } : {}),
+        },
+      );
+      if (result.status === 'unconfigured') {
+        return json({ status: 'unconfigured', error: result.error, fallback: 'browser_web_speech' }, 503);
+      }
+      return json({ status: 'ok', text: result.text, provider: result.provider, model: result.model });
+    }
+
     // ---------------------------------------------------------- push (CF-3 + CF-6)
     if (path === '/v1/push/config' && method === 'GET') {
       await requireApiKey(env, req, 'push:read');
@@ -1094,12 +1450,19 @@ export default {
   },
 
   /** Queue consumer entry point (wrangler.toml [[queues.consumers]]):
-   * settles CF-6 push deliveries. The handler in src/pushqueue.ts
-   * settles each message on its push_deliveries row and answers with
-   * ack()/retry() per message; it throws only on infrastructure
-   * failure, which is what the configured dead-letter queue catches. */
-  async queue(batch: MessageBatch<PushQueueMessage>, env: Env): Promise<void> {
-    await handlePushQueueBatch(env, batch);
+   * routes by queue name — 'radar-push' settles CF-6 push
+   * deliveries (src/pushqueue.ts), 'core-events-queue' settles
+   * CF-11 CORE events: session summaries and asynchronous
+   * integration calls (src/corequeue.ts). Both handlers settle each
+   * message on its domain row and ack()/retry() per message; they
+   * throw only on infrastructure failure, which is what the
+   * configured dead-letter queues catch. */
+  async queue(batch: MessageBatch<PushQueueMessage> | MessageBatch<CoreEventMessage>, env: Env): Promise<void> {
+    if (batch.queue === 'core-events-queue') {
+      await handleCoreEventsBatch(env, batch as MessageBatch<CoreEventMessage>);
+      return;
+    }
+    await handlePushQueueBatch(env, batch as MessageBatch<PushQueueMessage>);
   },
 
   /** Cron Trigger entry point (wrangler.toml [triggers]): run due WATCH

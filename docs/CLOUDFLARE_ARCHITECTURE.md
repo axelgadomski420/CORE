@@ -1,4 +1,7 @@
-# RADAR — Cloudflare-only architecture (plan change, 2026-12-14)
+# CORE — Cloudflare-only architecture (plan change, 2026-12-14; dokument z okresu nazwy RADAR)
+
+> **Rebranding 2026-12-15:** produkt nazywa się obecnie **CORE** (decyzja właściciela). Dokument powstał pod nazwą RADAR — wystąpienia „RADAR" w treści historycznej (etapy, commity, migracje) pozostają jako zapis historii.
+
 
 Owner decision (2026-12-14, supersedes the Oracle-origin plan in
 RADAR_INFRASTRUCTURE.md): **everything free, Cloudflare only**, plus the
@@ -1141,3 +1144,230 @@ the API is proven by tests, not by a consuming app. Next step:
 push (CF audit + CF-7 + CF-8) on the owner's approval, then the
 test deploy, then CF-9 (DREAMS + Mission Control) per the owner's
 queue.
+
+## 14. What CF-11 built (CORE — the talking assistant joined into this application, 2026-12-15)
+
+Owner correction 2026-12-15 01:53 CET: CORE is **not** a separate
+project. The earlier standalone build in `~/workspace/core` was
+cancelled before completion and is ignored; CF-11 builds CORE as a
+layer of THIS application — the same Worker, the same D1 database,
+the same API keys, scopes and organizations as CF-1..CF-8. The
+product name in the UI and in the system prompts is exclusively
+**CORE** (the master prompt's rule); internally the code stays in
+the CF edition.
+
+### Sessions: CoreBrainDO + named D1 fallback
+
+`src/do/CoreBrainDO.ts` — one SQLite-backed Durable Object per
+conversation session (wrangler migration tag `v2`). The object
+holds the live session: meta (organization, application, mode,
+generation counters) and the turn log, mirrored turn-by-turn into
+D1 `core_turns` because the queue consumer, the PWA and the audit
+read D1. The Worker authenticates the API key and resolves the
+organization/application (via the CF-8 `requireBrain`, scopes
+`core:read`/`core:write`) before any call reaches the object; the
+object's meta row pins the session to that organization and refuses
+mismatches. When the `CORE_BRAIN` binding is absent, the same
+domain functions in `src/core.ts` serve sessions from D1 state and
+every response names it (`session_engine: 'd1_fallback'`) — the
+edition's named-degradation rule, never a silent fallback.
+
+**Barge-in.** A turn runs under a generation number. `POST
+/v1/core/sessions/:id/barge-in` records the current generation as
+cancelled in the object's storage; the turn polls the flag while
+the model works (the router accepts an `isCancelled` hook) and
+checks it again before appending its answer. A cancelled
+generation's answer is discarded — it never enters the history in
+the DO or in D1. This relies on a real Durable Object property:
+handlers interleave at awaits (the reason input gates exist), so
+the barge-in request is served while the turn waits on the
+provider. Proven in Miniflare: a ~900 ms fixture generation
+interrupted at ~250 ms ends `interrupted`, no assistant turn
+exists for it, and the next turn completes normally.
+
+### The conversational model chain (failover)
+
+`src/core-models.ts` is a second consumer of the CF-7 policy gate
+and the CF-8 egress fortress — not a second fortress. Chain order:
+the caller's preferred provider, then **Groq → Mistral → Gemini →
+Workers AI**. Failover on 429, 5xx, timeout, network failure and
+`unconfigured` (missing key); our own payload refusals (identifier
+scan hits: e-mail, PESEL with valid checksum, credential-shaped
+tokens) abort the turn instead, because the next provider would
+refuse them too. Every attempt is listed in the turn response and
+ledgered in `model_calls` (hashes and counts only), and the answer
+names the provider/model that served the turn. Policies are the
+same D1 `model_policies` rows the pyramid uses, seeded per
+organization: public data approved for the registered chat models,
+confidential approved for nothing. Provider facts were verified
+against public documentation on 2026-12-15: Groq
+(`POST /openai/v1/chat/completions`, Bearer; models
+`llama-3.3-70b-versatile`, `llama-3.1-8b-instant`), Mistral
+(`POST /v1/chat/completions`, Bearer; `mistral-small-latest`,
+`mistral-large-latest`), Gemini
+(`POST /v1beta/models/{model}:generateContent`, key in the
+`x-goog-api-key` header, never in the URL; `gemini-2.5-flash`).
+Workers AI reuses the CF-7 binding path and stays
+`unverified_live`. Proof: the suite points Groq/Mistral at a local
+fixture through the egress registry's operator base overrides — a
+fixture HTTP 429 on Groq makes Mistral serve the turn, with the
+attempt list recording `groq failed 429 → mistral ok`, and the
+fixture observing `Authorization: Bearer <key>` injected by the
+gateway after the exact-host check.
+
+### How `callIntegration` reconciles the registry with the fortress
+
+CF-8's fortress had three egress classes and no general HTTP.
+CF-11 adds a fourth class, `integration_call` (migration 0012
+rebuilds `egress_events` to admit it, copying every row), under
+rules that keep the fortress property — *the caller can never name
+a URL*:
+
+- the caller passes an **integration id**; the gateway loads the
+  row from D1 by id + organization. Rows are created only by the
+  organization owner's own API keys (`POST /v1/core/integrations`)
+  — the registry is the owner's recorded decision, exactly like a
+  push subscription row is for `web_push`;
+- the method is the registered one; the endpoint passes the same
+  `assertPublicUrl` SSRF guard as every dynamic target (https, no
+  private/metadata addresses; the local-test override behaves as
+  elsewhere); no redirects are followed (a redirect would leave
+  the registered endpoint);
+- auth is the **value of the Worker secret whose NAME is
+  registered** (`auth_secret_name`, validated as an uppercase
+  secret name). Raw header values are refused at registration
+  (400) — secret values exist only inside the gateway at call
+  time, injected after the URL check as `Authorization: Bearer`;
+- the audit entry is written **before** connecting (fail closed),
+  and blocked attempts are audited too — the suite proves an
+  unregistered id and a metadata-address endpoint are refused
+  before any connection, with the block in `egress_events`;
+- parameters are validated against the registered JSON Schema
+  (deterministic subset validator in `src/core.ts`) **before** any
+  call: a schema failure is a 400 and the fixture's call counter
+  proves the endpoint was never contacted.
+
+Execution modes (master prompt §2): synchronous with a hard
+timeout (registered `timeout_ms`, clamped 250–30 000 ms; timeouts
+settle the `core_tool_calls` row as `timeout`), or
+`async_queue_after` → the row is queued and a `core-events-queue`
+message carries it. Each integration carries a `filler_phrase`
+("Momencik, już sprawdzam..."), returned in the turn response when
+a turn invokes the tool; the tool's result joins the conversation
+as a tool turn before the model answers. A turn invokes a tool
+**explicitly** (`tool_call` in the turn request): model-driven
+function-calling across four providers is deliberately NOT in
+this slice — named here so nobody mistakes the registry for
+autonomous tool choice.
+
+### Minutes and CORE agents
+
+Migration 0012: `core_agents`, `core_minutes_ledger`,
+`core_sessions`, `core_turns`, `core_integrations`,
+`core_tool_calls`, `core_events_outbox`. Price logic in code
+(`src/core.ts`): one CORE agent = **99 PLN gross/month** with a
+**300-minute** package; the balance is derived (active agents ×
+300 − ledger charges), checked **before** a session starts and
+**before every turn**; exhaustion is a hard **402**
+(`minutes_exhausted`) whose message carries the buy-more offer.
+Session end charges the real duration rounded up to whole
+minutes, exactly once (idempotent end + a unique ledger index per
+session). Buying an agent (`POST /v1/core/agents`) raises the
+limit immediately; the payment itself does not exist in this
+system — the row and the response say `payment_unconfigured` with
+manual activation. Nothing pretends a Stripe charge happened.
+
+### Summaries: session → memory (never the reverse)
+
+Session end emits a `session_summary` event on the new
+**core-events-queue**. Why a second queue next to `radar-push`:
+push messages are delivery capabilities settled on
+`push_deliveries`; CORE events settle on `core_sessions` /
+`core_tool_calls` — different domains, different settlement
+(`src/corequeue.ts`), with its own DLQ. Without the queue binding,
+events land in `core_events_outbox` and the summary is processed
+**inline by the same consumer code**, named in the response
+(`summary_mode: 'inline_fallback'`). The consumer extracts ONLY
+explicit user statements — lines the user marked `Zapamiętaj:` /
+`Ustaliliśmy:` — from the **user's** turns into `brain_memories`
+(kind `session_fact`, provenance `session_summary`, status
+`active`). Assistant text is never a memory source. The CF-8 rule
+stands in full: memory has no channel into a model prompt; the
+flow is one-way, session → memory.
+
+### Voice
+
+Server STT is real where verified: `src/voice.ts` implements the
+`VoiceProvider` interface with a Groq Whisper adapter
+(`POST /openai/v1/audio/transcriptions`, multipart, model
+`whisper-large-v3-turbo` — endpoint and models verified in Groq's
+public Speech-to-Text documentation 2026-12-15), called through
+the egress gateway (`transcribeAudio`). Without `GROQ_API_KEY` it
+returns `unconfigured` and the API answers 503 with the named
+browser fallback. Server TTS is **not wired**: no provider
+endpoint was verified for Polish output, so the interface reports
+`unconfigured` and speech output is the browser's Web Speech
+synthesis (pl-PL) in the PWA, labelled as browser voice.
+
+### PWA
+
+The CORE PWA is served by the Worker from `src/coreweb.ts`
+(embedded assets: shell HTML, manifest, service worker, icon) at
+`GET /`. Deviation from the master prompt's `public/` layout,
+named: this edition's wrangler.toml has no assets binding and the
+test harness builds a single esbuild module — embedding keeps the
+PWA versioned with the Worker code that serves its API, deploys
+as one unit, and is provable in Miniflare (`GET /` returns the
+shell). Views (Polish, dark pro-tool): conversation (text + Web
+Speech pl-PL recognition/synthesis, barge-in button, live
+provider/model badge, filler display), counter (agents, n × 99
+PLN gross, minutes bar), integrations (list + registration form),
+memory & logs (`brain_memories`, `core_tool_calls`), settings
+(API key in the browser's localStorage only — never baked into
+the shell).
+
+### The CORE system prompt (in code)
+
+`buildCoreSystemPrompt(mode)` in `src/core-models.ts`: Polish,
+natural, concrete; voice mode = 1–3 sentences, no lists read
+aloud; a missing critical parameter produces exactly ONE concrete
+question; no invented data or confirmations. The prompt
+construction is unit-tested per mode.
+
+### Tests and the one regression fix
+
+122/122 Miniflare tests green: the 102-test regression
+(CF-1..CF-8 + audit) plus 20 CF-11 tests (PWA shell, prompt per
+mode, schema validator, fact extraction, 402/purchase/balance,
+provider status honesty, DO turn with gateway-injected key,
+429 failover on the wire, barge-in discarding a generation,
+idempotent minute charging, registry + schema-before-call +
+filler, in-turn tool invocation, secret-name-only registration,
+egress blocks before connecting, timeout settlement, async queue
+execution, summary → memory with provenance, inline fallback,
+Whisper transcription via fixture, cross-organization isolation).
+Two pre-existing tests were updated by the slice itself: the
+fresh-database audit test now expects 12 migration files, and the
+egress static scan stays green because DO stubs are used through
+their platform type (no inline `fetch(` type literals). One real
+regression surfaced and was fixed in code, not in the test:
+`appendAudit`'s retry budget (30 attempts) is marginal by
+construction for the audit suite's 40 parallel writers — tail
+writers starved under full-suite load (honest UNIQUE rejections;
+the chain never forked and never lost a committed entry). CF-11
+raises the budget to 80 attempts with a wider backoff cap; the
+success path is unchanged and the audit test passes on the full
+suite.
+
+### Verdict
+
+**CF-11 GO (code)** — CORE lives inside the CF edition: sessions,
+failover chat, integrations behind the fortress, minutes, PWA.
+Honest statuses: Groq/Mistral/Gemini are `unconfigured` without
+the owner's secrets (the suite proves the wire against fixtures,
+not against the live providers); Workers AI remains
+`unverified_live`; server TTS `unconfigured` (browser voice is
+the working output); payments `payment_unconfigured` (manual
+activation, labelled). Next step: push on the owner's approval,
+then the test deploy — the first live Groq/Mistral call and the
+first live Workers AI call both wait for it.

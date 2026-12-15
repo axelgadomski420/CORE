@@ -38,7 +38,14 @@ export function newId(): string {
 // jittered backoff absorbs realistic bursts: cron + requests +
 // workflow steps + the queue consumer (which itself now processes
 // at most AUDIT_WRITER_CONCURRENCY messages at once).
-const APPEND_AUDIT_MAX_ATTEMPTS = 30;
+// CF-11 re-tune: with 40 truly parallel writers the worst case is
+// ~40 lost rounds for the last writer, so 30 attempts is marginal
+// by construction — the audit test began starving tail writers
+// again under full-suite load (never a fork, never a lost committed
+// entry; the writers simply exhausted retries). 80 attempts with a
+// wider backoff cap covers the herd with margin; the success path
+// (first attempt) is unchanged.
+const APPEND_AUDIT_MAX_ATTEMPTS = 80;
 
 export async function appendAudit(db: D1Database, fields: AuditChainFields): Promise<{ seq: number; entryHash: string }> {
   const genesis = await auditGenesisHash();
@@ -80,7 +87,7 @@ export async function appendAudit(db: D1Database, fields: AuditChainFields): Pro
       // jittered pause, so a herd of writers decorrelates instead of
       // re-colliding in lockstep rounds.
       if (attempt < APPEND_AUDIT_MAX_ATTEMPTS - 1 && /UNIQUE constraint failed/i.test(e instanceof Error ? e.message : String(e))) {
-        const backoffMs = Math.min(5 * (attempt + 1), 50) + Math.floor(Math.random() * 10);
+        const backoffMs = Math.min(10 * (attempt + 1), 150) + Math.floor(Math.random() * 20);
         await new Promise((resolve) => setTimeout(resolve, backoffMs));
         continue;
       }

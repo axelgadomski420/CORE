@@ -267,7 +267,7 @@ export function App() {
             borderBottom: '1px solid var(--radar-border)',
           }}
         >
-          <span>{pl ? 'Dostępna aktualizacja RADAR.' : 'A RADAR update is available.'}</span>
+          <span>{pl ? 'Dostępna aktualizacja CORE.' : 'A CORE update is available.'}</span>
           <Button onClick={() => void swStore.applyUpdate()}>{pl ? 'Odśwież' : 'Refresh'}</Button>
           <Button variant="secondary" onClick={() => swStore.emit({ type: 'dismiss' })}>
             {pl ? 'Później' : 'Later'}
@@ -278,15 +278,15 @@ export function App() {
         <aside className="radar-sidebar">
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '4px 8px 12px' }}>
             <RadarIcon width={26} height={26} />
-            <strong>RADAR</strong>
+            <strong>CORE</strong>
           </div>
-          <nav aria-label={pl ? 'Sekcje RADAR' : 'RADAR sections'} style={{ display: 'grid', gap: 2 }}>
+          <nav aria-label={pl ? 'Sekcje CORE' : 'CORE sections'} style={{ display: 'grid', gap: 2 }}>
             {NAV.map(navLink)}
             <button type="button" className="radar-navlink" disabled title={pl ? 'Planowane — Faza 9' : 'Planned — Phase 9'}>
-              RADAR SOCIAL — {pl ? 'Faza 9' : 'Phase 9'}
+              CORE SOCIAL — {pl ? 'Faza 9' : 'Phase 9'}
             </button>
             <button type="button" className="radar-navlink" disabled title={pl ? 'Planowane — Faza 10' : 'Planned — Phase 10'}>
-              RADAR ONION — {pl ? 'Faza 10' : 'Phase 10'}
+              CORE ONION — {pl ? 'Faza 10' : 'Phase 10'}
             </button>
           </nav>
           <div style={{ marginTop: 'auto', display: 'grid', gap: 8, padding: '10px 8px 0' }}>
@@ -325,7 +325,7 @@ export function App() {
             }}
           >
             <RadarIcon width={22} height={22} />
-            <strong style={{ fontSize: 14 }}>RADAR</strong>
+            <strong style={{ fontSize: 14 }}>CORE</strong>
             <span style={{ color: 'var(--radar-muted)', fontSize: 12 }}>{t(locale, 'app.tagline')}</span>
             <span style={{ marginLeft: 'auto', fontSize: 12, color: online ? 'var(--radar-success)' : 'var(--radar-warning)' }} role="status">
               {online ? 'online' : 'offline'}
@@ -376,10 +376,10 @@ export function App() {
           <nav aria-label={pl ? 'Wszystkie sekcje' : 'All sections'} style={{ display: 'grid', gap: 2 }}>
             {NAV.map(navLink)}
             <button type="button" className="radar-navlink" disabled>
-              RADAR SOCIAL — {pl ? 'Faza 9' : 'Phase 9'}
+              CORE SOCIAL — {pl ? 'Faza 9' : 'Phase 9'}
             </button>
             <button type="button" className="radar-navlink" disabled>
-              RADAR ONION — {pl ? 'Faza 10' : 'Phase 10'}
+              CORE ONION — {pl ? 'Faza 10' : 'Phase 10'}
             </button>
           </nav>
         </div>

@@ -1,6 +1,9 @@
 # CF-8 „MÓZG” — bezpieczne API inteligencji dla aplikacji, bez przekazywania danych dalej
 
-**Status: projekt wykonawczy, bez kodu.** CF-8 jest kolejną warstwą edycji Cloudflare RADAR po CF-1..CF-6 i po budowanej warstwie CF-7 (piramida agentów). Dokument projektuje trzy rzeczy jako jeden system:
+> **Rebranding 2026-12-15:** produkt nazywa się obecnie **CORE** (decyzja właściciela). Dokument powstał pod nazwą RADAR — wystąpienia „RADAR" w treści historycznej (etapy, commity, migracje) pozostają jako zapis historii.
+
+
+**Status: projekt wykonawczy, bez kodu.** CF-8 jest kolejną warstwą edycji Cloudflare CORE (dawniej RADAR) po CF-1..CF-6 i po budowanej warstwie CF-7 (piramida agentów). Dokument projektuje trzy rzeczy jako jeden system:
 
 1. **zakaz przekazywania danych egzekwowany w kodzie**, a nie deklarowany w dokumentacji;
 2. **Brain API** — stabilne API, przez które inne aplikacje właściciela zlecają zadania, odbierają zweryfikowane wyniki, przekazują rzeczywiste wyniki i korzystają z pamięci organizacji;

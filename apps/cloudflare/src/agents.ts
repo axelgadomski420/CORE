@@ -227,7 +227,7 @@ export const AGENT_CONTRACTS: AgentContract[] = [
   }),
   contract({
     id: 'MEMORY',
-    role: 'Knowledge memory (RADAR KNOWLEDGE)',
+    role: 'Knowledge memory',
     description: 'Stores mission findings as typed memory with provenance; detects conflicts and staleness (SALDO memory semantics).',
     tools: ['knowledge'],
     permissions: ['knowledge:read', 'knowledge:write'],
@@ -351,7 +351,7 @@ export const AGENT_CONTRACTS: AgentContract[] = [
   }),
   contract({
     id: 'WATCH',
-    role: 'Monitoring (RADAR WATCH)',
+    role: 'Monitoring',
     description: 'Change monitoring with snapshots, diffs and deduplicated alerts — the CF-1..CF-6 cron path; mission steps are registered only.',
     tools: ['watch', 'web_fetch', 'rss'],
     permissions: ['source:fetch'],

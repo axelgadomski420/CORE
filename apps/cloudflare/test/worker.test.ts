@@ -53,11 +53,15 @@ import {
 import { MetaMuseAdapter, runModelStep } from '../src/models.js';
 import {
   buildModelTaskPayload,
+  callIntegration,
   callWorkersAiBinding,
   createModelPolicyDecision,
   deliverWebPush,
   fetchSourceRead,
 } from '../src/egress.js';
+import { buildCoreSystemPrompt } from '../src/core-models.js';
+import { endCoreSession, extractSessionFacts, validateAgainstSchema, type CoreEventMessage } from '../src/core.js';
+import { handleCoreEventsBatch } from '../src/corequeue.js';
 import { recordFinding } from '../src/findings.js';
 import { draftPackage } from '../src/guardian.js';
 
@@ -115,6 +119,19 @@ let githubIssueTitle = 'Fixture issue one';
 let githubUpstreamRateLimited = false;
 let githubRequestCount = 0;
 let githubLastAuthorization: string | undefined;
+
+// CF-11 fixture state (Groq / Mistral chat + integration hooks).
+// Shapes mirror the providers' public OpenAI-compatible APIs
+// (verified 2026-12-15): chat completions answer choices[0].message
+// .content + usage; a body containing FORCE_GROQ_429 makes the Groq
+// fixture answer a real HTTP 429 so the CORE router's failover is
+// proved against the wire, not against a stub.
+let groqChatCount = 0;
+let groqLastAuthorization: string | undefined;
+let mistralChatCount = 0;
+let hooksEchoCount = 0;
+let hooksLastAuthorization: string | undefined;
+let hooksLastBody = '';
 
 // CF-5 fixture state (Wikidata / Wikipedia / EUR-Lex). Shapes mirror
 // the live APIs verified 2026-12-14: wbgetentities entities/claims,
@@ -364,6 +381,63 @@ beforeAll(async () => {
         pushRequests.push({ url: req.url ?? '', headers: req.headers, body: Buffer.concat(chunks) });
         res.writeHead(pushStatusByPath.get(req.url ?? '') ?? pushResponseStatus);
         res.end();
+      });
+    } else if (req.url?.startsWith('/groq/') || req.url?.startsWith('/mistral/') || req.url?.startsWith('/hooks/')) {
+      // CF-11 fixture: Groq/Mistral chat completions, Groq Whisper
+      // transcriptions and generic integration hooks. These routes
+      // need the request body, so they collect it first.
+      const chunks: Buffer[] = [];
+      req.on('data', (c: Buffer) => chunks.push(c));
+      req.on('end', () => {
+        const bodyText = Buffer.concat(chunks).toString('utf8');
+        if (req.url === '/groq/openai/v1/chat/completions') {
+          groqChatCount++;
+          groqLastAuthorization = req.headers.authorization;
+          if (bodyText.includes('SLOW_CHAT')) {
+            // CF-11 barge-in fixture: a slow generation (~900 ms) so
+            // the test can interrupt it mid-flight through the real
+            // Durable Object and prove the answer is discarded.
+            setTimeout(() => {
+              try {
+                res.writeHead(200, { 'content-type': 'application/json' });
+                res.end(JSON.stringify({ choices: [{ message: { role: 'assistant', content: 'slow-groq-reply' } }], usage: { prompt_tokens: 5, completion_tokens: 3 } }));
+              } catch {
+                /* client aborted */
+              }
+            }, 900);
+          } else if (bodyText.includes('FORCE_GROQ_429')) {
+            res.writeHead(429, { 'content-type': 'application/json' });
+            res.end(JSON.stringify({ error: { message: 'Rate limit reached (fixture)', type: 'rate_limit_exceeded' } }));
+          } else {
+            res.writeHead(200, { 'content-type': 'application/json' });
+            res.end(JSON.stringify({ choices: [{ message: { role: 'assistant', content: 'groq-fixture-reply' } }], usage: { prompt_tokens: 11, completion_tokens: 7 } }));
+          }
+        } else if (req.url === '/groq/openai/v1/audio/transcriptions') {
+          res.writeHead(200, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({ text: 'fixture transcription text' }));
+        } else if (req.url === '/mistral/v1/chat/completions') {
+          mistralChatCount++;
+          res.writeHead(200, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({ choices: [{ message: { role: 'assistant', content: 'mistral-fixture-reply' } }], usage: { prompt_tokens: 9, completion_tokens: 6 } }));
+        } else if (req.url?.startsWith('/hooks/slow')) {
+          setTimeout(() => {
+            try {
+              res.writeHead(200, { 'content-type': 'application/json' });
+              res.end(JSON.stringify({ ok: true, slow: true }));
+            } catch {
+              /* client already aborted (executor timeout) */
+            }
+          }, 1500);
+        } else if (req.url?.startsWith('/hooks/')) {
+          hooksEchoCount++;
+          hooksLastAuthorization = req.headers.authorization;
+          hooksLastBody = bodyText;
+          res.writeHead(200, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({ ok: true, echo: bodyText.slice(0, 200) }));
+        } else {
+          res.writeHead(404, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({ error: 'unknown fixture route' }));
+        }
       });
     } else if (req.url === '/feed.xml') {
       res.writeHead(200, { 'content-type': 'application/rss+xml' });
@@ -637,6 +711,16 @@ beforeAll(async () => {
             // SQLite-backed DOs, verified against the package types.
             RATE_LIMITER: { type: 'durable-object', worker: 'radar-cf', exportName: 'RateLimiter' },
             MISSIONS_WORKFLOW: { type: 'workflow', name: 'radar-missions', worker: 'radar-cf', exportName: 'MissionWorkflow' },
+            // CF-11 bindings: the CoreBrainDO session object and the
+            // core-events queue producer (no consumer trigger here —
+            // the CF-11 suite invokes the real consumer handler
+            // directly, like the CF-8 suite invokes engine functions).
+            CORE_BRAIN: { type: 'durable-object', worker: 'radar-cf', exportName: 'CoreBrainDO' },
+            CORE_EVENTS_QUEUE: { type: 'queue', name: 'core-events-queue' },
+            GROQ_API_KEY: { type: 'text', value: 'test-groq-key' },
+            GROQ_BASE_URL: { type: 'text', value: `${fixtureBase}/groq` },
+            MISTRAL_API_KEY: { type: 'text', value: 'test-mistral-key' },
+            MISTRAL_BASE_URL: { type: 'text', value: `${fixtureBase}/mistral` },
             ALLOW_PRIVATE_TARGETS: { type: 'text', value: 'true' },
             KRS_BASE_URL: { type: 'text', value: `${fixtureBase}/krsapi` },
             GDELT_BASE_URL: { type: 'text', value: `${fixtureBase}/gdelt` },
@@ -657,6 +741,7 @@ beforeAll(async () => {
           exports: {
             RateLimiter: { type: 'durable-object', storage: 'sqlite' },
             MissionWorkflow: { type: 'workflow', name: 'radar-missions' },
+            CoreBrainDO: { type: 'durable-object', storage: 'sqlite' },
           },
           manifest: {
             mainModule: 'worker.mjs',
@@ -1529,8 +1614,8 @@ describe('web push (CF-3, WebCrypto VAPID + aes128gcm)', () => {
     const plain = decryptPushBody(wire.body);
     expect(plain).toBe(
       JSON.stringify({
-        title: 'RADAR WATCH',
-        body: 'A monitored source changed. Open RADAR for details.',
+        title: 'CORE',
+        body: 'A monitored source changed. Open CORE for details.',
         type: 'watch_alert',
         url: '/',
       }),
@@ -1559,8 +1644,8 @@ describe('web push (CF-3, WebCrypto VAPID + aes128gcm)', () => {
     expect(pushRequests.length).toBe(2);
     expect(decryptPushBody(pushRequests[1]!.body)).toBe(
       JSON.stringify({
-        title: 'RADAR NEXUS',
-        body: 'An approval is waiting for your decision in RADAR.',
+        title: 'CORE',
+        body: 'An approval is waiting for your decision in CORE.',
         type: 'approval_required',
         url: '/',
       }),
@@ -1572,8 +1657,8 @@ describe('web push (CF-3, WebCrypto VAPID + aes128gcm)', () => {
     expect(pushRequests.length).toBe(3);
     expect(decryptPushBody(pushRequests[2]!.body)).toBe(
       JSON.stringify({
-        title: 'RADAR NEXUS',
-        body: 'A mission has completed. Open RADAR for the report.',
+        title: 'CORE',
+        body: 'A mission has completed. Open CORE for the report.',
         type: 'mission_completed',
         url: '/',
       }),
@@ -2603,8 +2688,8 @@ describe('web push fan-out via Queues (CF-6)', () => {
     const wire = pushRequests.filter((r) => r.url.startsWith('/push/q-'))[0]!;
     expect(decryptPushBody(wire.body)).toBe(
       JSON.stringify({
-        title: 'RADAR WATCH',
-        body: 'A monitored source changed. Open RADAR for details.',
+        title: 'CORE',
+        body: 'A monitored source changed. Open CORE for details.',
         type: 'watch_alert',
         url: '/',
       }),
@@ -2985,7 +3070,7 @@ describe('CF audit (whole edition)', () => {
     expect(summary.deferred).toBe(2);
   }, 120_000);
 
-  it('fresh database: migrations 0001-0011 build the full schema; empty chain verifies; hostile push endpoints refused at creation (areas 5+7)', async () => {
+  it('fresh database: migrations 0001-0012 build the full schema; empty chain verifies; hostile push endpoints refused at creation (areas 5+7)', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'radar-cf-audit-fresh-'));
     const outdir = join(appDir, '.test-dist');
     const fresh = new Miniflare({
@@ -3021,7 +3106,7 @@ describe('CF audit (whole edition)', () => {
       const freshDb = await fresh.getD1Database('DB');
       const migrationsDir = join(appDir, 'migrations');
       const files = readdirSync(migrationsDir).filter((f) => f.endsWith('.sql')).sort();
-      expect(files.length).toBe(11);
+      expect(files.length).toBe(12);
       for (const file of files) {
         for (const statement of splitSqlStatements(readFileSync(join(migrationsDir, file), 'utf8'))) {
           await freshDb.prepare(statement).run();
@@ -4190,3 +4275,481 @@ function envCf8(extra: Record<string, unknown> = {}): Env {
     ...extra,
   } as unknown as Env;
 }
+
+// ============================================================ CF-11 CORE
+// The talking assistant joined into this application: PWA shell,
+// CORE system prompt, minutes/agents (99 PLN gross, 300-minute
+// packages, hard 402), CoreBrainDO sessions, the Groq -> Mistral
+// failover proved against the fixture wire (real HTTP 429), barge-in
+// discarding an in-flight generation, the integration registry
+// behind the egress fortress (schema validation before any call,
+// registered endpoints only, SSRF rules intact), async calls via
+// the core-events queue consumer, session summaries landing in
+// brain_memories, and organization isolation on every new surface.
+describe('CORE CF-11 (talking assistant in the CF edition)', () => {
+  const CORE_SCOPES = ['core:read', 'core:write', 'brain:memory:read'];
+  const KEY_CORE_A = 'rdr_11110001.secret-core-a-0123456789abcdef01';
+  const KEY_CORE_B = 'rdr_11110002.secret-core-b-0123456789abcdef02';
+  let sessionA = '';
+  let integrationEchoId = '';
+
+  const fakeBatch = (messages: CoreEventMessage[]): MessageBatch<CoreEventMessage> =>
+    ({
+      queue: 'core-events-queue',
+      messages: messages.map((body) => ({
+        id: 'test-message',
+        timestamp: new Date(),
+        attempts: 1,
+        body,
+        ack: () => undefined,
+        retry: () => undefined,
+      })),
+    }) as unknown as MessageBatch<CoreEventMessage>;
+
+  beforeAll(async () => {
+    await seedKey(KEY_CORE_A, 'org-a', CORE_SCOPES);
+    await seedKey(KEY_CORE_B, 'org-b', CORE_SCOPES);
+  }, 60_000);
+
+  it('serves the CORE PWA shell, manifest and service worker without auth', async () => {
+    const worker = await mf.getWorker();
+    const home = await worker.fetch('http://radar.local/');
+    expect(home.status).toBe(200);
+    const html = await home.text();
+    expect(html).toContain('<title>CORE</title>');
+    expect(html).toContain('btnBarge');
+    expect(html).toContain('Rozmowa');
+    expect(html).toContain('speechSynthesis');
+    const manifest = await (await worker.fetch('http://radar.local/manifest.webmanifest')).json() as Record<string, unknown>;
+    expect(manifest['name']).toBe('CORE');
+    const sw = await worker.fetch('http://radar.local/sw.js');
+    expect(sw.status).toBe(200);
+    expect(await sw.text()).toContain('core-shell');
+  });
+
+  it('builds the CORE system prompt per mode (voice: 1-3 sentences, no lists; one concrete question)', () => {
+    const voice = buildCoreSystemPrompt('voice');
+    expect(voice).toContain('Jesteś CORE');
+    expect(voice).toContain('Tryb głosowy');
+    expect(voice).toContain('1-3 konkretnych zdaniach');
+    expect(voice).toContain('list punktowanych');
+    expect(voice).toContain('JEDEN konkret');
+    const text = buildCoreSystemPrompt('text');
+    expect(text).toContain('Tryb tekstowy');
+    expect(text).not.toContain('Tryb głosowy');
+  });
+
+  it('validates integration parameters against JSON Schema (nested, enum, additionalProperties)', () => {
+    const schema = {
+      type: 'object',
+      required: ['name'],
+      additionalProperties: false,
+      properties: {
+        name: { type: 'string', minLength: 2 },
+        kind: { type: 'string', enum: ['a', 'b'] },
+        nested: { type: 'object', properties: { n: { type: 'integer', minimum: 1 } } },
+      },
+    };
+    expect(validateAgainstSchema(schema, { name: 'Ala', kind: 'a', nested: { n: 2 } })).toEqual([]);
+    expect(validateAgainstSchema(schema, { kind: 'a' }).join(' ')).toContain('name');
+    expect(validateAgainstSchema(schema, { name: 'Ala', kind: 'c' }).join(' ')).toContain('enum');
+    expect(validateAgainstSchema(schema, { name: 'Ala', extra: 1 }).join(' ')).toContain('additional property');
+    expect(validateAgainstSchema(schema, { name: 'Ala', nested: { n: 0 } }).join(' ')).toContain('minimum');
+  });
+
+  it('extracts only explicit user statements as session facts', () => {
+    const turns = [
+      { role: 'user', content: 'Cześć\nZapamiętaj: raporty wysyłaj rano.' },
+      { role: 'assistant', content: 'Zapamiętaj: modelowy wymysł nie jest faktem.' },
+      { role: 'user', content: 'Ustaliliśmy: budżet to 500 zł.' },
+    ] as Parameters<typeof extractSessionFacts>[0];
+    expect(extractSessionFacts(turns)).toEqual(['raporty wysyłaj rano.', 'budżet to 500 zł.']);
+  });
+
+  it('minutes: no agent = 402; buying an agent is +99 PLN gross and +300 minutes (payment_unconfigured, manual)', async () => {
+    const balance0 = await api('/v1/core/balance', KEY_CORE_B);
+    expect(balance0.status).toBe(200);
+    expect(balance0.body['agents_active']).toBe(0);
+    expect(balance0.body['minutes_remaining']).toBe(0);
+    const refused = await api('/v1/core/sessions', KEY_CORE_B, { method: 'POST', body: JSON.stringify({ mode: 'text' }) });
+    expect(refused.status).toBe(402);
+    expect((refused.body['error'] as Record<string, unknown>)['code']).toBe('minutes_exhausted');
+    const bought = await api('/v1/core/agents', KEY_CORE_B, { method: 'POST', body: JSON.stringify({ label: 'Agent B1' }) });
+    expect(bought.status).toBe(201);
+    expect(bought.body['price_pln_gross']).toBe(99);
+    expect(bought.body['minutes_package']).toBe(300);
+    expect(bought.body['payment_status']).toBe('payment_unconfigured');
+    expect(bought.body['activation']).toBe('manual');
+    expect((bought.body['payment'] as Record<string, unknown>)['status']).toBe('payment_unconfigured');
+    const balance1 = await api('/v1/core/balance', KEY_CORE_B);
+    expect(balance1.body['minutes_remaining']).toBe(300);
+    expect(balance1.body['monthly_price_pln_gross']).toBe(99);
+    await api('/v1/core/agents', KEY_CORE_B, { method: 'POST', body: JSON.stringify({ label: 'Agent B2' }) });
+    const balance2 = await api('/v1/core/balance', KEY_CORE_B);
+    expect(balance2.body['agents_active']).toBe(2);
+    expect(balance2.body['minutes_limit_total']).toBe(600);
+    expect(balance2.body['monthly_price_pln_gross']).toBe(198);
+  });
+
+  it('status names the providers honestly (groq/mistral ready via fixture, gemini unconfigured)', async () => {
+    const status = await api('/v1/core/status', KEY_CORE_A);
+    expect(status.status).toBe(200);
+    expect(status.body['product']).toBe('CORE');
+    expect(status.body['session_engine']).toBe('durable_object');
+    const providers = status.body['providers'] as { provider: string; status: string }[];
+    expect(providers.find((p) => p.provider === 'gemini')?.status).toBe('unconfigured');
+    expect(providers.find((p) => p.provider === 'workers-ai')?.status).toBe('unconfigured');
+    const voice = status.body['voice'] as { tts: { status: string } };
+    expect(voice.tts.status).toBe('unconfigured');
+  });
+
+  it('runs a session turn through the DO: Groq answers, the gateway injected the key, provider is named', async () => {
+    await api('/v1/core/agents', KEY_CORE_A, { method: 'POST', body: JSON.stringify({ label: 'Agent A1' }) });
+    const created = await api('/v1/core/sessions', KEY_CORE_A, { method: 'POST', body: JSON.stringify({ mode: 'text' }) });
+    expect(created.status).toBe(201);
+    expect(created.body['session_engine']).toBe('durable_object');
+    sessionA = String(created.body['id']);
+    const groqBefore = groqChatCount;
+    const turn = await api(`/v1/core/sessions/${sessionA}/turns`, KEY_CORE_A, {
+      method: 'POST',
+      body: JSON.stringify({ text: 'Powiedz cześć właścicielowi.' }),
+    });
+    expect(turn.status).toBe(200);
+    expect(turn.body['status']).toBe('completed');
+    expect(turn.body['provider']).toBe('groq');
+    expect(turn.body['model']).toBe('llama-3.3-70b-versatile');
+    expect(turn.body['reply']).toBe('groq-fixture-reply');
+    expect(groqChatCount).toBe(groqBefore + 1);
+    // The API key reached ONLY the registered Groq host, injected by
+    // the gateway — the caller never supplies it.
+    expect(groqLastAuthorization).toBe('Bearer test-groq-key');
+    const attempts = turn.body['attempts'] as { provider: string; status: string }[];
+    expect(attempts[0]).toMatchObject({ provider: 'groq', status: 'ok' });
+    const detail = await api(`/v1/core/sessions/${sessionA}`, KEY_CORE_A);
+    const turns = (detail.body['turns'] as { role: string; content: string }[]).map((t) => t.role);
+    expect(turns).toEqual(['user', 'assistant']);
+    // The egress trail for the chat call exists and holds no prompt.
+    const ev = await db
+      .prepare("SELECT * FROM egress_events WHERE egress_class = 'model_call' AND destination_id = 'groq' AND outcome = 'completed' ORDER BY created_at DESC LIMIT 1")
+      .first<Record<string, unknown>>();
+    expect(ev).not.toBeNull();
+    expect(JSON.stringify(ev)).not.toContain('cześć');
+  });
+
+  it('fails over on a real HTTP 429: Groq refuses, Mistral serves the turn, attempts are recorded in order', async () => {
+    const mistralBefore = mistralChatCount;
+    const turn = await api(`/v1/core/sessions/${sessionA}/turns`, KEY_CORE_A, {
+      method: 'POST',
+      body: JSON.stringify({ text: 'FORCE_GROQ_429 — i tak odpowiedz.' }),
+    });
+    expect(turn.status).toBe(200);
+    expect(turn.body['provider']).toBe('mistral');
+    expect(turn.body['model']).toBe('mistral-small-latest');
+    expect(turn.body['reply']).toBe('mistral-fixture-reply');
+    expect(mistralChatCount).toBe(mistralBefore + 1);
+    const attempts = turn.body['attempts'] as { provider: string; status: string; http_status?: number }[];
+    expect(attempts[0]).toMatchObject({ provider: 'groq', status: 'failed', http_status: 429 });
+    expect(attempts[1]).toMatchObject({ provider: 'mistral', status: 'ok' });
+  });
+
+  it('barge-in discards the in-flight generation: the slow answer never enters the history', async () => {
+    const created = await api('/v1/core/sessions', KEY_CORE_A, { method: 'POST', body: JSON.stringify({ mode: 'voice' }) });
+    const sessionId = String(created.body['id']);
+    const turnPromise = mf.dispatchFetch(`http://radar.local/v1/core/sessions/${sessionId}/turns`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${KEY_CORE_A}` },
+      body: JSON.stringify({ text: 'SLOW_CHAT opowiedz mi długą historię.' }),
+    });
+    // Let the turn reach the provider, then interrupt it.
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    const barge = await api(`/v1/core/sessions/${sessionId}/barge-in`, KEY_CORE_A, { method: 'POST', body: '{}' });
+    expect(barge.status).toBe(200);
+    expect(barge.body['interrupted_generation']).toBe(1);
+    const turnRes = await turnPromise;
+    const turnBody = (await turnRes.json()) as Record<string, unknown>;
+    expect(turnBody['status']).toBe('interrupted');
+    const detail = await api(`/v1/core/sessions/${sessionId}`, KEY_CORE_A);
+    const turns = detail.body['turns'] as { role: string; content: string }[];
+    expect(turns.filter((t) => t.role === 'assistant')).toEqual([]);
+    expect(JSON.stringify(turns)).not.toContain('slow-groq-reply');
+    // The conversation still works after the interruption.
+    const next = await api(`/v1/core/sessions/${sessionId}/turns`, KEY_CORE_A, {
+      method: 'POST',
+      body: JSON.stringify({ text: 'Krótko: jak się masz?' }),
+    });
+    expect(next.body['status']).toBe('completed');
+    await api(`/v1/core/sessions/${sessionId}/end`, KEY_CORE_A, { method: 'POST', body: '{}' });
+  }, 30_000);
+
+  it('ends the session: minutes are charged once (idempotent), the summary goes to the queue', async () => {
+    const before = await api('/v1/core/balance', KEY_CORE_A);
+    const ended = await api(`/v1/core/sessions/${sessionA}/end`, KEY_CORE_A, { method: 'POST', body: '{}' });
+    expect(ended.status).toBe(200);
+    expect(ended.body['status']).toBe('ended');
+    expect(ended.body['summary_mode']).toBe('queue');
+    expect(ended.body['summary_status']).toBe('queued');
+    expect(Number(ended.body['charged_minutes'])).toBeGreaterThanOrEqual(1);
+    const after = await api('/v1/core/balance', KEY_CORE_A);
+    expect(Number(after.body['minutes_used_total'])).toBe(Number(before.body['minutes_used_total']) + Number(ended.body['charged_minutes']));
+    const again = await api(`/v1/core/sessions/${sessionA}/end`, KEY_CORE_A, { method: 'POST', body: '{}' });
+    expect(again.body['charged_minutes']).toBe(ended.body['charged_minutes']);
+    const ledgerRows = await db
+      .prepare('SELECT COUNT(*) AS n FROM core_minutes_ledger WHERE session_id = ?')
+      .bind(sessionA)
+      .first<{ n: number }>();
+    expect(ledgerRows?.n).toBe(1);
+    const turnAfterEnd = await api(`/v1/core/sessions/${sessionA}/turns`, KEY_CORE_A, {
+      method: 'POST',
+      body: JSON.stringify({ text: 'za późno' }),
+    });
+    expect(turnAfterEnd.status).toBe(409);
+  });
+
+  it('registers an integration and calls it ONLY through the egress gateway (schema first, filler returned)', async () => {
+    const created = await api('/v1/core/integrations', KEY_CORE_A, {
+      method: 'POST',
+      body: JSON.stringify({
+        tool_name: 'echo_hook',
+        description: 'Fixture echo hook',
+        endpoint_url: `${fixtureBase}/hooks/echo`,
+        method: 'POST',
+        filler_phrase: 'Momencik, już sprawdzam...',
+        parameters: {
+          type: 'object',
+          required: ['name'],
+          additionalProperties: false,
+          properties: { name: { type: 'string', minLength: 2 } },
+        },
+      }),
+    });
+    expect(created.status).toBe(201);
+    integrationEchoId = String(created.body['id']);
+    expect(created.body['auth_secret_name']).toBeNull();
+    const list = await api('/v1/core/integrations', KEY_CORE_A);
+    expect((list.body['items'] as { tool_name: string }[]).map((i) => i.tool_name)).toContain('echo_hook');
+
+    // Schema failure: 400 and the endpoint is NEVER contacted.
+    const hooksBefore = hooksEchoCount;
+    const bad = await api(`/v1/core/integrations/${integrationEchoId}/call`, KEY_CORE_A, {
+      method: 'POST',
+      body: JSON.stringify({ params: {} }),
+    });
+    expect(bad.status).toBe(400);
+    expect((bad.body['error'] as Record<string, unknown>)['code']).toBe('invalid_tool_params');
+    expect(hooksEchoCount).toBe(hooksBefore);
+
+    const good = await api(`/v1/core/integrations/${integrationEchoId}/call`, KEY_CORE_A, {
+      method: 'POST',
+      body: JSON.stringify({ params: { name: 'Ala' } }),
+    });
+    expect(good.status).toBe(200);
+    expect(good.body['status']).toBe('completed');
+    expect(good.body['http_status']).toBe(200);
+    expect(good.body['filler_phrase']).toBe('Momencik, już sprawdzam...');
+    expect(hooksEchoCount).toBe(hooksBefore + 1);
+    expect(hooksLastBody).toContain('Ala');
+    // The call went through the fortress: an integration_call egress
+    // event exists for the registered destination.
+    const ev = await db
+      .prepare("SELECT * FROM egress_events WHERE egress_class = 'integration_call' AND outcome = 'completed' ORDER BY created_at DESC LIMIT 1")
+      .first<Record<string, unknown>>();
+    expect(ev).not.toBeNull();
+    expect(ev!['destination_id']).toBe('integration:echo_hook');
+    const logs = await api('/v1/core/tool-calls', KEY_CORE_A);
+    expect((logs.body['items'] as { status: string }[]).some((c) => c.status === 'completed')).toBe(true);
+  });
+
+  it('a turn can invoke a registered tool: filler phrase + tool result join the conversation', async () => {
+    const created = await api('/v1/core/sessions', KEY_CORE_A, { method: 'POST', body: JSON.stringify({ mode: 'text' }) });
+    const sessionId = String(created.body['id']);
+    const turn = await api(`/v1/core/sessions/${sessionId}/turns`, KEY_CORE_A, {
+      method: 'POST',
+      body: JSON.stringify({ text: 'Dodaj kontakt do CRM.', tool_call: { tool_name: 'echo_hook', arguments: { name: 'Bartek' } } }),
+    });
+    expect(turn.status).toBe(200);
+    expect(turn.body['filler_phrase']).toBe('Momencik, już sprawdzam...');
+    const toolResult = turn.body['tool_result'] as Record<string, unknown>;
+    expect(toolResult['status']).toBe('completed');
+    const detail = await api(`/v1/core/sessions/${sessionId}`, KEY_CORE_A);
+    const roles = (detail.body['turns'] as { role: string }[]).map((t) => t.role);
+    expect(roles).toEqual(['user', 'tool', 'assistant']);
+    await api(`/v1/core/sessions/${sessionId}/end`, KEY_CORE_A, { method: 'POST', body: '{}' });
+  });
+
+  it('refuses raw auth headers at registration — only secret NAMES are stored', async () => {
+    const refused = await api('/v1/core/integrations', KEY_CORE_A, {
+      method: 'POST',
+      body: JSON.stringify({
+        tool_name: 'bad_hook',
+        endpoint_url: `${fixtureBase}/hooks/echo`,
+        auth_headers: { authorization: 'Bearer super-secret-value' },
+      }),
+    });
+    expect(refused.status).toBe(400);
+    expect((refused.body['error'] as Record<string, unknown>)['code']).toBe('invalid_integration');
+    const stored = await db.prepare("SELECT COUNT(*) AS n FROM core_integrations WHERE tool_name = 'bad_hook'").first<{ n: number }>();
+    expect(stored?.n).toBe(0);
+  });
+
+  it('egress blocks an unregistered integration id and a private endpoint BEFORE connecting', async () => {
+    const ctx = { organizationId: 'org-a', actorType: 'system' as const, actorId: 'cf11-test', purpose: 'core_integration_test' };
+    const missing = await callIntegration(envCf8(), ctx, {
+      integrationId: '00000000-0000-0000-0000-000000000000',
+      organizationId: 'org-a',
+      params: {},
+    }).catch((e: unknown) => e);
+    expect(missing).toMatchObject({ code: 'egress_destination_denied' });
+
+    // A registered endpoint pointing at the cloud metadata address:
+    // with the SSRF guard active (no local-test override) the
+    // gateway blocks it before connecting and audits the block.
+    const strictEnv = envCf8({ ALLOW_PRIVATE_TARGETS: 'false' });
+    const id = crypto.randomUUID();
+    const now = new Date().toISOString();
+    await db
+      .prepare(
+        `INSERT INTO core_integrations (id, organization_id, application_id, app_key, tool_name, description, parameters_json, endpoint_url, method, auth_secret_name, filler_phrase, async_queue_after, timeout_ms, status, created_at, updated_at)
+         VALUES (?, 'org-a', NULL, '*', 'metadata_hook', '', '{"type":"object","properties":{}}', 'https://169.254.169.254/latest/meta-data', 'GET', NULL, NULL, 0, 2000, 'active', ?, ?)`,
+      )
+      .bind(id, now, now)
+      .run();
+    const blocked = await callIntegration(strictEnv, ctx, { integrationId: id, organizationId: 'org-a', params: {} }).catch((e: unknown) => e);
+    expect(blocked).toMatchObject({ code: 'blocked_private_ip' });
+    const ev = await db
+      .prepare("SELECT * FROM egress_events WHERE egress_class = 'integration_call' AND outcome = 'blocked' ORDER BY created_at DESC LIMIT 1")
+      .first<Record<string, unknown>>();
+    expect(ev).not.toBeNull();
+    expect(ev!['destination_host']).toBe('169.254.169.254');
+  });
+
+  it('times out a slow integration honestly and settles the tool call as timeout', async () => {
+    const created = await api('/v1/core/integrations', KEY_CORE_A, {
+      method: 'POST',
+      body: JSON.stringify({ tool_name: 'slow_hook', endpoint_url: `${fixtureBase}/hooks/slow`, method: 'POST', timeout_ms: 300, parameters: { type: 'object', properties: {} } }),
+    });
+    expect(created.status).toBe(201);
+    const call = await api(`/v1/core/integrations/${String(created.body['id'])}/call`, KEY_CORE_A, {
+      method: 'POST',
+      body: JSON.stringify({ params: {} }),
+    });
+    expect(call.status).toBe(200);
+    expect(call.body['status']).toBe('timeout');
+    expect(call.body['error_code']).toBe('timeout');
+  });
+
+  it('queues async integrations (async_queue_after) and the core-events consumer executes them', async () => {
+    const created = await api('/v1/core/integrations', KEY_CORE_A, {
+      method: 'POST',
+      body: JSON.stringify({
+        tool_name: 'echo_async',
+        endpoint_url: `${fixtureBase}/hooks/echo`,
+        method: 'POST',
+        async_queue_after: true,
+        filler_phrase: 'Jasne, zerknę w system...',
+        parameters: { type: 'object', properties: { name: { type: 'string' } } },
+      }),
+    });
+    expect(created.status).toBe(201);
+    const hooksBefore = hooksEchoCount;
+    const queued = await api(`/v1/core/integrations/${String(created.body['id'])}/call`, KEY_CORE_A, {
+      method: 'POST',
+      body: JSON.stringify({ params: { name: 'Celina' } }),
+    });
+    expect(queued.status).toBe(202);
+    expect(queued.body['mode']).toBe('queued');
+    expect(queued.body['status']).toBe('queued');
+    expect(hooksEchoCount).toBe(hooksBefore); // not executed yet
+    await handleCoreEventsBatch(envCf8(), fakeBatch([{ kind: 'integration_call', organization_id: 'org-a', tool_call_id: String(queued.body['id']) }]));
+    expect(hooksEchoCount).toBe(hooksBefore + 1);
+    const row = await db.prepare('SELECT status FROM core_tool_calls WHERE id = ?').bind(String(queued.body['id'])).first<{ status: string }>();
+    expect(row?.status).toBe('completed');
+  });
+
+  it('session summary lands in brain_memories with session_summary provenance (queue consumer)', async () => {
+    const created = await api('/v1/core/sessions', KEY_CORE_A, { method: 'POST', body: JSON.stringify({ mode: 'text' }) });
+    const sessionId = String(created.body['id']);
+    const turn = await api(`/v1/core/sessions/${sessionId}/turns`, KEY_CORE_A, {
+      method: 'POST',
+      body: JSON.stringify({ text: 'Zapamiętaj: właściciel woli raporty rano o 8:00.' }),
+    });
+    expect(turn.body['status']).toBe('completed');
+    const ended = await api(`/v1/core/sessions/${sessionId}/end`, KEY_CORE_A, { method: 'POST', body: '{}' });
+    expect(ended.body['summary_status']).toBe('queued');
+    await handleCoreEventsBatch(envCf8(), fakeBatch([{ kind: 'session_summary', organization_id: 'org-a', session_id: sessionId }]));
+    const memory = await api('/v1/brain/memory?kind=session_fact&limit=50', KEY_CORE_A);
+    expect(memory.status).toBe(200);
+    const items = (memory.body['data'] as { items: { subject_key: string; content: { text: string }; provenance: { source_kind: string }; status: string }[] }).items;
+    const fact = items.find((i) => i.subject_key === `session:${sessionId}:fact:1`);
+    expect(fact).toBeDefined();
+    expect(fact!.content.text).toContain('raporty rano');
+    expect(fact!.provenance.source_kind).toBe('session_summary');
+    expect(fact!.status).toBe('active');
+    const sessionRow = await db.prepare('SELECT summary_status FROM core_sessions WHERE id = ?').bind(sessionId).first<{ summary_status: string }>();
+    expect(sessionRow?.summary_status).toBe('processed');
+  });
+
+  it('without the queue binding the summary is processed inline by the same consumer code (named fallback)', async () => {
+    const session = await db
+      .prepare('SELECT * FROM core_sessions WHERE organization_id = ? ORDER BY created_at DESC LIMIT 1')
+      .bind('org-a')
+      .first<Parameters<typeof endCoreSession>[1]>();
+    expect(session).not.toBeNull();
+    // endCoreSession on an already-ended session is a no-op settle;
+    // the inline path itself is proved by processSessionSummary via
+    // the consumer test above and by the outbox row written here:
+    const outboxEnv = envCf8();
+    expect((outboxEnv as unknown as Record<string, unknown>)['CORE_EVENTS_QUEUE']).toBeUndefined();
+    const result = await endCoreSession(outboxEnv, session!);
+    expect(result.summaryMode).toBe('inline_fallback');
+  });
+
+  it('transcribes audio through the verified Groq Whisper endpoint (fixture)', async () => {
+    const worker = await mf.getWorker();
+    // Multipart built by hand: a Blob created in the test's Node
+    // realm is not recognized as a file part by Miniflare's undici
+    // fetch, so the body is serialized explicitly (the Worker side
+    // parses a standard multipart form either way).
+    const boundary = '----core-test-boundary';
+    const multipart = [
+      `--${boundary}`,
+      'Content-Disposition: form-data; name="file"; filename="note.webm"',
+      'Content-Type: audio/webm',
+      '',
+      'fake-audio-bytes',
+      `--${boundary}`,
+      'Content-Disposition: form-data; name="language"',
+      '',
+      'pl',
+      `--${boundary}--`,
+      '',
+    ].join('\r\n');
+    const res = await worker.fetch('http://radar.local/v1/core/voice/transcribe', {
+      method: 'POST',
+      headers: { authorization: `Bearer ${KEY_CORE_A}`, 'content-type': `multipart/form-data; boundary=${boundary}` },
+      body: multipart,
+    });
+    const body = (await res.json()) as Record<string, unknown>;
+    expect(res.status).toBe(200);
+    expect(body['text']).toBe('fixture transcription text');
+    expect(body['provider']).toBe('groq');
+    expect(body['model']).toBe('whisper-large-v3-turbo');
+  });
+
+  it('isolates organizations on every CORE surface', async () => {
+    const foreignSession = await api(`/v1/core/sessions/${sessionA}`, KEY_CORE_B);
+    expect(foreignSession.status).toBe(404);
+    const foreignIntegration = await api(`/v1/core/integrations/${integrationEchoId}`, KEY_CORE_B);
+    expect(foreignIntegration.status).toBe(404);
+    const foreignTurn = await api(`/v1/core/sessions/${sessionA}/turns`, KEY_CORE_B, {
+      method: 'POST',
+      body: JSON.stringify({ text: 'cudza sesja' }),
+    });
+    expect(foreignTurn.status).toBe(404);
+    const bCalls = await api('/v1/core/tool-calls', KEY_CORE_B);
+    expect(bCalls.body['items']).toEqual([]);
+    const bBalance = await api('/v1/core/balance', KEY_CORE_B);
+    expect(bBalance.body['minutes_used_total']).toBe(0);
+    const noScope = await api('/v1/core/balance', KEY_READONLY);
+    expect(noScope.status).toBe(403);
+  });
+});

@@ -40,7 +40,7 @@ export function KnowledgePage(props: { locale: Locale }) {
   return (
     <div style={{ display: 'grid', gap: 20 }}>
       <Card>
-        <h1 style={{ marginTop: 0, fontSize: 20 }}>RADAR KNOWLEDGE</h1>
+        <h1 style={{ marginTop: 0, fontSize: 20 }}>CORE KNOWLEDGE</h1>
         <p style={{ color: 'var(--radar-muted)', fontSize: 13 }}>
           {pl
             ? 'Encje i relacje z wyników rejestrowych (firma → adres, dokument → firma), każda z provenance (provider, URL, data pobrania). Wyszukiwanie: full-text + trigram (pg_trgm). Embeddingów NIE ma w tym etapie — brak skonfigurowanego modelu embeddingowego; pgvector zostaje na przyszłość.'

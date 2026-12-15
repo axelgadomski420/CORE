@@ -5,7 +5,7 @@
  * server in a push message; details are behind login in the app.
  */
 self.addEventListener('push', (event) => {
-  let data = { title: 'RADAR', body: '', type: 'generic', url: '/' };
+  let data = { title: 'CORE', body: '', type: 'generic', url: '/' };
   try {
     if (event.data) data = { ...data, ...event.data.json() };
   } catch {

@@ -1,4 +1,7 @@
-# CF-10 „WARSTWA NIEZAWODNOŚCI” — maksimum osiągalnej niezawodności dla edycji Cloudflare RADAR
+# CF-10 „WARSTWA NIEZAWODNOŚCI” — maksimum osiągalnej niezawodności dla edycji Cloudflare CORE (dawniej RADAR)
+
+> **Rebranding 2026-12-15:** produkt nazywa się obecnie **CORE** (decyzja właściciela). Dokument powstał pod nazwą RADAR — wystąpienia „RADAR" w treści historycznej (etapy, commity, migracje) pozostają jako zapis historii.
+
 
 **Status: projekt wykonawczy, bez kodu.** CF-10 jest warstwą poprzeczną po CF-7 (piramida agentów, migracja `0008_pyramid.sql` — zbudowana), CF-8 „MÓZG” (projekt: migracje `0009_egress_apps.sql`, `0010_brain_tasks_memory.sql`, `0011_people.sql`) i CF-9 DREAMS (nocny cykl + Mission Control, projekt). Niniejszy dokument projektuje funkcje niezawodności jako jeden system: dla każdej funkcji podaje mechanizm, dowód istnienia w RADAR/SALDO (ścieżka), lukę, sposób wbudowania w edycję CF przy limitach Free oraz test dowodowy.
 

@@ -79,7 +79,7 @@ export function WatchPage(props: { locale: Locale }) {
   return (
     <div style={{ display: 'grid', gap: 20 }}>
       <Card>
-        <h1 style={{ marginTop: 0, fontSize: 20 }}>RADAR WATCH</h1>
+        <h1 style={{ marginTop: 0, fontSize: 20 }}>CORE WATCH</h1>
         <p style={{ color: 'var(--radar-muted)', fontSize: 13 }}>
           {pl
             ? 'Monitoring stron, feedów RSS i rekordów rejestrowych (KRS / Biała Lista). Zmiana treści względem poprzedniego snapshotu tworzy alert z diffem; alerty są deduplikowane po parze hashy. Koszt sprawdzenia: 0 (providery bezkluczowe).'

@@ -161,10 +161,10 @@ export async function getPushConfig(env: Env): Promise<PushConfig | null> {
 export type PushEventType = 'watch_alert' | 'mission_completed' | 'mission_failed' | 'approval_required';
 
 const EVENT_TEXT: Record<PushEventType, { title: string; body: string }> = {
-  watch_alert: { title: 'RADAR WATCH', body: 'A monitored source changed. Open RADAR for details.' },
-  mission_completed: { title: 'RADAR NEXUS', body: 'A mission has completed. Open RADAR for the report.' },
-  mission_failed: { title: 'RADAR NEXUS', body: 'A mission has failed. Open RADAR for details.' },
-  approval_required: { title: 'RADAR NEXUS', body: 'An approval is waiting for your decision in RADAR.' },
+  watch_alert: { title: 'CORE', body: 'A monitored source changed. Open CORE for details.' },
+  mission_completed: { title: 'CORE', body: 'A mission has completed. Open CORE for the report.' },
+  mission_failed: { title: 'CORE', body: 'A mission has failed. Open CORE for details.' },
+  approval_required: { title: 'CORE', body: 'An approval is waiting for your decision in CORE.' },
 };
 
 /** Minimal payload: generic text + event type only (no confidential

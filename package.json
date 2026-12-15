@@ -2,7 +2,7 @@
   "name": "radar",
   "private": true,
   "version": "0.1.0",
-  "description": "RADAR — SEE EVERYTHING THAT MATTERS. Phase 2 Foundation.",
+  "description": "CORE (dawniej RADAR) — gadający asystent i mózg aplikacji. Monolit: Phase 2 Foundation; edycja Cloudflare: CF-1..CF-11.",
   "engines": { "node": ">=22" },
   "scripts": {
     "build": "pnpm -r --if-present build",
