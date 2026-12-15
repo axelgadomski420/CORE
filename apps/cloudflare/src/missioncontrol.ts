@@ -7,6 +7,7 @@ import { getQueueBudget } from './pushqueue.js';
 import { getPushConfig } from './push.js';
 import { getWriteBudget } from './governor.js';
 import { latestLearnStatus } from './learn.js';
+import { missionControlStrategies } from './strategies.js';
 import type { Env } from './providers.js';
 
 /**
@@ -171,5 +172,10 @@ export async function getMissionControl(env: Env, organizationId: string): Promi
       alerts_unread: unreadAlerts?.n ?? 0,
       push_status: pushConfig ? 'configured' : 'push_unconfigured',
     },
+    // CF-24: the strategy layer's summary — planned runs today,
+    // plans held at the approval gate, deferred off-peak starts
+    // and the strategy forecasts' calibration (labelled
+    // ai_prediction inside; full detail on /v1/admin/strategies).
+    strategies: await missionControlStrategies(db, organizationId).catch(() => ({ has_data: false, status: 'unavailable' })),
   };
 }

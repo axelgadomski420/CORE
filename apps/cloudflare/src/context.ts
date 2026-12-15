@@ -73,6 +73,142 @@ interface Section {
 
 const estimateTokens = (text: string): number => Math.ceil(text.length / 4);
 
+// ---------------------------------------------------------------------------
+// CF-24 context cache (migration 0027, table context_cache)
+// ---------------------------------------------------------------------------
+// The L1 brief section and the L2 LEARN-delta section are the
+// most re-read, least-changing parts of the pack: the brief
+// changes at most once a day, the deltas only when a LEARN cycle
+// completes. Their FORMATTED form is cached per (org, section)
+// under a version tag derived from the source rows themselves —
+// the brief row id for L1, the newest completed cycle's hour_key
+// for L2 — so new source data invalidates the entry BY
+// CONSTRUCTION (the tag no longer matches). A 5-minute TTL bounds
+// the residual staleness (the L2 24 h window sliding), and
+// learn.ts / dreams.ts additionally delete the entry the moment
+// they write new source data. L3 (question-specific retrieval)
+// and L4 (live numbers) are NEVER cached — they are the pack's
+// freshness guarantee. A cache miss or any cache error falls back
+// to building the section from the rows, so the cache can only
+// ever cost time, never correctness.
+
+interface CachedSection {
+  lines: string[];
+  items: ContextPackItem[];
+  findingIds: string[];
+}
+
+const SECTION_TTL_MS = 300_000;
+
+async function cachedSection(
+  db: D1Database,
+  orgId: string,
+  section: 'l1_brief' | 'l2_learn_delta',
+  versionTag: string,
+): Promise<CachedSection | null> {
+  try {
+    const row = await db
+      .prepare('SELECT payload_json, expires_at FROM context_cache WHERE organization_id = ? AND section = ? AND version_tag = ?')
+      .bind(orgId, section, versionTag)
+      .first<{ payload_json: string; expires_at: string }>();
+    if (!row || new Date(row.expires_at).getTime() <= Date.now()) return null;
+    await db
+      .prepare('UPDATE context_cache SET hits = hits + 1 WHERE organization_id = ? AND section = ?')
+      .bind(orgId, section)
+      .run()
+      .catch(() => undefined);
+    return JSON.parse(row.payload_json) as CachedSection;
+  } catch {
+    return null;
+  }
+}
+
+async function storeSection(
+  db: D1Database,
+  orgId: string,
+  section: 'l1_brief' | 'l2_learn_delta',
+  versionTag: string,
+  payload: CachedSection,
+): Promise<void> {
+  const now = nowIso();
+  await db
+    .prepare(
+      `INSERT INTO context_cache (organization_id, section, version_tag, payload_json, hits, created_at, expires_at)
+       VALUES (?, ?, ?, ?, 0, ?, ?)
+       ON CONFLICT (organization_id, section) DO UPDATE SET
+         version_tag = excluded.version_tag, payload_json = excluded.payload_json,
+         created_at = excluded.created_at, expires_at = excluded.expires_at`,
+    )
+    .bind(orgId, section, versionTag, JSON.stringify(payload), now, new Date(Date.now() + SECTION_TTL_MS).toISOString())
+    .run()
+    .catch(() => undefined);
+}
+
+/** Eager invalidation for the writers of the cached sections'
+ * source data (learn.ts after a completed cycle, dreams.ts after
+ * a new brief). The version tags already make stale entries
+ * unreachable; this additionally frees the row and resets the
+ * hit counter so the admin view stays truthful. */
+export async function invalidateContextCache(
+  db: D1Database,
+  orgId: string,
+  section?: 'l1_brief' | 'l2_learn_delta',
+): Promise<void> {
+  if (section) {
+    await db.prepare('DELETE FROM context_cache WHERE organization_id = ? AND section = ?').bind(orgId, section).run().catch(() => undefined);
+  } else {
+    await db.prepare('DELETE FROM context_cache WHERE organization_id = ?').bind(orgId).run().catch(() => undefined);
+  }
+}
+
+/** Cache telemetry for the strategy card: hit counts come from
+ * the table itself; with no rows the honest answer is zeros. */
+export async function contextCacheStats(
+  db: D1Database,
+  orgId: string,
+): Promise<{ hits: number; sections: number; ttl_seconds: number }> {
+  try {
+    const row = await db
+      .prepare('SELECT COALESCE(SUM(hits), 0) AS hits, COUNT(*) AS sections FROM context_cache WHERE organization_id = ?')
+      .bind(orgId)
+      .first<{ hits: number; sections: number }>();
+    return { hits: row?.hits ?? 0, sections: row?.sections ?? 0, ttl_seconds: SECTION_TTL_MS / 1000 };
+  } catch {
+    return { hits: 0, sections: 0, ttl_seconds: SECTION_TTL_MS / 1000 };
+  }
+}
+
+async function buildLearnDeltaSection(db: D1Database, orgId: string, since: string): Promise<CachedSection> {
+  const { results: cycles } = await db
+    .prepare("SELECT hour_key, delta_json FROM learn_cycles WHERE organization_id = ? AND status = 'completed' AND started_at >= ? ORDER BY hour_key DESC LIMIT 24")
+    .bind(orgId, since)
+    .all<{ hour_key: string; delta_json: string }>()
+    .catch(() => ({ results: [] as { hour_key: string; delta_json: string }[] }));
+  const deltaLines: string[] = [];
+  const deltaItems: ContextPackItem[] = [];
+  const deltaFindingIds = new Set<string>();
+  for (const cycle of cycles) {
+    if (deltaLines.length >= 8) break;
+    try {
+      const delta = JSON.parse(cycle.delta_json) as { findings?: { id?: string; kind: string; title: string }[]; facts_applied?: number; facts_proposed?: number };
+      for (const f of delta.findings ?? []) {
+        if (deltaLines.length >= 8) break;
+        if (!f.title) continue;
+        if (f.id) deltaFindingIds.add(f.id);
+        deltaLines.push(`- [ustalenie: ${f.kind}, ${cycle.hour_key}] ${f.title}`);
+        deltaItems.push({ kind: 'learn_delta', ref: cycle.hour_key, source: `learn:${cycle.hour_key}` });
+      }
+    } catch {
+      /* a malformed delta contributes nothing, never a guess */
+    }
+  }
+  return {
+    lines: deltaLines.length > 0 ? ['Zmiany z ostatnich godzin (cykl uczenia):', ...deltaLines] : [],
+    items: deltaItems,
+    findingIds: [...deltaFindingIds],
+  };
+}
+
 export async function assembleContextPack(
   db: D1Database,
   input: {
@@ -143,33 +279,33 @@ export async function assembleContextPack(
     }
   }
 
-  // ---- L2 LEARN deltas (last 24 h, newest first)
+  // ---- L2 LEARN deltas (last 24 h, newest first) — CF-24: the
+  // formatted section is served from context_cache when the
+  // newest completed cycle's hour_key still matches the cached
+  // version tag; a completed cycle changes the tag, so a stale
+  // delta section is unreachable by construction.
   const since = new Date(Date.now() - 24 * 3600_000).toISOString();
-  const { results: cycles } = await db
-    .prepare("SELECT hour_key, delta_json FROM learn_cycles WHERE organization_id = ? AND status = 'completed' AND started_at >= ? ORDER BY hour_key DESC LIMIT 24")
+  const latestCycle = await db
+    .prepare("SELECT hour_key FROM learn_cycles WHERE organization_id = ? AND status = 'completed' AND started_at >= ? ORDER BY hour_key DESC LIMIT 1")
     .bind(orgId, since)
-    .all<{ hour_key: string; delta_json: string }>()
-    .catch(() => ({ results: [] as { hour_key: string; delta_json: string }[] }));
-  const deltaLines: string[] = [];
-  const deltaItems: ContextPackItem[] = [];
-  const deltaFindingIds = new Set<string>();
-  for (const cycle of cycles) {
-    if (deltaLines.length >= 8) break;
-    try {
-      const delta = JSON.parse(cycle.delta_json) as { findings?: { id?: string; kind: string; title: string }[]; facts_applied?: number; facts_proposed?: number };
-      for (const f of delta.findings ?? []) {
-        if (deltaLines.length >= 8) break;
-        if (!f.title) continue;
-        if (f.id) deltaFindingIds.add(f.id);
-        deltaLines.push(`- [ustalenie: ${f.kind}, ${cycle.hour_key}] ${f.title}`);
-        deltaItems.push({ kind: 'learn_delta', ref: cycle.hour_key, source: `learn:${cycle.hour_key}` });
-      }
-    } catch {
-      /* a malformed delta contributes nothing, never a guess */
+    .first<{ hour_key: string }>()
+    .catch(() => null);
+  let deltaFindingIds = new Set<string>();
+  const cachedDelta = latestCycle ? await cachedSection(db, orgId, 'l2_learn_delta', latestCycle.hour_key) : null;
+  if (cachedDelta) {
+    deltaFindingIds = new Set(cachedDelta.findingIds);
+    if (cachedDelta.lines.length > 0) {
+      sections.push({ priority: 2, lines: cachedDelta.lines, items: cachedDelta.items });
     }
-  }
-  if (deltaLines.length > 0) {
-    sections.push({ priority: 2, lines: ['Zmiany z ostatnich godzin (cykl uczenia):', ...deltaLines], items: deltaItems });
+  } else {
+    const built = await buildLearnDeltaSection(db, orgId, since);
+    deltaFindingIds = new Set(built.findingIds);
+    if (built.lines.length > 0) {
+      sections.push({ priority: 2, lines: built.lines, items: built.items });
+    }
+    if (latestCycle && built.lines.length > 0) {
+      await storeSection(db, orgId, 'l2_learn_delta', latestCycle.hour_key, built);
+    }
   }
 
   // ---- L3 findings + memories matching the question
@@ -227,33 +363,44 @@ export async function assembleContextPack(
   }
 
   // ---- L1 the morning brief (the day's map, lowest priority)
+  // CF-24: cached under the brief row's own id — a new brief is
+  // a new row, so the tag changes with the data itself.
   const orgBrief = await db
-    .prepare('SELECT brief_date, body_json FROM morning_briefs WHERE organization_id = ? ORDER BY brief_date DESC, created_at DESC LIMIT 1')
+    .prepare('SELECT id, brief_date, body_json FROM morning_briefs WHERE organization_id = ? ORDER BY brief_date DESC, created_at DESC LIMIT 1')
     .bind(orgId)
-    .first<{ brief_date: string; body_json: string }>()
+    .first<{ id: string; brief_date: string; body_json: string }>()
     .catch(() => null);
   if (orgBrief) {
-    try {
-      const body = JSON.parse(orgBrief.body_json) as Record<string, unknown>;
-      const headline = typeof body['headline'] === 'string' ? (body['headline'] as string) : typeof body['summary'] === 'string' ? (body['summary'] as string) : '';
-      const lines: string[] = [];
-      if (headline) lines.push(headline);
-      for (const value of Object.values(body)) {
-        if (Array.isArray(value)) {
-          for (const entry of value.slice(0, 3)) {
-            if (typeof entry === 'string') lines.push(`- ${entry}`);
+    const cachedBrief = await cachedSection(db, orgId, 'l1_brief', orgBrief.id);
+    if (cachedBrief) {
+      if (cachedBrief.lines.length > 0) {
+        sections.push({ priority: 5, lines: cachedBrief.lines, items: cachedBrief.items });
+      }
+    } else {
+      try {
+        const body = JSON.parse(orgBrief.body_json) as Record<string, unknown>;
+        const headline = typeof body['headline'] === 'string' ? (body['headline'] as string) : typeof body['summary'] === 'string' ? (body['summary'] as string) : '';
+        const lines: string[] = [];
+        if (headline) lines.push(headline);
+        for (const value of Object.values(body)) {
+          if (Array.isArray(value)) {
+            for (const entry of value.slice(0, 3)) {
+              if (typeof entry === 'string') lines.push(`- ${entry}`);
+            }
           }
         }
+        if (lines.length > 0) {
+          const briefSection: CachedSection = {
+            lines: [`[brief: ${orgBrief.brief_date}]`, ...lines.slice(0, 6)],
+            items: [{ kind: 'brief', ref: orgBrief.brief_date, source: `brief:${orgBrief.brief_date}` }],
+            findingIds: [],
+          };
+          sections.push({ priority: 5, lines: briefSection.lines, items: briefSection.items });
+          await storeSection(db, orgId, 'l1_brief', orgBrief.id, briefSection);
+        }
+      } catch {
+        /* an unreadable brief contributes nothing */
       }
-      if (lines.length > 0) {
-        sections.push({
-          priority: 5,
-          lines: [`[brief: ${orgBrief.brief_date}]`, ...lines.slice(0, 6)],
-          items: [{ kind: 'brief', ref: orgBrief.brief_date, source: `brief:${orgBrief.brief_date}` }],
-        });
-      }
-    } catch {
-      /* an unreadable brief contributes nothing */
     }
   }
 

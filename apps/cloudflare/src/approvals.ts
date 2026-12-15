@@ -1,8 +1,9 @@
 import { HttpError, type ApiKeyContext } from './auth.js';
 import { appendAudit, nowIso } from './db.js';
 import { emitCoreEvent, executeToolCallNow, loadIntegration, type CoreToolCallRow } from './core.js';
-import { decideApproval, loadMission, loadSteps } from './missions.js';
+import { decideApproval, loadMission, loadSteps, rejectPlannedMission } from './missions.js';
 import { executeNumberOrder, rejectNumberOrder } from './numbers.js';
+import { startPlannedMission } from './strategies.js';
 import { selectExecutor } from './executor.js';
 import type { Env } from './providers.js';
 
@@ -30,7 +31,7 @@ import type { Env } from './providers.js';
 
 export interface PendingApprovalDto {
   id: string;
-  kind: 'integration_call' | 'mission_step' | 'number_order';
+  kind: 'integration_call' | 'mission_step' | 'number_order' | 'mission_plan';
   title: string;
   detail: Record<string, unknown>;
   status: string;
@@ -89,7 +90,7 @@ export async function listPendingApprovals(db: D1Database, organizationId: strin
     const detail = JSON.parse(row.detail_json) as Record<string, unknown>;
     items.push({
       id: row.id,
-      kind: row.kind === 'number_order' ? 'number_order' : 'integration_call',
+      kind: row.kind === 'number_order' ? 'number_order' : row.kind === 'mission_plan' ? 'mission_plan' : 'integration_call',
       title: row.title,
       detail,
       status: row.status,
@@ -97,6 +98,7 @@ export async function listPendingApprovals(db: D1Database, organizationId: strin
       integration_id: row.integration_id ?? undefined,
       tool_call_id: row.tool_call_id ?? undefined,
       order_id: typeof detail['order_id'] === 'string' ? detail['order_id'] : undefined,
+      mission_id: typeof detail['mission_id'] === 'string' ? detail['mission_id'] : undefined,
     });
   }
   const { results: steps } = await db
@@ -168,6 +170,13 @@ export async function resolveApproval(
         const detail = JSON.parse(row.detail_json) as Record<string, unknown>;
         if (typeof detail['order_id'] === 'string') await rejectNumberOrder(db, detail['order_id']);
       }
+      if (row.kind === 'mission_plan') {
+        // CF-24: a rejected plan ends the mission through the
+        // engine's finalize path (reason 'plan_rejected'); nothing
+        // about the mission ever ran.
+        const detail = JSON.parse(row.detail_json) as Record<string, unknown>;
+        if (typeof detail['mission_id'] === 'string') await rejectPlannedMission(env, detail['mission_id']);
+      }
       await appendAudit(db, {
         organizationId: key.organizationId,
         actorType: 'api_key',
@@ -219,6 +228,27 @@ export async function resolveApproval(
         .run();
       const updated = await db.prepare('SELECT * FROM pending_approvals WHERE id = ?').bind(row.id).first<PendingApprovalRow>();
       return { ...pendingApprovalDto(updated!), executed: finalStatus === 'executed', execution };
+    }
+    if (row.kind === 'mission_plan') {
+      // CF-24: an approved plan starts the mission through the
+      // strategy layer (which re-checks a possible off-peak
+      // deferral frozen into the plan before starting the
+      // executor). The decision above is already recorded, so a
+      // lost wake-up can never lose it — the mission stays queued
+      // and reconcilable.
+      const detail = JSON.parse(row.detail_json) as Record<string, unknown>;
+      const missionId = typeof detail['mission_id'] === 'string' ? detail['mission_id'] : null;
+      if (!missionId) {
+        throw new HttpError(500, 'internal_error', 'mission_plan approval row is missing its mission reference');
+      }
+      const started = await startPlannedMission(env, key.organizationId, missionId, waitUntil);
+      const execution = { mode: 'mission_start', started: started.started, deferred_until: started.deferred_until };
+      await db
+        .prepare('UPDATE pending_approvals SET status = ?, execution_json = ?, updated_at = ? WHERE id = ?')
+        .bind(started.started ? 'executed' : 'approved', JSON.stringify(execution), nowIso(), row.id)
+        .run();
+      const updated = await db.prepare('SELECT * FROM pending_approvals WHERE id = ?').bind(row.id).first<PendingApprovalRow>();
+      return { ...pendingApprovalDto(updated!), executed: started.started, execution };
     }
     if (!row.tool_call_id || !row.integration_id) {
       throw new HttpError(500, 'internal_error', 'pending approval row is missing its tool call reference');

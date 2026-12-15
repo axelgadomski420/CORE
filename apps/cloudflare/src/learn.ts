@@ -5,6 +5,7 @@ import { runDueChecks } from './watch.js';
 import { addFact, SENSITIVE_CATEGORIES } from './people.js';
 import { ensureApplication } from './brain.js';
 import { createProposal } from './learning.js';
+import { invalidateContextCache } from './context.js';
 import { learningAllowed } from './testplan.js';
 
 /**
@@ -244,6 +245,10 @@ export async function runLearnCycle(
       entityId: hourKey,
       metadata: { findings_new: findings.length, facts_applied: factsApplied, facts_proposed: factsProposed, watch_processed: watch.processed },
     }).catch(() => undefined);
+    // CF-24: a completed cycle is new L2 source data — drop the
+    // cached delta section (the hour_key version tag already
+    // makes the old entry unreachable; this frees it eagerly).
+    await invalidateContextCache(db, organizationId, 'l2_learn_delta').catch(() => undefined);
     return { status: 'completed', hourKey, findingsNew: findings.length, factsApplied, factsProposed };
   } catch (e) {
     await db

@@ -1198,6 +1198,53 @@ function refreshAdmin() {
     html += errs.slice(0, 5).map(function (e) { return '<div class="kv"><span>' + esc(e.ts) + ' · ' + esc(e.provider) + '/' + esc(e.model) + ' · ' + esc(e.agent_name) + (e.http_status ? ' · HTTP ' + e.http_status : '') + '</span><b>' + esc((e.error_message || '').slice(0, 80)) + '</b></div>'; }).join('');
     box.innerHTML = html || '<div class="empty">Brak danych optymalizatora.</div>';
   });
+  api('/v1/admin/strategies').then(function (r) {
+    var box = $('strategiesBox');
+    if (!box) return;
+    if (r.status !== 200) { box.textContent = 'Brak danych — sprawdź klucz API.'; return; }
+    var d = r.body;
+    var html = '';
+    if (!d.has_data) {
+      html += '<div class="empty">Brak rozliczonych misji — pamięć strategii jest pusta. Pierwsze plany i prognozy pojawią się po pierwszych większych misjach.</div>';
+    }
+    html += kv('Misje w pamięci strategii', String(d.runs_total || 0) + ' · plany wstrzymane na bramce: ' + (d.held_for_approval || 0) + ' · odroczone poza szczyt: ' + ((d.deferred || []).length));
+    (d.variants || []).forEach(function (v) {
+      html += '<div class="kv"><span>' + esc(v.task_type) + ' · wariant ' + esc(v.variant) + (v.touches_rules ? ' · dotyka reguł (promocja tylko przez bramkę propozycji)' : '') + ' · wykonań: ' + v.runs + (v.success_rate !== null && v.success_rate !== undefined ? ' · skuteczność ' + Math.round(v.success_rate * 100) + '%' : '') + (v.avg_cost_usd !== null && v.avg_cost_usd !== undefined ? ' · śr. koszt $' + Number(v.avg_cost_usd).toFixed(4) : '') + '</span><b>' + esc(v.status) + '</b></div>';
+    });
+    (d.shadow || []).forEach(function (s) {
+      html += '<div class="kv"><span>cień kontrfaktyczny: ' + esc(s.task_type) + '/' + esc(s.variant) + ' · próba ' + s.shadow_sample + (s.shadow_est_cost_avg !== null && s.shadow_est_cost_avg !== undefined ? ' · est. koszt $' + Number(s.shadow_est_cost_avg).toFixed(4) : '') + (s.promotable ? ' · spełnia bramki promocji' : ' · blokady: ' + (s.promotion_blockers || []).join('; ')) + '</span><b>' + (s.promotable ? 'gotowy do decyzji' : 'w cieniu') + '</b></div>';
+      if (s.promotable) {
+        html += '<div class="row"><button class="act" data-strategy-promote="' + esc(s.variant) + '" data-strategy-task="' + esc(s.task_type) + '">Awansuj wariant ' + esc(s.variant) + ' (' + esc(s.task_type) + ')</button></div>';
+      }
+    });
+    if (d.savings && d.savings.has_data) {
+      html += kv('Oszczędności (telemetria)', '$' + Number(d.savings.net_usd).toFixed(4) + ' na ' + d.savings.runs_counted + ' misjach — ' + d.savings.basis);
+    } else if (d.savings) {
+      html += kv('Oszczędności', 'brak licznika — ' + (d.savings.reason || 'za mało danych'));
+    }
+    var cal = (d.forecasts && d.forecasts.calibration) || {};
+    Object.keys(cal).forEach(function (t) {
+      var c = cal[t];
+      html += '<div class="kv"><span>prognoza AI: ' + esc(t) + ' · rozliczonych ' + c.settled + ' · ocenionych ' + c.scored + (c.mean_brier !== null && c.mean_brier !== undefined ? ' · Brier ' + c.mean_brier : '') + '</span><b>' + (c.calibration_status === 'tracking' ? 'kalibracja śledzona' : 'za mało danych') + '</b></div>';
+    });
+    var pools = (d.forecasts && d.forecasts.pools) || [];
+    pools.filter(function (p) { return !p.abstained; }).slice(0, 4).forEach(function (p) {
+      html += '<div class="kv"><span>prognoza AI: pula ' + esc(p.provider) + (p.eta_hours !== null && p.eta_hours !== undefined ? ' · wyczerpanie za ~' + p.eta_hours + ' h' : ' · bez wyczerpania dziś') + '</span><b>' + (p.will_exhaust_today ? 'ryzyko dziś' : 'w normie') + '</b></div>';
+    });
+    if (d.context_cache) html += kv('Cache kontekstu (L1/L2)', 'trafień: ' + d.context_cache.hits + ' · sekcji: ' + d.context_cache.sections + ' · TTL ' + d.context_cache.ttl_seconds + ' s (L3/L4 zawsze na żywo)');
+    box.innerHTML = html || '<div class="empty">Brak danych warstwy strategii.</div>';
+    box.querySelectorAll('[data-strategy-promote]').forEach(function (b) {
+      b.addEventListener('click', function () {
+        $('strategiesMsg').textContent = 'Awansuję…';
+        api('/v1/admin/strategies/promote', { method: 'POST', body: JSON.stringify({ task_type: b.getAttribute('data-strategy-task'), variant_key: b.getAttribute('data-strategy-promote') }) }).then(function (rr) {
+          if (rr.status === 200 && rr.body.promoted) $('strategiesMsg').textContent = 'Wariant awansowany.';
+          else if (rr.status === 200 && rr.body.proposal_id) $('strategiesMsg').textContent = 'Wariant dotyka reguł — utworzono propozycję w bramce PROPOSE → REVIEW → TEST → APPROVE (id: ' + rr.body.proposal_id + ').';
+          else $('strategiesMsg').textContent = 'Promocja odrzucona przez bramki pomiarowe — szczegóły w karcie powyżej.';
+          refreshAdmin();
+        });
+      });
+    });
+  });
   api('/v1/admin/credentials/zadarma').then(function (r) {
     if (r.status !== 200) { $('zadarmaCredBox').textContent = 'Brak danych — sprawdź klucz API.'; return; }
     var d = r.body;

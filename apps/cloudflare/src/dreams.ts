@@ -8,6 +8,7 @@ import { aiUsage } from './models.js';
 import { fanOutPushEvent, getQueueBudget } from './pushqueue.js';
 import { getPushConfig } from './push.js';
 import { PROPOSAL_EVIDENCE_THRESHOLD } from './learning.js';
+import { invalidateContextCache } from './context.js';
 import { runRetention } from './retention.js';
 import { scanNumberRenewals } from './numbers.js';
 import { qualityReport } from './incidents.js';
@@ -885,6 +886,10 @@ export async function finalizeDreamRun(env: Env, runId: string): Promise<DreamRu
     entityId: runId,
     metadata: { run_date: run.run_date, status: truncated ? 'truncated' : 'done', proposals: proposalsTotal },
   }).catch(() => undefined);
+  // CF-24: a new brief is new L1 source data — drop the cached
+  // brief section (the brief-row-id version tag already makes
+  // the old entry unreachable; this frees it eagerly).
+  await invalidateContextCache(db, run.organization_id, 'l1_brief').catch(() => undefined);
   return loadRun(db, runId);
 }
 

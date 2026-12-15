@@ -121,6 +121,8 @@ import { closeIncident, createIncident, qualityReport, runRegressionSet } from '
 import { calibrationReport, killSwitchEngaged, recordResolution, setKillSwitch, validateClaims, type ClaimInput } from './reliability.js';
 import { setZadarmaCredentials, clearZadarmaCredentials, zadarmaCredentialStatus } from './vault.js';
 import { optimizerAdminView } from './llm-optimizer.js';
+import { planMission, promoteVariant, strategiesAdminView, wakeDeferredMissions } from './strategies.js';
+import { refreshPoolForecasts } from './forecast.js';
 import { chatProviderStatus, runVisionTurn, visionConfigured, visionProviderStatus } from './core-models.js';
 import { applinkLinks, exchangeApplinkToken, issueApplinkToken, renderApplinkPage } from './applink.js';
 import { resolveSessionAccount } from './accounts.js';
@@ -743,8 +745,30 @@ async function handleFetch(req: Request, env: Env, ctx?: ExecutionContext): Prom
         goal: typeof body['goal'] === 'string' ? body['goal'] : undefined,
         input: (body['input'] ?? {}) as Record<string, unknown>,
       });
+      // CF-24: the strategy layer plans the mission BEFORE the
+      // executor starts. Small missions pass through with no
+      // planning overhead; a held plan (large mission) or a
+      // deferred plan (off-peak batch) must NOT start here — the
+      // approval resolution / the cron wake starts it later. A
+      // planner failure never blocks creation: the mission runs
+      // unplanned (balanced) and the failure is audited inside
+      // planMission's callers' contract — here it degrades to a
+      // null plan, surfaced honestly in the response.
+      const plan = await planMission(env, key, mission, steps).catch(() => null);
       const executor = selectExecutor(env);
       const created: Record<string, unknown> = { ...missionDto(mission, steps), executor: executor.kind };
+      if (plan) {
+        created['strategy'] = {
+          planned: plan.planned,
+          strategy_run_id: plan.strategy_run_id,
+          task_type: plan.task_type,
+          chosen_variant: plan.chosen_variant,
+          variants: plan.variants,
+          held_for_approval: plan.held_for_approval,
+          approval_id: plan.approval_id,
+          deferred_until: plan.deferred_until,
+        };
+      }
       await db
         .prepare(
           `INSERT INTO idempotency_keys (organization_id, key_id, idem_key, endpoint, response_status, response_body, created_at)
@@ -766,6 +790,19 @@ async function handleFetch(req: Request, env: Env, ctx?: ExecutionContext): Prom
       // an executor start failure is recorded and surfaced, never a
       // 500 that the idempotent replay would contradict. The stored
       // response is updated so replays tell the same story.
+      // CF-24: a held or deferred plan skips the start entirely —
+      // the mission waits for the plan approval / the off-peak
+      // wake, and the response says so instead of pretending.
+      const planHoldsStart = plan !== null && (plan.held_for_approval || plan.deferred_until !== null);
+      if (planHoldsStart) {
+        created['executor_started'] = false;
+        created['executor_note'] = plan.held_for_approval ? 'held_for_plan_approval' : 'deferred_off_peak';
+        await db
+          .prepare('UPDATE idempotency_keys SET response_body = ? WHERE organization_id = ? AND key_id = ? AND idem_key = ? AND endpoint = ?')
+          .bind(JSON.stringify(created), key.organizationId, key.keyId, idemKey, endpoint)
+          .run();
+        return json(created, 201);
+      }
       const executorStart = await startMissionExecutor(env, mission.id, ctx ? (p) => ctx.waitUntil(p) : undefined);
       if (!executorStart.started) {
         await appendAudit(db, {
@@ -2065,6 +2102,30 @@ async function handleFetch(req: Request, env: Env, ctx?: ExecutionContext): Prom
       requireAdmin(env, key);
       return json(await optimizerAdminView(env.DB, key.organizationId, env));
     }
+    // CF-24: the strategy layer's admin surface — variants and
+    // their measured results, shadow aggregates with promotion
+    // blockers, held/deferred plans, the honest savings counter
+    // and the forecast calibration (src/strategies.ts owns the
+    // aggregation; forecasts are labelled ai_prediction there).
+    if (path === '/v1/admin/strategies' && method === 'GET') {
+      const { key } = await requireBrain(env, req, 'core:read');
+      requireAdmin(env, key);
+      return json(await strategiesAdminView(env.DB, key.organizationId));
+    }
+    if (path === '/v1/admin/strategies/promote' && method === 'POST') {
+      const { key } = await requireBrain(env, req, 'core:write');
+      requireAdmin(env, key);
+      const body = (await req.json().catch(() => ({}))) as Record<string, unknown>;
+      const taskType = typeof body['task_type'] === 'string' ? body['task_type'] : '';
+      const variantKey = typeof body['variant_key'] === 'string' ? body['variant_key'] : '';
+      if (!taskType || !variantKey) throw new HttpError(400, 'invalid_request', 'task_type and variant_key are required');
+      // Promotion is a HUMAN act: the deciding admin key is the
+      // `by` the gate requires; a variant touching the rules of
+      // the game comes back as a learning_proposals id instead of
+      // a promotion (PROPOSE→REVIEW→TEST→APPROVE).
+      const result = await promoteVariant(env.DB, key.organizationId, { taskType, variantKey, by: key.keyId });
+      return json(result);
+    }
     if (path === '/v1/admin/prompts' && method === 'GET') {
       const { key } = await requireBrain(env, req, 'core:read');
       requireAdmin(env, key);
@@ -2496,6 +2557,31 @@ export default {
         });
         if (learn && learn.completed > 0) {
           console.log(`core learn cycles: organizations=${learn.organizations} completed=${learn.completed}`);
+        }
+        // CF-24: strategy housekeeping on the same tick — wake
+        // missions whose plan deferred them to an off-peak start
+        // that has now arrived, and refresh the pool-exhaustion
+        // forecasts for organizations with usage today (one open
+        // forecast per pool per Warsaw day; yesterday's settle
+        // with a Brier score). Best-effort, like the rest of the
+        // cron path.
+        const woken = await wakeDeferredMissions(env).catch((e: unknown) => {
+          console.error('core strategy wake failed:', e instanceof Error ? e.message : String(e));
+          return null;
+        });
+        if (woken && woken.woken > 0) {
+          console.log(`core strategy wake: woken=${woken.woken}`);
+        }
+        const todayUtc = new Date().toISOString().slice(0, 10);
+        const { results: activeOrgs } = await env.DB
+          .prepare('SELECT DISTINCT organization_id FROM llm_usage_daily WHERE day = ? LIMIT 50')
+          .bind(todayUtc)
+          .all<{ organization_id: string }>()
+          .catch(() => ({ results: [] as { organization_id: string }[] }));
+        for (const org of activeOrgs) {
+          await refreshPoolForecasts(env.DB, org.organization_id).catch((e: unknown) =>
+            console.error('core pool forecast refresh failed:', e instanceof Error ? e.message : String(e)),
+          );
         }
         // CF-20: DREAMS on the single cron. The account's Free-plan
         // Cron Trigger limit leaves CORE only the */15 trigger (the

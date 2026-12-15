@@ -24,6 +24,7 @@ import {
   CHAT_MAX_STEPS_PER_RUN,
   type ChatRoutePlan,
 } from './llm-optimizer.js';
+import { forecastPoolSkips } from './forecast.js';
 
 interface PolicyRowLike {
   org_id: string;
@@ -567,6 +568,17 @@ export async function runChatTurn(
     paidSpendTodayUsd: 0,
     paidSpendMonthUsd: 0,
   }));
+  // CF-24: the pool-exhaustion forecast joins the plan — a pool
+  // predicted to run dry within ~2 h is skipped NOW (reason
+  // 'forecast_margin') so the turn's traffic shifts to pools with
+  // margin while they still have it. forecastPoolSkips never
+  // skips the last healthy pool, and the optimizer's own margin /
+  // cooldown skips always win (they describe the present, the
+  // forecast only the near future).
+  const forecastSkips = await forecastPoolSkips(db, input.organizationId).catch(() => new Map<string, string>());
+  for (const [providerId, reason] of forecastSkips) {
+    if (!routePlan.skip.has(providerId)) routePlan.skip.set(providerId, reason);
+  }
   await beginRun(db, { organizationId: input.organizationId, runId, agentName: 'core-chat' });
   let runFinished = false;
   const finishRun = async (status: 'completed' | 'failed'): Promise<void> => {

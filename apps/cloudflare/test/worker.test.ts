@@ -64,7 +64,16 @@ import {
   settleRunStep,
 } from '../src/llm-optimizer.js';
 import { extractPersonFactCandidates, runLearnCycle, warsawHourKey } from '../src/learn.js';
-import { assembleContextPack, questionKeywords } from '../src/context.js';
+import { assembleContextPack, invalidateContextCache, questionKeywords } from '../src/context.js';
+import {
+  computePoolExhaustion,
+  forecastCalibration,
+  forecastMissionOutcome,
+  forecastPoolSkips,
+  refreshPoolForecasts,
+  settleMissionOutcomeForecasts,
+} from '../src/forecast.js';
+import { ensureVariantRows, promoteVariant, shadowAggregate, strategiesAdminView } from '../src/strategies.js';
 import { parseVoiceCommand } from '../src/voice-commands.js';
 import { lookupByNip, validateNip as validateNipGus } from '../src/gus.js';
 import { validatePesel } from '../src/accounts.js';
@@ -3514,7 +3523,7 @@ describe('CF audit (whole edition)', () => {
       const freshDb = await fresh.getD1Database('DB');
       const migrationsDir = join(appDir, 'migrations');
       const files = readdirSync(migrationsDir).filter((f) => f.endsWith('.sql')).sort();
-      expect(files.length).toBe(26); // CF-15 added 0015, CF-16 added 0016, CF-10 added 0017-0019, CF-17 added 0020, CF-18 added 0021, CF-19 added 0022, CF-20 added 0023 (stripe_events), CF-21 added 0024 (ecosystem), CF-23 added 0025 (test plan), CF-22 added 0026 (applink tokens)
+      expect(files.length).toBe(27); // CF-15 added 0015, CF-16 added 0016, CF-10 added 0017-0019, CF-17 added 0020, CF-18 added 0021, CF-19 added 0022, CF-20 added 0023 (stripe_events), CF-21 added 0024 (ecosystem), CF-23 added 0025 (test plan), CF-22 added 0026 (applink tokens), CF-24 added 0027 (strategies + forecasts + context cache)
       for (const file of files) {
         for (const statement of splitSqlStatements(readFileSync(join(migrationsDir, file), 'utf8'))) {
           await freshDb.prepare(statement).run();
@@ -6197,7 +6206,7 @@ describe('CF-13 LUMEN (visual identity layer)', () => {
     const icon = await (await worker.fetch('http://radar.local/icon.svg')).text();
     expect(icon).toContain('polyline');
     const sw = await (await worker.fetch('http://radar.local/sw.js')).text();
-    expect(sw).toContain('core-shell-v19-cf22-final'); // CF-22 bumped the shell cache for the FINALNE UI v2 build
+    expect(sw).toContain('core-shell-v20-cf24-strategie'); // CF-22 bumped the shell cache for the FINALNE UI v2 build
   }, 60_000);
 
   it('buildSignalShape: seeded Mission Control data draws a real deterministic line; no data stays flat', async () => {
@@ -7306,7 +7315,7 @@ describe('CORE CF-20 (single-cron DREAMS + ULTRA shell)', () => {
   it('the served shell is the CF-20 ULTRA build (cache name + help view present)', async () => {
     const worker = await mf.getWorker();
     const sw = await (await worker.fetch('http://radar.local/sw.js')).text();
-    expect(sw).toContain('core-shell-v19-cf22-final');
+    expect(sw).toContain('core-shell-v20-cf24-strategie');
     const html = await (await worker.fetch('http://radar.local/')).text();
     expect(html).toContain('id="view-help"');
     expect(html).toContain('data-view="help"');
@@ -8148,5 +8157,373 @@ describe('CORE CF-22 (FINALNE UI v2: rejestr LUMEN X, AppLink na żywo, WOW, try
     expect((garbage.body['error'] as { code: string }).code).toBe('invalid_image');
     const noAuth = await api('/v1/core/vision', null, { method: 'POST', body: JSON.stringify({ image_data_url: frame }) });
     expect(noAuth.status).toBe(401);
+  }, 60_000);
+});
+
+// =====================================================================
+// CF-24 — strategy & optimization layer + forecasts (owner directive
+// 2026-12-15: CORE learns to "kombinować"). Coverage: planning above
+// the complexity threshold (variants + frozen forecasts + directive),
+// the plan approval gate for large missions (approve starts, reject
+// ends as plan_rejected), small missions without planning overhead,
+// forecast abstention on thin data and Laplace probability + Brier
+// settlement with history, shadow promotion gates (human required,
+// measured sample required, touches_rules -> learning proposal),
+// pool forecasts never skipping the last healthy pool, the context
+// cache (version tags + eager invalidation) and the admin surface.
+describe('CF-24 strategies, forecasts and operational optimization', () => {
+  const KEY24 = 'rdr_24240001.secret-cf24-a-0123456789abcdef0123';
+  const KEY24B = 'rdr_24240002.secret-cf24-b-0123456789abcdef0123';
+  const SCOPES24 = [...ALL_SCOPES, 'core:read', 'core:write'];
+  const ORG_B = 'org-cf24';
+
+  const localChain = (intent: string, n: number): Record<string, unknown> => ({
+    intent,
+    steps: Array.from({ length: n }, (_, i) => ({
+      key: `s${i + 1}`,
+      agent_id: 'PLANNER',
+      kind: 'local',
+      title: `Krok ${i + 1}`,
+      requires_approval: false,
+      input: {},
+      depends_on: i === 0 ? [] : [`s${i}`],
+      retry: { max_attempts: 1, backoff_ms: 0 },
+    })),
+  });
+
+  beforeAll(async () => {
+    await seedKey(KEY24, 'org-a', SCOPES24);
+    await seedKey(KEY24B, ORG_B, SCOPES24);
+    // The step budget is a single global day row (limit 50 in this
+    // Worker); this describe runs last and needs 28 steps for its
+    // four missions, so the fixture resets today's row.
+    const today = new Date().toISOString().slice(0, 10);
+    await db.prepare('DELETE FROM step_budget_days WHERE day = ?').bind(today).run();
+  }, 60_000);
+
+  it('plans a mission above the complexity threshold, freezes forecasts and settles the strategy run at finalize', async () => {
+    const created = await api('/v1/missions', KEY24, {
+      method: 'POST',
+      headers: { 'idempotency-key': 'cf24-plan-0001' },
+      body: JSON.stringify({ template: localChain('cf24_chain', 6), goal: 'łańcuch CF-24' }),
+    });
+    expect(created.status).toBe(201);
+    const strategy = created.body['strategy'] as Record<string, unknown>;
+    expect(strategy).toBeTruthy();
+    expect(strategy['planned']).toBe(true);
+    expect(strategy['held_for_approval']).toBe(false);
+    expect((strategy['variants'] as unknown[]).length).toBeGreaterThanOrEqual(2);
+    const missionId = String(created.body['id']);
+
+    // The directive is frozen into the mission input for the executor.
+    const missionRow = await db.prepare('SELECT input FROM missions WHERE id = ?').bind(missionId).first<{ input: string }>();
+    expect(missionRow?.input).toContain('__strategy');
+
+    const done = await waitForMission(missionId, KEY24, ['done', 'failed', 'blocked']);
+    expect(done['status']).toBe('done');
+
+    // Strategy memory settled from real executor data.
+    const run = await db
+      .prepare('SELECT * FROM strategy_runs WHERE organization_id = ? AND mission_id = ?')
+      .bind('org-a', missionId)
+      .first<{ status: string; attempts_total: number; plan_json: string }>();
+    expect(run?.status).toBe('done');
+    expect(run?.attempts_total).toBeGreaterThanOrEqual(6);
+    expect(JSON.parse(run!.plan_json)['planned']).toBe(true);
+
+    // The frozen outcome forecasts settled with the terminal state.
+    const forecasts = await db
+      .prepare("SELECT status, abstained FROM strategy_forecasts WHERE organization_id = ? AND mission_id = ? AND forecast_type = 'mission_outcome'")
+      .bind('org-a', missionId)
+      .all<{ status: string; abstained: number }>();
+    expect(forecasts.results.length).toBeGreaterThanOrEqual(2);
+    for (const f of forecasts.results) expect(f.status).toBe('settled');
+
+    const audit = await db
+      .prepare("SELECT COUNT(*) AS n FROM audit_logs WHERE organization_id = ? AND action = 'strategy.outcome_recorded' AND entity_id = ?")
+      .bind('org-a', missionId)
+      .first<{ n: number }>();
+    expect(audit?.n).toBe(1);
+  }, 120_000);
+
+  it('small missions pass without planning overhead (balanced, below threshold)', async () => {
+    const created = await api('/v1/missions', KEY24, {
+      method: 'POST',
+      headers: { 'idempotency-key': 'cf24-small-0001' },
+      body: JSON.stringify({ template: localChain('cf24_small', 2), goal: 'mała misja CF-24' }),
+    });
+    expect(created.status).toBe(201);
+    const strategy = created.body['strategy'] as Record<string, unknown>;
+    expect(strategy['planned']).toBe(false);
+    expect(strategy['chosen_variant']).toBe('balanced');
+    const missionId = String(created.body['id']);
+    const done = await waitForMission(missionId, KEY24, ['done', 'failed']);
+    expect(done['status']).toBe('done');
+    const run = await db
+      .prepare('SELECT plan_json FROM strategy_runs WHERE organization_id = ? AND mission_id = ?')
+      .bind('org-a', missionId)
+      .first<{ plan_json: string }>();
+    expect(JSON.parse(run!.plan_json)['reason']).toBe('below_complexity_threshold');
+  }, 120_000);
+
+  it('a large mission is held at the plan gate: approval starts it, rejection ends it as plan_rejected', async () => {
+    const created = await api('/v1/missions', KEY24, {
+      method: 'POST',
+      headers: { 'idempotency-key': 'cf24-large-0001' },
+      body: JSON.stringify({ template: localChain('cf24_large', 10), goal: 'duża misja CF-24' }),
+    });
+    expect(created.status).toBe(201);
+    const strategy = created.body['strategy'] as Record<string, unknown>;
+    expect(strategy['held_for_approval']).toBe(true);
+    expect(typeof strategy['approval_id']).toBe('string');
+    expect(created.body['executor_started']).toBe(false);
+    expect(created.body['executor_note']).toBe('held_for_plan_approval');
+    const missionId = String(created.body['id']);
+    const approvalId = String(strategy['approval_id']);
+
+    // The mission does NOT start on its own and shows in the unified list.
+    const peek = await api(`/v1/missions/${missionId}`, KEY24);
+    expect(peek.body['status']).toBe('queued');
+    const list = await api('/v1/approvals', KEY24);
+    const entry = (list.body['items'] as Record<string, unknown>[]).find((i) => i['id'] === approvalId);
+    expect(entry).toBeTruthy();
+    expect(entry!['kind']).toBe('mission_plan');
+    expect((entry!['detail'] as Record<string, unknown>)['mission_id']).toBe(missionId);
+
+    const resolved = await api(`/v1/approvals/${approvalId}/resolve`, KEY24, {
+      method: 'POST',
+      body: JSON.stringify({ decision: 'approved' }),
+    });
+    expect(resolved.status).toBe(200);
+    expect(resolved.body['executed']).toBe(true);
+    const done = await waitForMission(missionId, KEY24, ['done', 'failed']);
+    expect(done['status']).toBe('done');
+
+    // Rejection path: a second large mission dies at the gate.
+    const created2 = await api('/v1/missions', KEY24, {
+      method: 'POST',
+      headers: { 'idempotency-key': 'cf24-large-0002' },
+      body: JSON.stringify({ template: localChain('cf24_large', 10), goal: 'duża misja CF-24 do odrzucenia' }),
+    });
+    const strategy2 = created2.body['strategy'] as Record<string, unknown>;
+    const missionId2 = String(created2.body['id']);
+    const rejected = await api(`/v1/approvals/${String(strategy2['approval_id'])}/resolve`, KEY24, {
+      method: 'POST',
+      body: JSON.stringify({ decision: 'rejected' }),
+    });
+    expect(rejected.status).toBe(200);
+    expect(rejected.body['executed']).toBe(false);
+    const failed = await waitForMission(missionId2, KEY24, ['failed', 'done']);
+    expect(failed['status']).toBe('failed');
+    expect(failed['error']).toBe('plan_rejected');
+  }, 180_000);
+
+  it('mission-outcome forecast abstains on thin data, then produces a Laplace probability settled with a Brier score', async () => {
+    const thin = await forecastMissionOutcome(db, ORG_B, { taskType: 'cf24-probe', variantKey: 'balanced', missionId: crypto.randomUUID() });
+    expect(thin.kind).toBe('ai_prediction');
+    expect(thin.abstained).toBe(true);
+    expect(thin.probability).toBeNull();
+    expect(thin.basis).toBeNull();
+
+    // 12 settled runs of history: 10 done, 2 failed.
+    for (let i = 0; i < 12; i++) {
+      await db
+        .prepare(
+          `INSERT INTO strategy_runs (id, organization_id, mission_id, task_type, chosen_variant, status, plan_json, shadow_json, steps_total, est_cost_usd, created_at, finished_at)
+           VALUES (?, ?, ?, 'cf24-probe', 'balanced', ?, '{}', '[]', 4, 1, '2026-12-15T08:00:00.000Z', '2026-12-15T08:05:00.000Z')`,
+        )
+        .bind(crypto.randomUUID(), ORG_B, crypto.randomUUID(), i < 10 ? 'done' : 'failed')
+        .run();
+    }
+    const missionId = crypto.randomUUID();
+    const rich = await forecastMissionOutcome(db, ORG_B, { taskType: 'cf24-probe', variantKey: 'balanced', missionId });
+    expect(rich.abstained).toBe(false);
+    expect(rich.basis).toBe('variant_history');
+    expect(rich.probability).toBeCloseTo(11 / 14, 3);
+
+    // Calibration before settlement says insufficient_data honestly.
+    const before = await forecastCalibration(db, ORG_B);
+    expect(before.mission_outcome.calibration_status).toBe('insufficient_data');
+
+    await settleMissionOutcomeForecasts(db, ORG_B, missionId, 1);
+    const settled = await db
+      .prepare('SELECT status, brier_score FROM strategy_forecasts WHERE id = ?')
+      .bind(rich.forecast_id)
+      .first<{ status: string; brier_score: number }>();
+    expect(settled?.status).toBe('settled');
+    expect(settled!.brier_score).toBeGreaterThan(0.04);
+    expect(settled!.brier_score).toBeLessThan(0.05);
+  }, 60_000);
+
+  it('shadow promotion gates: human required, measured sample required, win promotes, touches_rules goes to a proposal', async () => {
+    const variants = await ensureVariantRows(db, ORG_B, 'cf24-probe');
+    expect(variants.length).toBe(3);
+    expect(variants.find((v) => v.variant_key === 'balanced')?.status).toBe('active');
+
+    // No human decision -> the gate throws.
+    await expect(
+      promoteVariant(db, ORG_B, { taskType: 'cf24-probe', variantKey: 'cheap_first', by: '' }),
+    ).rejects.toThrow('strategy_promotion_gate');
+
+    // Thin shadow sample on a fresh task type -> the gate throws.
+    await ensureVariantRows(db, ORG_B, 'cf24-thin');
+    await expect(
+      promoteVariant(db, ORG_B, { taskType: 'cf24-thin', variantKey: 'cheap_first', by: 'key-admin' }),
+    ).rejects.toThrow('strategy_promotion_gate');
+
+    // 12 counterfactual shadow evaluations with a measured win.
+    const evalJson = JSON.stringify([
+      { variant_key: 'cheap_first', method: 'counterfactual_shadow', est_cost_usd: 0.5, actual_cost_usd: 1, quality_basis: 'low_tier_history', low_tier_success_rate: 0.9, low_tier_sample: 20 },
+    ]);
+    for (let i = 0; i < 12; i++) {
+      await db
+        .prepare(
+          `INSERT INTO strategy_runs (id, organization_id, mission_id, task_type, chosen_variant, status, plan_json, shadow_json, steps_total, est_cost_usd, created_at, finished_at)
+           VALUES (?, ?, ?, 'cf24-probe', 'balanced', 'done', '{}', ?, 4, 1, '2026-12-15T09:00:00.000Z', '2026-12-15T09:05:00.000Z')`,
+        )
+        .bind(crypto.randomUUID(), ORG_B, crypto.randomUUID(), evalJson)
+        .run();
+    }
+    const aggregate = await shadowAggregate(db, ORG_B, 'cf24-probe', 'cheap_first');
+    expect(aggregate.sample).toBe(12);
+    expect(aggregate.promotable).toBe(true);
+
+    const promoted = await promoteVariant(db, ORG_B, { taskType: 'cf24-probe', variantKey: 'cheap_first', by: 'key-admin' });
+    expect(promoted.promoted).toBe(true);
+    const after = await db
+      .prepare('SELECT variant_key, status FROM strategy_variants WHERE organization_id = ? AND task_type = ?')
+      .bind(ORG_B, 'cf24-probe')
+      .all<{ variant_key: string; status: string }>();
+    expect(after.results.find((r) => r.variant_key === 'cheap_first')?.status).toBe('active');
+    expect(after.results.find((r) => r.variant_key === 'balanced')?.status).toBe('shadow');
+
+    // A variant touching the rules of the game never promotes
+    // directly: the answer is a learning proposal instead.
+    await db
+      .prepare("UPDATE strategy_variants SET touches_rules = 1 WHERE organization_id = ? AND task_type = 'cf24-probe' AND variant_key = 'verified'")
+      .bind(ORG_B)
+      .run();
+    const gated = await promoteVariant(db, ORG_B, { taskType: 'cf24-probe', variantKey: 'verified', by: 'key-admin' });
+    expect(gated.promoted).toBe(false);
+    expect(typeof gated.proposal_id).toBe('string');
+    const proposal = await db
+      .prepare('SELECT scope, stage FROM learning_proposals WHERE id = ?')
+      .bind(gated.proposal_id!)
+      .first<{ scope: string; stage: string }>();
+    expect(proposal?.scope).toBe('strategy_variant');
+    expect(proposal?.stage).toBe('proposed');
+    const verifiedRow = await db
+      .prepare("SELECT status FROM strategy_variants WHERE organization_id = ? AND task_type = 'cf24-probe' AND variant_key = 'verified'")
+      .bind(ORG_B)
+      .first<{ status: string }>();
+    expect(verifiedRow?.status).toBe('shadow');
+  }, 60_000);
+
+  it('pool forecasts abstain without usage and never skip the last healthy pool', async () => {
+    const pools = await computePoolExhaustion(db, ORG_B);
+    expect(Array.isArray(pools)).toBe(true);
+    for (const p of pools) expect(p.abstained).toBe(true);
+    const skips = await forecastPoolSkips(db, ORG_B);
+    expect(skips.size).toBe(0);
+    const refreshed = await refreshPoolForecasts(db, ORG_B);
+    expect(refreshed.capacity_alert).toBe(false);
+  }, 60_000);
+
+  it('batched telemetry: recordUsage lands the event and the daily aggregate together', async () => {
+    const runId = `cf24-telemetry-${crypto.randomUUID()}`;
+    await recordUsage(db, {
+      organizationId: ORG_B,
+      provider: 'groq',
+      model: 'llama-3.3-70b-versatile',
+      agentName: 'cf24-test',
+      runId,
+      inputTokens: 100,
+      outputTokens: 50,
+      status: 'ok',
+    });
+    const event = await db
+      .prepare('SELECT COUNT(*) AS n FROM llm_usage_events WHERE organization_id = ? AND run_id = ?')
+      .bind(ORG_B, runId)
+      .first<{ n: number }>();
+    expect(event?.n).toBe(1);
+    const today = new Date().toISOString().slice(0, 10);
+    const daily = await db
+      .prepare("SELECT calls FROM llm_usage_daily WHERE organization_id = ? AND provider = 'groq' AND day = ?")
+      .bind(ORG_B, today)
+      .first<{ calls: number }>();
+    expect(daily?.calls).toBeGreaterThanOrEqual(1);
+  }, 60_000);
+
+  it('context cache: L1/L2 sections are cached under source version tags and invalidated eagerly', async () => {
+    const runId = crypto.randomUUID();
+    await db
+      .prepare(
+        `INSERT INTO dream_runs (id, organization_id, run_date, status, started_at, finished_at, sections_json, created_at)
+         VALUES (?, ?, '2026-12-15', 'done', '2026-12-15T01:30:00.000Z', '2026-12-15T01:35:00.000Z', '{}', '2026-12-15T01:30:00.000Z')`,
+      )
+      .bind(runId, ORG_B)
+      .run();
+    await db
+      .prepare(
+        `INSERT INTO morning_briefs (id, organization_id, run_id, brief_date, status, body_json, created_at)
+         VALUES (?, ?, ?, '2026-12-15', 'ready', ?, '2026-12-15T06:00:00.000Z')`,
+      )
+      .bind(crypto.randomUUID(), ORG_B, runId, JSON.stringify({ headline: 'Nagłówek briefu CF-24', sekcja: ['punkt briefu'] }))
+      .run();
+    const nowIsoTest = new Date().toISOString();
+    await db
+      .prepare(
+        `INSERT INTO learn_cycles (organization_id, hour_key, status, watch_processed, findings_new, facts_applied, facts_proposed, delta_json, started_at, finished_at)
+         VALUES (?, '2026-12-15T10', 'completed', 0, 1, 0, 0, ?, ?, ?)`,
+      )
+      .bind(ORG_B, JSON.stringify({ findings: [{ id: 'f-cf24-1', kind: 'note', title: 'Ustalenie CF-24 z cyklu uczenia' }] }), nowIsoTest, nowIsoTest)
+      .run();
+
+    const pack1 = await assembleContextPack(db, { organizationId: ORG_B, userText: 'co w briefie i ustaleniach', runId: 'cf24-pack-1' });
+    expect(pack1.text).toContain('Nagłówek briefu CF-24');
+    expect(pack1.text).toContain('Ustalenie CF-24 z cyklu uczenia');
+    const cached = await db
+      .prepare('SELECT section, hits FROM context_cache WHERE organization_id = ? ORDER BY section ASC')
+      .bind(ORG_B)
+      .all<{ section: string; hits: number }>();
+    expect(cached.results.map((r) => r.section)).toEqual(['l1_brief', 'l2_learn_delta']);
+
+    const pack2 = await assembleContextPack(db, { organizationId: ORG_B, userText: 'co w briefie i ustaleniach', runId: 'cf24-pack-2' });
+    expect(pack2.text).toContain('Nagłówek briefu CF-24');
+    const hits = await db
+      .prepare('SELECT COALESCE(SUM(hits), 0) AS h FROM context_cache WHERE organization_id = ?')
+      .bind(ORG_B)
+      .first<{ h: number }>();
+    expect(hits!.h).toBeGreaterThanOrEqual(2);
+
+    await invalidateContextCache(db, ORG_B, 'l2_learn_delta');
+    const remaining = await db
+      .prepare('SELECT section FROM context_cache WHERE organization_id = ?')
+      .bind(ORG_B)
+      .all<{ section: string }>();
+    expect(remaining.results.map((r) => r.section)).toEqual(['l1_brief']);
+  }, 60_000);
+
+  it('admin strategies endpoint and the Mission Control section expose the layer honestly', async () => {
+    const view = await api('/v1/admin/strategies', KEY24);
+    expect(view.status).toBe(200);
+    expect((view.body['forecasts'] as Record<string, unknown>)['kind']).toBe('ai_prediction');
+    expect(Array.isArray(view.body['variants'])).toBe(true);
+    expect((view.body['savings'] as Record<string, unknown>)['has_data']).toBe(false);
+    expect(view.body['context_cache']).toBeTruthy();
+
+    const forbidden = await api('/v1/admin/strategies', KEY_READONLY);
+    expect(forbidden.status).not.toBe(200);
+
+    const mc = await api('/v1/mission-control', KEY24);
+    expect(mc.status).toBe(200);
+    const strategies = mc.body['strategies'] as Record<string, unknown>;
+    expect(strategies).toBeTruthy();
+    expect(strategies['has_data']).toBe(true);
+    expect(Number(strategies['runs_total'])).toBeGreaterThanOrEqual(4);
+
+    // The module-level view agrees with the HTTP surface.
+    const direct = await strategiesAdminView(db, 'org-a');
+    expect(direct['forecasts']).toBeTruthy();
   }, 60_000);
 });

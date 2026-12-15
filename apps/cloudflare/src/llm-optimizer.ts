@@ -145,7 +145,13 @@ export async function recordUsage(db: D1Database, input: LlmUsageInput): Promise
   const estValueUsd = billingType === 'free' ? valued : 0;
   const ts = nowIso();
   const day = ts.slice(0, 10);
-  await db
+  // CF-24 (operational optimization): the event row and its
+  // daily aggregate are ONE telemetry fact — they are written as
+  // a single D1 batch instead of two round trips on the hot path
+  // of every model call in the system. Atomicity is the honest
+  // semantics here: an event without its aggregate (or the
+  // reverse) would corrupt the pool counters either way.
+  const eventStmt = db
     .prepare(
       `INSERT INTO llm_usage_events (id, organization_id, ts, provider, model, billing_type, agent_name, run_id, user_id,
          input_tokens, output_tokens, est_cost_usd, est_value_usd, status, http_status, latency_ms, error_message)
@@ -169,10 +175,8 @@ export async function recordUsage(db: D1Database, input: LlmUsageInput): Promise
       input.httpStatus ?? null,
       input.latencyMs ?? null,
       input.errorMessage ? sanitizeErrorMessage(input.errorMessage) : null,
-    )
-    .run()
-    .catch(() => undefined);
-  await db
+    );
+  const dailyStmt = db
     .prepare(
       `INSERT INTO llm_usage_daily (organization_id, day, provider, model, billing_type, calls, ok_calls, error_calls, input_tokens, output_tokens, est_cost_usd, est_value_usd)
        VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?)
@@ -197,9 +201,8 @@ export async function recordUsage(db: D1Database, input: LlmUsageInput): Promise
       outputTokens,
       estCostUsd,
       estValueUsd,
-    )
-    .run()
-    .catch(() => undefined);
+    );
+  await db.batch([eventStmt, dailyStmt]).catch(() => undefined);
 }
 
 // ------------------------------------------------------------ run guard

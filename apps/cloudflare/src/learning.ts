@@ -396,11 +396,13 @@ export interface ExperienceInput {
   payload?: Record<string, unknown>;
 }
 
-/** Idempotent per (org, kind, subject) — SALDO experiences parity:
- * re-recording a subject updates its outcome instead of duplicating. */
-export async function recordExperience(db: D1Database, input: ExperienceInput): Promise<void> {
+/** The prepared-statement form of recordExperience — CF-24 uses
+ * it to settle a finding's status and its experience in ONE D1
+ * batch (missions.ts VERIFY step); the semantics are identical
+ * to recordExperience below, which delegates here. */
+export function experienceStatement(db: D1Database, input: ExperienceInput): D1PreparedStatement {
   const now = nowIso();
-  await db
+  return db
     .prepare(
       `INSERT INTO experiences (id, org_id, kind, subject_key, outcome, verification_status, effectiveness, payload_json, created_at, updated_at)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -422,8 +424,13 @@ export async function recordExperience(db: D1Database, input: ExperienceInput): 
       JSON.stringify(input.payload ?? {}),
       now,
       now,
-    )
-    .run();
+    );
+}
+
+/** Idempotent per (org, kind, subject) — SALDO experiences parity:
+ * re-recording a subject updates its outcome instead of duplicating. */
+export async function recordExperience(db: D1Database, input: ExperienceInput): Promise<void> {
+  await experienceStatement(db, input).run();
 }
 
 interface FindingExperienceRow {

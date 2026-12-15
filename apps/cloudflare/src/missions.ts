@@ -13,6 +13,7 @@ import { escalateTier, getContract, tierForAgent, type PyramidTier } from './age
 import {
   checkAntiRepeat,
   computeScorecards,
+  experienceStatement,
   listActiveStrategies,
   modelStepKey,
   recordAttempt,
@@ -30,7 +31,9 @@ import {
   recordFinding,
   setFindingStatus,
   synthesizeCeo,
+  type FindingRow,
 } from './findings.js';
+import { readDirective, recordStrategyOutcome } from './strategies.js';
 import { guardianCheckDraft, issueExecutionToken, type IssuedToken } from './guardian.js';
 
 /**
@@ -675,6 +678,27 @@ async function executeModelStep(
   }
   let tier: PyramidTier =
     (step.agent_tier as PyramidTier | null) ?? tierForAgent(step.agent_id) ?? contract.pyramidTier;
+  // CF-24 strategy directive (frozen by the planner into the
+  // mission input, src/strategies.ts): cheap_first starts model
+  // steps at the lowest tier; a step the failure forecast flagged
+  // starts one tier up BEFORE the fact; the verified variant
+  // forces producer != verifier below. The directive only picks
+  // the starting tier and the verification posture — every gate
+  // above (kill switch, autonomy ladder, anti-repeat, policy,
+  // budgets inside runModelStep) applies unchanged.
+  const directive = readDirective(mission.input);
+  let strategyNote: Record<string, unknown> | null = null;
+  if (directive) {
+    strategyNote = { variant: directive.variant };
+    if (directive.variant === 'cheap_first') tier = 'worker';
+    if (directive.step_escalations.includes(step.step_key)) {
+      const bumped = escalateTier(tier);
+      if (bumped) {
+        tier = bumped;
+        strategyNote['escalated_by_forecast'] = true;
+      }
+    }
+  }
   const prompt = buildModelPrompt(step, ctx);
 
   let result = await runModelStep(db, env, {
@@ -721,9 +745,10 @@ async function executeModelStep(
   }
 
   const output: Record<string, unknown> = { ...(result.output ?? {}), tier };
+  if (strategyNote) output['strategy'] = strategyNote;
   if (forceDraftOnly) output['autonomy_draft_only'] = true;
   // Producer != verifier (design §4.7).
-  if (input['verify'] === true && typeof result.text === 'string') {
+  if ((input['verify'] === true || directive?.force_verify === true) && typeof result.text === 'string') {
     const verifierTier = escalateTier(tier);
     if (verifierTier === null) {
       // Named ceiling (monolith parity): coordinator output has no
@@ -807,6 +832,14 @@ async function executeVerifyStep(env: Env, mission: MissionRow, ctx: StepExecuti
   let verified = 0;
   let rejected = 0;
   const verdicts: Record<string, unknown>[] = [];
+  // CF-24 (operational optimization): the verdicts and their
+  // experiences are written as ONE D1 batch — a finding's status
+  // and its experience are one fact and settle together or not
+  // at all. If the batch itself fails, the loop falls back to
+  // the per-row writes, so the outcome never depends on the
+  // batch transport.
+  const pending: { finding: FindingRow; ok: boolean }[] = [];
+  const statements: D1PreparedStatement[] = [];
   for (const f of findings) {
     if (f.status !== 'proposed') continue;
     const evidence = JSON.parse(f.evidence_json) as Record<string, unknown>[];
@@ -815,20 +848,40 @@ async function executeVerifyStep(env: Env, mission: MissionRow, ctx: StepExecuti
     );
     const claimOk = !f.claim || priorText.includes(f.claim);
     const ok = hasSourceEvidence && claimOk;
-    await setFindingStatus(db, f.id, ok ? 'verified' : 'rejected');
-    await recordExperience(db, {
-      organizationId: mission.organization_id,
-      kind: 'finding',
-      subjectKey: f.id,
-      outcome: ok ? 'confirmed' : 'refuted',
-      verificationStatus: 'deterministic_verify',
-      payload: { agent_id: f.agent_id, severity: f.severity, mission_id: mission.id },
-    }).catch(() => undefined);
+    pending.push({ finding: f, ok });
+    statements.push(
+      db.prepare('UPDATE findings SET status = ?, updated_at = ? WHERE id = ?').bind(ok ? 'verified' : 'rejected', nowIso(), f.id),
+      experienceStatement(db, {
+        organizationId: mission.organization_id,
+        kind: 'finding',
+        subjectKey: f.id,
+        outcome: ok ? 'confirmed' : 'refuted',
+        verificationStatus: 'deterministic_verify',
+        payload: { agent_id: f.agent_id, severity: f.severity, mission_id: mission.id },
+      }),
+    );
     if (ok) verified++;
     else rejected++;
     verdicts.push({ finding_id: f.id, verdict: ok ? 'verified' : 'rejected', has_source_evidence: hasSourceEvidence, claim_in_outputs: claimOk });
   }
-  return { verified, rejected, verdicts, method: 'deterministic' };
+  if (statements.length > 0) {
+    try {
+      await db.batch(statements);
+    } catch {
+      for (const { finding, ok } of pending) {
+        await setFindingStatus(db, finding.id, ok ? 'verified' : 'rejected');
+        await recordExperience(db, {
+          organizationId: mission.organization_id,
+          kind: 'finding',
+          subjectKey: finding.id,
+          outcome: ok ? 'confirmed' : 'refuted',
+          verificationStatus: 'deterministic_verify',
+          payload: { agent_id: finding.agent_id, severity: finding.severity, mission_id: mission.id },
+        }).catch(() => undefined);
+      }
+    }
+  }
+  return { verified, rejected, verdicts, method: 'deterministic', batched: statements.length > 0 };
 }
 
 /** ORCHESTRATOR step = CEO synthesis (design §4.6). */
@@ -944,7 +997,8 @@ async function finalizeMission(
   const db = env.DB;
   const fresh = await db.prepare('SELECT * FROM missions WHERE id = ?').bind(mission.id).first<MissionRow>();
   if (fresh) await releaseReservation(db, fresh);
-  await setMission(db, mission.id, { status, error, finished_at: nowIso() });
+  const finishedAt = nowIso();
+  await setMission(db, mission.id, { status, error, finished_at: finishedAt });
   await appendAudit(db, {
     organizationId: mission.organization_id,
     actorType: 'system',
@@ -963,6 +1017,12 @@ async function finalizeMission(
     verificationStatus: 'mission_terminal',
     payload: { template_key: mission.template_key, error },
   }).catch(() => undefined);
+  // CF-24: the strategy memory settles from the same terminal
+  // facts — the run's attempts, llmOptimizer telemetry and VERIFY
+  // verdicts land in strategy_runs, and the forecasts frozen at
+  // planning time are settled with Brier scores. Best-effort: a
+  // strategy-layer failure never changes the mission outcome.
+  await recordStrategyOutcome(db, { ...(fresh ?? mission), status, error, finished_at: finishedAt }).catch(() => undefined);
   // CF-3/CF-6: Web Push for the terminal state. Claim-then-fan-out
   // inside pushqueue.ts (the mission row's push_terminal_notified_at marker), so
   // Workflow replays of this finalize can never notify twice;
@@ -971,6 +1031,18 @@ async function finalizeMission(
     console.error('radar-cf push (mission terminal) failed:', e instanceof Error ? e.message : String(e)),
   );
   return status === 'done' ? 'done' : 'failed';
+}
+
+/** CF-24: a mission whose PLAN was rejected at the approval gate
+ * (pending_approvals kind 'mission_plan') ends here — through the
+ * same finalize path as any failure (reservation released,
+ * experience and strategy outcome recorded), with the reason
+ * named 'plan_rejected'. Nothing about the mission ever ran. */
+export async function rejectPlannedMission(env: Env, missionId: string): Promise<void> {
+  const db = env.DB;
+  const mission = await db.prepare('SELECT * FROM missions WHERE id = ?').bind(missionId).first<MissionRow>();
+  if (!mission || mission.status === 'done' || mission.status === 'failed') return;
+  await finalizeMission(env, mission, 'failed', 'plan_rejected');
 }
 
 async function blockMission(db: D1Database, mission: MissionRow, error: string): Promise<AdvanceOutcome> {
