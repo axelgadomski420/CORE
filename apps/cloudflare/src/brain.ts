@@ -2,7 +2,7 @@ import { HttpError, requireApiKey, type ApiKeyContext } from './auth.js';
 import { appendAudit, newId, nowIso } from './db.js';
 import { canonicalJson, sha256Hex } from './util.js';
 import { createMissionRecord, loadMission, loadSteps, missionDto } from './missions.js';
-import { selectExecutor } from './executor.js';
+import { startMissionExecutor } from './executor.js';
 import { findingDto, listFindings } from './findings.js';
 import { recordExperience, recordFailure } from './learning.js';
 import { createIncident } from './incidents.js';
@@ -451,10 +451,28 @@ export async function createBrainTask(
     entityId: taskId,
     metadata: { application_id: app.id, template_key: templateKey, mission_id: mission.id, person_links: personLinks.length },
   });
-  const executor = selectExecutor(env);
-  await executor.start(env, mission.id, waitUntil);
+  // The task, forecast and audit entry are committed above; an
+  // executor start failure must not turn this creation into a 500
+  // (the idempotent replay would then contradict it). Record the
+  // failure and surface it — the mission stays queued for requeue.
+  const executorStart = await startMissionExecutor(env, mission.id, waitUntil);
+  if (!executorStart.started) {
+    await appendAudit(db, {
+      organizationId: key.organizationId,
+      actorType: 'api_key',
+      action: 'brain.task_executor_start_failed',
+      entityType: 'brain_task',
+      entityId: taskId,
+      metadata: { mission_id: mission.id, executor: executorStart.kind, error: executorStart.error ?? 'unknown' },
+    });
+  }
   const task = await loadBrainTask(db, key.organizationId, taskId);
   const { dto, verification } = await brainTaskDto(db, task);
+  dto['executor'] = {
+    kind: executorStart.kind,
+    started: executorStart.started,
+    ...(executorStart.error ? { error: executorStart.error } : {}),
+  };
   return { status: 201, dto, verification };
 }
 

@@ -820,3 +820,57 @@ between registration success and the tutorial — static in CF-21;
 the WOW welcome animation (UI_SYSTEM.md §11, the signature line
 connecting SALDO–CORE–HALO) mounts there in CF-22. Login never
 passes through the greeting; it is a one-time welcome moment.
+
+## Test plan + number top-up + monthly minute renewal (CF-23)
+
+The owner's test offer (2026-12-15), built only after the
+economics were verified on Zadarma's official price list —
+`core-media/CF23_ANALIZA.md` (verdict: viable ONLY with Polish
+geographic numbers on Zadarma's ANNUAL billing in a shared,
+sequentially reused pool; at monthly billing every test loses
+3,03 PLN):
+
+- **Test plan (`src/testplan.ts`, migration `0025_test_plan.sql`):**
+  15 PLN gross one-time for 30 days. The organization talks to
+  CORE with no agent bought (`requireMinutes` admits an active
+  test; its sessions settle as overage against the empty pools),
+  under a hard cap of **30 AI queries per Warsaw day** — chat and
+  voice turns counted together in `core_query_usage`, enforced
+  before every turn on both engines (DO + D1 fallback) as a 429
+  `test_daily_query_limit` naming the way out (the full agent).
+  The number is filed into the CF-15 workflow at activation
+  (approval/budget gates untouched; without Zadarma keys the
+  status stays `telephony_unconfigured`). Endpoints:
+  `GET/POST /v1/core/test`, `POST /v1/core/test/checkout`.
+- **Learning consent:** the test is not free partly because CORE
+  learns from conversations — stated in the product copy and
+  collected as a SEPARATE, voluntary flag on the plan row. Without
+  it the test works identically, but `runLearnCycle` skips the
+  organization (`skipped_no_learning_consent`) until it buys a
+  full agent.
+- **Top-up (`POST /v1/core/test/topup[/checkout]`):** 5 PLN gross
+  = **+7 days** of test and number validity. The analysis shows
+  5 PLN does NOT cover a month of number rental (7 PLN annual /
+  14 PLN monthly at Zadarma), so the product never promises a
+  month; if the extension crosses the number's paid period, a
+  CF-15 `prolong` order is filed through the usual gates.
+- **Stripe:** kinds `test` / `test_topup` ride the same
+  webhook-only activation (consent travels in the Checkout
+  metadata); per-kind configuration (`STRIPE_PRICE_TEST`,
+  `STRIPE_PRICE_TEST_TOPUP` — live products/prices created
+  2026-12-15, see `docs/DEPLOY_KEYS_CHECKLIST.md`). Without
+  `STRIPE_SECRET_KEY` everything stays `payment_unconfigured`.
+- **Monthly renewal, now true in code:** agent minute pools
+  count charges only from the start of the current Warsaw
+  calendar month (`warsawMonthStartIso` in `src/core.ts`) — the
+  pools renew on the 1st, as the subscription copy (PWA Licznik,
+  help, and the Stripe "CORE — Agent" description, updated via
+  the Stripe API) says. The one-time pack counts all-time: it
+  never renews and never expires.
+- **WOW + mini guide (UI_SYSTEM.md §11, moment 14):** a REAL
+  number assignment materializes on the CORE signal line — the
+  line draws itself, the digits appear one by one (`#wowNumber`,
+  pure CSS/SVG, once per purchase via a localStorage baseline,
+  `prefers-reduced-motion` = static). The 3-step mini guide
+  ("wybierasz numer → zatwierdzasz zakup → numer działa") sits in
+  the purchase flow (Potwierdzenia + the test card) and in Pomoc.

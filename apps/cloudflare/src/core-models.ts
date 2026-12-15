@@ -333,6 +333,16 @@ class FakeChatAdapter implements ChatAdapter {
         }
       }
     }
+    // CF-22 vision marker: a user message carrying an image part
+    // gets a labelled fake description (the hash covers the image
+    // bytes, so different frames answer differently — still a
+    // fake, and it says so in the text the tests assert on).
+    const imageMsg = [...messages].reverse().find((m) => m.role === 'user' && m.imageDataUrl);
+    if (imageMsg?.imageDataUrl) {
+      const hash = await sha256Hex(imageMsg.imageDataUrl);
+      const text = `core-fake-vision:${this.provider}:${hash.slice(0, 12)}`;
+      return { text, inputTokens: 25, outputTokens: 8 };
+    }
     // CF-12 function-calling markers (test scaffolding): a tool
     // result already in the conversation closes the loop with a
     // plain answer; `FC_CALL:{json}` in the user text makes the
@@ -391,6 +401,64 @@ export function chatProviderStatus(env: Env): { provider: ChatProviderId; model:
     model: a.model,
     status: testMode ? ('ready' as const) : a.provider === 'workers-ai' ? (a.configured ? ('unverified_live' as const) : ('unconfigured' as const)) : a.configured ? ('unverified_live' as const) : ('unconfigured' as const),
   }));
+}
+
+// ------------------------------------------------------------ CF-22 vision (in-app video mode)
+/**
+ * Vision-capable providers of the chat chain, in chain order —
+ * judged by the REGISTERED chat model, not by the provider's
+ * whole catalogue:
+ *  - mistral: mistral-small-latest is a multimodal model
+ *    (Mistral documents image input for it);
+ *  - gemini: the Gemini Flash line is multimodal, including via
+ *    the OpenAI-compatibility endpoint the gateway uses.
+ * The others are NOT vision channels here: Groq's registered
+ * models (llama-3.3-70b / 3.1-8b) are text-only, the Workers AI
+ * chat model is text-only, NVIDIA sits on trial terms with
+ * unverified vision, and the free OpenRouter model's image
+ * support is undocumented — claiming any of them would be
+ * inventing a capability. When neither vision provider is
+ * configured, the video mode reports `vision_unconfigured` and
+ * the camera never turns on.
+ */
+export const VISION_PROVIDERS: readonly ChatProviderId[] = ['mistral', 'gemini'];
+
+export function visionProviderStatus(env: Env): { provider: ChatProviderId; model: string; status: 'ready' | 'unconfigured' | 'unverified_live' }[] {
+  return chatProviderStatus(env).filter((s) => (VISION_PROVIDERS as readonly string[]).includes(s.provider));
+}
+
+export function visionConfigured(env: Env): boolean {
+  return visionProviderStatus(env).some((s) => s.status !== 'unconfigured');
+}
+
+/**
+ * One video-mode turn: a single camera frame + the user's
+ * question, answered by the first configured vision provider in
+ * the chain (the same policy gate, ledger and egress fortress as
+ * a chat turn — runChatTurn with onlyProviders). The frame is
+ * transient: it is never written to D1, memory or the session
+ * history; only the model's text answer is returned (the PWA
+ * speaks it and logs the TEXT in the call transcript).
+ */
+export async function runVisionTurn(
+  env: Env,
+  input: { organizationId: string; imageDataUrl: string; question?: string },
+): Promise<ChatTurnResult> {
+  const question = (input.question ?? '').trim() || 'Co widać na tym obrazie z mojej kamery? Odpowiedz krótko, po polsku.';
+  return runChatTurn(env, {
+    organizationId: input.organizationId,
+    sessionId: `vision:${newId()}`,
+    generation: 0,
+    onlyProviders: VISION_PROVIDERS,
+    messages: [
+      {
+        role: 'system',
+        content:
+          'Jesteś CORE — męski głos ekosystemu. Patrzysz na pojedynczą klatkę z kamery użytkownika w aplikacji. Opisz krótko (1–2 zdania, po polsku, prostym językiem), co widać: przedmioty, osoby ogólnie (bez rozpoznawania twarzy i bez zgadywania tożsamości), tekst — przeczytaj go wprost. Odpowiedź będzie czytana na głos. Jeśli obraz jest nieczytelny albo pusty, powiedz to wprost. Niczego nie dopowiadaj.',
+      },
+      { role: 'user', content: question, imageDataUrl: input.imageDataUrl },
+    ],
+  });
 }
 
 // ------------------------------------------------------------ the router
@@ -455,6 +523,10 @@ export async function runChatTurn(
     /** CF-12: the organization's tool definitions to offer the
      * model (registered integrations + safe internal tools). */
     tools?: ChatToolDef[];
+    /** CF-22: restrict the turn to these providers (vision turns
+     * only ever visit vision-capable providers — the others are
+     * not attempted and not recorded as attempts). */
+    onlyProviders?: readonly ChatProviderId[];
     /** CF-12: executes one model-requested tool call (schema
      * validation, approval gate and the egress executor live in
      * src/core.ts) and returns the content the model continues
@@ -470,6 +542,16 @@ export async function runChatTurn(
     order.push(input.preferredProvider as ChatProviderId);
   }
   for (const p of CHAT_CHAIN) if (!order.includes(p)) order.push(p);
+  // CF-22: onlyProviders (vision turns) restricts the chain BEFORE any
+  // attempt, so a text-only model never receives an image payload.
+  // In-place splice filter — order and the filtered copy must never be
+  // the same array (an earlier aliasing bug emptied the whole chain).
+  if (input.onlyProviders) {
+    const allowed = new Set<string>(input.onlyProviders);
+    for (let i = order.length - 1; i >= 0; i--) {
+      if (!allowed.has(order[i]!)) order.splice(i, 1);
+    }
+  }
 
   await ensureChatPolicies(db, input.organizationId);
   const attempts: ChatAttempt[] = [];

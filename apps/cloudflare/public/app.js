@@ -39,6 +39,7 @@ function showView(name) {
     document.querySelectorAll('nav button, #navExtra button').forEach(function (b) { b.classList.toggle('on', b.getAttribute('data-view') === name); });
     document.querySelectorAll('.view').forEach(function (v) { v.classList.toggle('on', v.id === 'view-' + name); });
     if (name === 'chat') fillDayThing();
+    if (name === 'ecosystem') refreshEcosystem();
     if (name === 'counter') refreshCounter();
     if (name === 'integrations') refreshIntegrations();
     if (name === 'memory') { refreshMemory(); refreshSummaries(); refreshLogs(); }
@@ -382,6 +383,7 @@ function refreshNumbers() {
       html += '<div class="kv"><span>Zamówienie ' + esc(o.kind) + (o.number ? ' · ' + esc(o.number) : '') + ' · ' + esc(o.created_at) + '</span><b>' + esc(o.status) + (o.error ? ' · ' + esc(o.error) : '') + '</b></div>';
     });
     $('numbersBox').innerHTML = html;
+    maybeCelebrateNumbers(d.numbers || []);
   });
 }
 $('btnBuyMain').addEventListener('click', function () {
@@ -440,12 +442,95 @@ function mcCard(title, section, inner, cls) {
   var body = section && section.has_data ? inner : '<div class="empty">brak danych w tej sekcji</div>';
   return '<div class="card' + (cls ? ' ' + cls : '') + '"><h2>' + esc(title) + '</h2>' + body + '</div>';
 }
+// ------------------------------------------------------------ CF-22 WOW: LEARN impulse + mission constellation
+// Moment 8 (UI_SYSTEM §11): when a NEW hourly LEARN cycle has
+// actually WRITTEN new findings (findings_new > 0 in the real
+// Mission Control aggregate), one light impulse travels the
+// signal line. Baseline rule, same as the number celebration:
+// the first observation only records the current cycle — history
+// never replays. A cycle that wrote nothing fires nothing.
+function maybeLearnImpulse(learn) {
+  if (!learn || !learn.hour_key) return;
+  try {
+    var seen = localStorage.getItem('core.learnImpulseSeen');
+    if (seen === null) { localStorage.setItem('core.learnImpulseSeen', learn.hour_key); return; }
+    if (seen === learn.hour_key) return;
+    localStorage.setItem('core.learnImpulseSeen', learn.hour_key);
+    if (!(learn.findings_new > 0)) return;
+    signalState.impulseUntil = Date.now() + 1600;
+    document.querySelectorAll('.sig-wrap').forEach(function (w) { w.classList.add('learn-impulse'); });
+    if (signalState.impulseTimer) clearInterval(signalState.impulseTimer);
+    signalState.impulseTimer = setInterval(function () {
+      drawSignals();
+      if (Date.now() >= signalState.impulseUntil) {
+        clearInterval(signalState.impulseTimer);
+        signalState.impulseTimer = null;
+        document.querySelectorAll('.sig-wrap').forEach(function (w) { w.classList.remove('learn-impulse'); });
+        drawSignals();
+      }
+    }, 60);
+    drawSignals();
+  } catch (e) { /* storage unavailable — no impulse, no error */ }
+}
+// Moment 9: a mission that newly reaches status 'done' draws
+// its constellation in Mission Control — the stars are the
+// mission's REAL findings (/v1/findings?mission_id=), connected
+// in creation order. Once per mission (ids persist locally);
+// the first fetch only sets the baseline.
+function maybeConstellation() {
+  api('/v1/missions').then(function (r) {
+    if (r.status !== 200 || !r.body.items) return;
+    var done = r.body.items.filter(function (m) { return m.status === 'done'; });
+    var ids = done.map(function (m) { return m.id; });
+    var raw = null;
+    try { raw = localStorage.getItem('core.constellationSeen'); } catch (e) { /* no storage */ }
+    if (raw === null) {
+      try { localStorage.setItem('core.constellationSeen', JSON.stringify(ids)); } catch (e) { /* no storage */ }
+      return;
+    }
+    var seen = [];
+    try { seen = JSON.parse(raw); } catch (e) { /* corrupted baseline resets silently */ }
+    var fresh = done.filter(function (m) { return seen.indexOf(m.id) < 0; });
+    if (!fresh.length) return;
+    try { localStorage.setItem('core.constellationSeen', JSON.stringify(seen.concat(ids.filter(function (id) { return seen.indexOf(id) < 0; })))); } catch (e) { /* no storage */ }
+    var mission = fresh[0];
+    api('/v1/findings?mission_id=' + encodeURIComponent(mission.id)).then(function (fr) {
+      var findings = (fr.status === 200 && fr.body.items) ? fr.body.items : [];
+      renderConstellation(mission, findings);
+    });
+  });
+}
+function renderConstellation(mission, findings) {
+  var box = $('missionConstellation');
+  if (!box) return;
+  $('constellationTitle').textContent = 'Konstelacja misji: ' + (mission.title || 'misja ukończona');
+  var stars = findings.slice(0, 8);
+  var W = 640, H = 150, pad = 46;
+  var n = Math.max(1, stars.length);
+  var pts = stars.map(function (f, i) {
+    var x = stars.length === 1 ? W / 2 : pad + (W - 2 * pad) * (i / (stars.length - 1));
+    var y = 62 + Math.sin(i * 1.35) * 26;
+    return { x: x, y: y, label: String(f.title || f.kind || 'ustalenie') };
+  });
+  if (stars.length === 0) pts = [{ x: W / 2, y: 62, label: mission.title || 'misja' }];
+  var links = '';
+  for (var i = 1; i < pts.length; i++) links += '<line class="c-link" x1="' + pts[i - 1].x + '" y1="' + pts[i - 1].y + '" x2="' + pts[i].x + '" y2="' + pts[i].y + '" />';
+  var nodes = pts.map(function (p) {
+    var label = p.label.length > 22 ? p.label.slice(0, 21) + '…' : p.label;
+    return '<circle class="c-star" cx="' + p.x + '" cy="' + p.y + '" r="4.5" /><text class="c-label" x="' + p.x + '" y="' + (p.y + 24) + '">' + esc(label) + '</text>';
+  }).join('');
+  var extra = findings.length > stars.length ? '<text class="c-label" x="' + (W - 30) + '" y="20">+' + (findings.length - stars.length) + ' ustaleń</text>' : '';
+  $('constellationBody').innerHTML = '<svg class="constellation" viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="Konstelacja ustaleń ukończonej misji">' + links + nodes + extra + '</svg>';
+  box.hidden = false;
+}
 function refreshMission() {
   api('/v1/mission-control').then(function (r) {
     if (r.status !== 200) { $('missionGrid').innerHTML = '<div class="card">Brak danych — ' + esc(errText(r.body, r.status)) + '</div>'; return; }
     var d = r.body;
     $('missionMeta').textContent = 'wygenerowano: ' + d.generated_at;
     setSignalShape(buildSignalShape(d));
+    maybeLearnImpulse(d.learn);
+    maybeConstellation();
     var html = '';
     html += mcCard('Piramida agentów', d.pyramid,
       kv('Agenci (worker/supervisor/coordinator)', d.pyramid.agents_by_tier.worker + ' / ' + d.pyramid.agents_by_tier.supervisor + ' / ' + d.pyramid.agents_by_tier.coordinator) +
@@ -553,6 +638,7 @@ function refreshCounter() {
     });
     $('packsList').innerHTML = html + '</table>';
   });
+  refreshTest();
 }
 // CF-20: purchases go through Stripe Checkout when the server
 // has Stripe configured — the browser is redirected to Stripe and
@@ -592,6 +678,102 @@ $('btnBuyPack').addEventListener('click', function () {
     });
   });
 });
+
+// ------------------------------------------------------------ test plan (CF-23)
+// 15 PLN gross / 30 days / 30 AI queries a day, a number through
+// the CF-15 workflow, and the 5 PLN / +7 days number top-up. The
+// learning consent is the buyer's own checkbox, sent verbatim —
+// never defaulted on.
+function refreshTest() {
+  api('/v1/core/test').then(function (r) {
+    if (r.status !== 200) { $('testStatus').textContent = 'Brak danych — sprawdź klucz API.'; return; }
+    var t = r.body;
+    var html = '';
+    if (t.active && t.plan) {
+      html += '<div class="kv"><span>Test aktywny do ' + esc(String(t.plan.ends_at).slice(0, 10)) + ' (zostało ' + t.plan.days_left + ' dni)</span><b>' + t.queries_today + '/' + t.daily_query_limit + ' zapytań dziś</b></div>';
+      html += '<div class="kv"><span>Uczenie się na tym koncie</span><b>' + (t.plan.learning_consent ? 'zgoda wyrażona — CORE uczy się na tym koncie' : 'bez zgody — CORE nie uczy się na tym koncie') + '</b></div>';
+      html += '<div class="kv"><span>Numer testu</span><b>' + (t.number ? esc(t.number.number) + ' · ' + esc(t.number.status) : esc(t.telephony_status)) + '</b></div>';
+      $('testTopupRow').hidden = false;
+    } else {
+      html = '<span class="meta">Brak aktywnego testu. Pełny agent: 99 zł brutto/mies., bez dziennego limitu zapytań, pule minut odnawiane co miesiąc.</span>';
+      $('testTopupRow').hidden = true;
+    }
+    $('testStatus').innerHTML = html;
+    if (t.number) maybeCelebrateNumbers([t.number]);
+  });
+}
+$('btnBuyTest').addEventListener('click', function () {
+  var consent = $('testLearnConsent').checked;
+  api('/v1/core/test/checkout', { method: 'POST', body: JSON.stringify({ learning_consent: consent }) }).then(function (r) {
+    if (r.status === 201 && r.body.checkout_url) {
+      $('testNote').textContent = 'Przekierowuję do bezpiecznej płatności Stripe… Po opłaceniu test włączy się sam.';
+      location.href = r.body.checkout_url;
+      return;
+    }
+    if (r.status === 409 && r.body.error && r.body.error.code === 'payment_unconfigured') {
+      api('/v1/core/test', { method: 'POST', body: JSON.stringify({ learning_consent: consent }) }).then(function (r2) {
+        $('testNote').textContent = r2.status === 201
+          ? 'Test aktywowany ręcznie (payment_unconfigured): 30 dni, maks. 30 zapytań AI dziennie, numer zgłoszony do workflow numerów.'
+          : 'Błąd: ' + errText(r2.body, r2.status);
+        refreshTest();
+      });
+      return;
+    }
+    $('testNote').textContent = 'Błąd: ' + errText(r.body, r.status);
+  });
+});
+$('btnTopup').addEventListener('click', function () {
+  buyViaCheckout('/v1/core/test/topup/checkout', 'topupNote', function () {
+    api('/v1/core/test/topup', { method: 'POST', body: '{}' }).then(function (r) {
+      $('topupNote').textContent = r.status === 201
+        ? 'Doładowano: +7 dni testu i numeru (aktywacja manualna, payment_unconfigured).'
+        : 'Błąd: ' + errText(r.body, r.status);
+      refreshTest();
+    });
+  });
+});
+
+// ------------------------------------------------------------ WOW: number materialization (CF-23, UI_SYSTEM §11)
+// A REAL number assignment (a phone_numbers row this browser has
+// never seen) materializes on the CORE signal line: the line draws
+// itself and the digits appear one by one. Once per purchase —
+// celebrated ids persist in localStorage, and the very first fetch
+// only sets the baseline, so an old number never replays the show.
+// prefers-reduced-motion gets the static version (CSS).
+function maybeCelebrateNumbers(numbers) {
+  try {
+    var raw = localStorage.getItem('core.celebratedNumbers');
+    var current = (numbers || []).filter(function (n) { return n && n.id && (n.status === 'active' || n.status === 'provisioning'); });
+    var ids = current.map(function (n) { return n.id; });
+    if (raw === null) {
+      localStorage.setItem('core.celebratedNumbers', JSON.stringify(ids));
+      return;
+    }
+    var seen = JSON.parse(raw);
+    var fresh = current.filter(function (n) { return seen.indexOf(n.id) < 0; });
+    if (fresh.length === 0) return;
+    localStorage.setItem('core.celebratedNumbers', JSON.stringify(seen.concat(ids.filter(function (id) { return seen.indexOf(id) < 0; }))));
+    showNumberWow(fresh[fresh.length - 1].number);
+  } catch (e) { /* storage unavailable — no celebration, no error */ }
+}
+function showNumberWow(number) {
+  var box = $('wowNumber');
+  if (!box || !number) return;
+  var digits = $('wowDigits');
+  digits.innerHTML = '';
+  String(number).split('').forEach(function (ch, i) {
+    var s = document.createElement('span');
+    s.className = 'wow-digit';
+    s.textContent = ch === ' ' ? ' ' : ch;
+    s.style.animationDelay = (0.3 + i * 0.09) + 's';
+    digits.appendChild(s);
+  });
+  box.hidden = false;
+  box.classList.remove('show');
+  void box.offsetWidth;
+  box.classList.add('show');
+  setTimeout(function () { box.classList.remove('show'); box.hidden = true; }, 6500);
+}
 
 // ------------------------------------------------------------ presets (CF-12)
 function refreshPresets() {
@@ -879,7 +1061,7 @@ function buildSignalShape(mc) {
   return { hasData: true, points: pts, activity: activity, level: level, accuracy: accuracy };
 }
 // LUMEN-SIGNAL-END
-var signalState = { shape: null, phase: 0, timer: null };
+var signalState = { shape: null, phase: 0, timer: null, impulseUntil: 0, impulseTimer: null };
 function drawSignal(canvas, shape) {
   if (!canvas || !shape) return;
   var w = canvas.clientWidth;
@@ -895,7 +1077,10 @@ function drawSignal(canvas, shape) {
   ctx.clearRect(0, 0, w, h);
   var hc = document.body.classList.contains('hc');
   var lightTheme = document.documentElement.dataset.theme === 'light';
-  var sigColor = hc ? (lightTheme ? '#000000' : '#ffffff') : lightTheme ? '#0b7c74' : '#7df0e4';
+  // CF-22: the signal line wears the registered CORE identity
+  // (cosmic indigo, src/identity.ts) — accentLight on paper,
+  // a lightened indigo on graphite.
+  var sigColor = hc ? (lightTheme ? '#000000' : '#ffffff') : lightTheme ? '#3d348b' : '#c9c4ff';
   var flatColor = lightTheme ? '#9db2c4' : '#3a4353';
   var pts = shape.points;
   ctx.beginPath();
@@ -909,7 +1094,7 @@ function drawSignal(canvas, shape) {
   ctx.strokeStyle = shape.hasData ? sigColor : flatColor;
   ctx.lineWidth = hc ? 3 : 1.6;
   ctx.shadowBlur = (!hc && shape.hasData && !reducedMotion()) ? 8 : 0;
-  ctx.shadowColor = 'rgba(57,208,196,0.8)';
+  ctx.shadowColor = 'rgba(165,160,255,0.8)';
   ctx.stroke();
   ctx.shadowBlur = 0;
   // The leading point: the "now" end of the signal.
@@ -918,6 +1103,24 @@ function drawSignal(canvas, shape) {
   ctx.arc(w - 2, h - lastV * h, hc ? 3.5 : 2.5, 0, 6.2832);
   ctx.fillStyle = shape.hasData ? sigColor : flatColor;
   ctx.fill();
+  // CF-22 WOW moment 8: the LEARN impulse — ONE bright point
+  // travelling the line, only while signalState.impulseUntil is
+  // in the future (set exclusively by maybeLearnImpulse when a
+  // NEW learn cycle with real findings was observed).
+  if (signalState.impulseUntil && Date.now() < signalState.impulseUntil && shape.hasData) {
+    var total = 1600;
+    var p = 1 - Math.max(0, (signalState.impulseUntil - Date.now())) / total;
+    var fx = p * (w - 4) + 2;
+    var idx = Math.min(pts.length - 1, Math.max(0, Math.round(p * (pts.length - 1))));
+    var fy = h - Math.max(0.02, Math.min(0.98, pts[idx])) * h;
+    ctx.beginPath();
+    ctx.arc(fx, fy, hc ? 4.5 : 3.5, 0, 6.2832);
+    ctx.fillStyle = lightTheme ? '#3d348b' : '#efeaff';
+    ctx.shadowBlur = hc ? 0 : 12;
+    ctx.shadowColor = 'rgba(165,160,255,0.95)';
+    ctx.fill();
+    ctx.shadowBlur = 0;
+  }
 }
 function drawSignals() {
   if (!signalState.shape) return;
@@ -1345,6 +1548,10 @@ function callFinish() {
   if (callState.timer) clearInterval(callState.timer);
   if (callState.watch) clearInterval(callState.watch);
   if (callState.recognition) { try { callState.recognition.stop(); } catch (e) { /* noop */ } callState.recognition = null; }
+  // CF-22: the camera dies with the call — tracks stopped, the
+  // indicator gone, nothing keeps filming after hang-up.
+  if (typeof stopVideo === 'function') stopVideo();
+  if (typeof videoStatusLine === 'function') videoStatusLine('');
   stopPlayback();
   if (state.sessionId) $('btnEnd').click();
   $('callScreen').hidden = true;
@@ -1660,6 +1867,17 @@ function showGreeting() {
     $('greetingText').textContent = 'Dzień dobry, ' + ecoAccount.display_name + '! Twoje konto ekosystemu jest gotowe.';
   }
   showView('greeting');
+  // CF-22 WOW moment 1: the signature line connects
+  // SALDO–CORE–HALO exactly once, here — showGreeting runs only
+  // on the registration-success path (login never passes through
+  // the greeting). Reduced motion renders the static end state
+  // (the .play class is simply never added).
+  var moment = $('greetingMoment');
+  if (moment && !reducedMotion()) {
+    moment.classList.remove('play');
+    void moment.offsetWidth;
+    moment.classList.add('play');
+  }
 }
 $('btnGreetStart').addEventListener('click', function () { showView('tutorial'); });
 $('btnGreetLater').addEventListener('click', function () { showView('chat'); });
@@ -1775,4 +1993,164 @@ $('btnTutNext').addEventListener('click', function () {
 $('btnTutSkip').addEventListener('click', function () {
   tutSave({ step: tutStep, skipped: true });
   showView('chat');
+});
+
+// ------------------------------------------------------------ CF-22 Ekosystem (AppLink)
+// Widok „Więcej → Ekosystem": powiązania organizacji z rejestru
+// AppLink (te same, które rejestracja CF-21 aktywuje od startu),
+// status mechanizmu (ready / applink_unconfigured) i przejścia:
+// klik „Przejdź" wystawia jednorazowy token (POST
+// /v1/applink/tokens) i — moment 12 z katalogu WOW — punkt
+// światła podróżuje po mapie ekosystemu z węzła CORE do węzła
+// aplikacji docelowej, po czym przeglądarka podąża za adresem
+// z tokenem. Reduced motion = natychmiastowe przejście.
+var ECO_NODE_X = { saldo: 70, core: 260, halo: 450 };
+function refreshEcosystem() {
+  api('/v1/applink/links').then(function (r) {
+    var statusEl = $('ecoStatus');
+    var appsEl = $('ecoApps');
+    if (r.status !== 200) {
+      statusEl.textContent = 'Brak danych — ' + errText(r.body, r.status);
+      appsEl.innerHTML = '';
+      return;
+    }
+    var d = r.body;
+    statusEl.innerHTML = d.status === 'ready'
+      ? 'AppLink: <b>gotowe</b> — przejścia działają na jednorazowych tokenach (5 minut, jedno użycie). Powiązania tej organizacji są aktywne od rejestracji.'
+      : 'AppLink: <b>applink_unconfigured</b> — serwer nie ma jeszcze wspólnego sekretu ekosystemu, więc przejścia bez logowania są wyłączone. Aplikacje działają osobno, każda z własnym logowaniem.';
+    var icons = { core: '◉', saldo: '●', halo: '◠' };
+    appsEl.innerHTML = d.apps.map(function (a) {
+      var btn = a.is_here
+        ? '<span class="eco-state">Jesteś tutaj — to dom Twojego konta i mózg ekosystemu.</span>'
+        : a.url_status !== 'ready'
+          ? '<span class="eco-state">Adres tej aplikacji nie jest jeszcze skonfigurowany (app_url_unconfigured) — przejście włączy się, gdy aplikacja stanie na produkcji.</span>'
+          : '<button class="act" data-applink="' + a.key + '"' + (d.status !== 'ready' ? ' disabled' : '') + '>Przejdź do ' + esc(a.name) + '</button>' +
+            (d.status !== 'ready' ? ' <span class="eco-state">niedostępne przy applink_unconfigured</span>' : '');
+      return '<div class="card eco-app"><div class="eco-ico dot-' + a.key + '" aria-hidden="true">' + icons[a.key] + '</div>' +
+        '<div class="grow"><b>' + esc(a.name) + '</b> <span class="eco-state">· powiązanie: ' + esc(a.link_status) + '</span>' +
+        '<p class="meta" style="margin:4px 0 10px">' + esc(a.role) + '</p>' + btn + '</div></div>';
+    }).join('');
+    appsEl.querySelectorAll('[data-applink]').forEach(function (b) {
+      b.addEventListener('click', function () { applinkGo(b.getAttribute('data-applink'), b); });
+    });
+  });
+}
+function applinkGo(target, btn) {
+  btn.disabled = true;
+  api('/v1/applink/tokens', { method: 'POST', body: JSON.stringify({ target_app: target }) }).then(function (r) {
+    if (r.status !== 201 || !r.body.url) {
+      $('ecoStatus').textContent = 'Przejście niedostępne: ' + (r.body.url_status === 'app_url_unconfigured' ? 'adres aplikacji nie jest skonfigurowany (app_url_unconfigured)' : errText(r.body, r.status));
+      btn.disabled = false;
+      return;
+    }
+    var url = r.body.url;
+    var dot = $('ecoDot');
+    if (dot && !reducedMotion() && ECO_NODE_X[target]) {
+      // Moment 12: the light point travels CORE -> target on the
+      // ecosystem map, then the browser follows the token URL.
+      dot.setAttribute('cx', String(ECO_NODE_X.core));
+      dot.style.opacity = '1';
+      dot.style.transition = 'cx 0.8s ease, opacity 0.2s ease';
+      requestAnimationFrame(function () {
+        dot.setAttribute('cx', String(ECO_NODE_X[target]));
+        setTimeout(function () { location.href = url; }, 850);
+      });
+    } else {
+      location.href = url;
+    }
+  });
+}
+
+// ------------------------------------------------------------ CF-22 tryb wideo (ekran połączenia)
+// Kamera W APLIKACJI (UI_SYSTEM §10): zgodę wyraża użytkownik
+// przyciskiem (getUserMedia pyta o nią dodatkowo), wskaźnik
+// kamery jest jawny (czerwony punkt + napis). Co ~6 s jedna
+// klatka idzie do /v1/core/vision — modelu wizyjnego z łańcucha
+// routerów — a odpowiedź CORE mówi głosem męskim (ten sam
+// speak(), co cała rozmowa) i zapisuje się TEKSTEM w logu
+// rozmowy. Klatki nie są nigdzie zapisywane. Gdy serwer powie
+// vision_unconfigured, kamera się nie włącza i status mówi to
+// wprost. Wideo przez numer operatorski nie istnieje.
+var videoState = { on: false, stream: null, timer: null, busy: false, known: null };
+function videoStatusLine(text) {
+  var el = $('videoStatus');
+  if (!el) return;
+  el.hidden = !text;
+  el.textContent = text || '';
+}
+function checkVisionAvailability() {
+  return api('/v1/core/vision').then(function (r) {
+    videoState.known = r.status === 200 ? r.body.status : 'vision_unconfigured';
+    return videoState.known;
+  }).catch(function () { videoState.known = 'vision_unconfigured'; return videoState.known; });
+}
+function captureVideoFrame() {
+  var video = $('callVideo');
+  if (!video || !video.videoWidth) return;
+  var canvas = document.createElement('canvas');
+  var scale = Math.min(1, 480 / video.videoWidth);
+  canvas.width = Math.round(video.videoWidth * scale);
+  canvas.height = Math.round(video.videoHeight * scale);
+  var ctx = canvas.getContext('2d');
+  if (!ctx) return;
+  ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+  var dataUrl = canvas.toDataURL('image/jpeg', 0.65);
+  videoState.busy = true;
+  api('/v1/core/vision', { method: 'POST', body: JSON.stringify({ image_data_url: dataUrl, question: 'Opisz krótko, co widzisz na obrazie z mojej kamery.' }) }).then(function (r) {
+    videoState.busy = false;
+    if (!videoState.on) return;
+    if (r.status === 200 && r.body.text) {
+      callPoke();
+      callLogAdd('assistant', '(obraz) ' + r.body.text);
+      speak(r.body.text);
+    } else if (r.status === 503) {
+      stopVideo();
+      videoStatusLine('Tryb wideo wyłączony przez serwer: żaden skonfigurowany model nie przyjmuje obrazu (vision_unconfigured). Kamera została wyłączona.');
+    }
+  }).catch(function () { videoState.busy = false; });
+}
+function startVideo() {
+  var begin = function () {
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      videoStatusLine('Ta przeglądarka nie udostępnia kamery (getUserMedia niedostępne) — tryb wideo jest niedostępny.');
+      return;
+    }
+    navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user' }, audio: false }).then(function (stream) {
+      videoState.stream = stream;
+      videoState.on = true;
+      $('callVideo').srcObject = stream;
+      $('callVideoWrap').hidden = false;
+      $('btnCallVideo').textContent = 'Wyłącz kamerę';
+      $('btnCallVideo').setAttribute('aria-pressed', 'true');
+      videoStatusLine('Kamera włączona — CORE co kilka sekund patrzy na obraz i odpowiada głosem. Klatki nie są zapisywane.');
+      callLogAdd('tool', 'Tryb wideo włączony: CORE widzi obraz z kamery (wskaźnik kamery świeci na czerwono).');
+      videoState.timer = setInterval(function () { if (!videoState.busy && !voiceActivity.speaking) captureVideoFrame(); }, 6000);
+      setTimeout(function () { if (videoState.on && !videoState.busy) captureVideoFrame(); }, 1500);
+    }).catch(function (err) {
+      videoStatusLine('Nie udało się włączyć kamery: ' + (err && err.name ? err.name : 'brak zgody albo brak urządzenia') + '. CORE nadal Cię słyszy — rozmowa głosowa działa bez obrazu.');
+    });
+  };
+  if (videoState.known === 'ready') { begin(); return; }
+  checkVisionAvailability().then(function (status) {
+    if (status !== 'ready') {
+      videoStatusLine('Tryb wideo niedostępny: żaden skonfigurowany model nie przyjmuje obrazu (vision_unconfigured) — kamera nie zostanie włączona.');
+      return;
+    }
+    begin();
+  });
+}
+function stopVideo() {
+  if (videoState.timer) { clearInterval(videoState.timer); videoState.timer = null; }
+  if (videoState.stream) { videoState.stream.getTracks().forEach(function (t) { t.stop(); }); videoState.stream = null; }
+  videoState.on = false;
+  var v = $('callVideo');
+  if (v) v.srcObject = null;
+  if ($('callVideoWrap')) $('callVideoWrap').hidden = true;
+  var btn = $('btnCallVideo');
+  if (btn) { btn.textContent = 'Włącz kamerę'; btn.setAttribute('aria-pressed', 'false'); }
+}
+if ($('btnCallVideo')) $('btnCallVideo').addEventListener('click', function () {
+  callPoke();
+  if (videoState.on) { stopVideo(); videoStatusLine('Kamera wyłączona.'); callLogAdd('tool', 'Tryb wideo wyłączony.'); }
+  else startVideo();
 });

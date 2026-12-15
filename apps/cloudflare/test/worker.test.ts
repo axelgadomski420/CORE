@@ -42,7 +42,7 @@ import {
 import { appendAudit, verifyAuditChain } from '../src/db.js';
 import type { Env } from '../src/providers.js';
 import { createMissionRecord, loadSteps, reconcileMission } from '../src/missions.js';
-import { driveMissionInProcess, selectExecutor } from '../src/executor.js';
+import { driveMissionInProcess, selectExecutor, startMissionExecutor } from '../src/executor.js';
 import { AGENT_CONTRACTS, validateAgentContract } from '../src/agents.js';
 import {
   checkAntiRepeat,
@@ -111,11 +111,15 @@ import {
 import { buildZadarmaQuery, md5Hex, zadarmaSignature } from '../src/zadarma.js';
 import { executeNumberOrder, requestNumberOrder, scanNumberRenewals } from '../src/numbers.js';
 import { setZadarmaCredentials, clearZadarmaCredentials, resolveZadarmaCredentials, zadarmaCredentialStatus } from '../src/vault.js';
-import { buildCoreSystemPrompt, CHAT_CHAIN, CHAT_MODELS } from '../src/core-models.js';
+import { buildCoreSystemPrompt, CHAT_CHAIN, CHAT_MODELS, runVisionTurn, visionConfigured, visionProviderStatus, VISION_PROVIDERS } from '../src/core-models.js';
+import { IDENTITY_REGISTRY, SEMANTIC_COLORS } from '../src/identity.js';
+import { exchangeApplinkToken, issueApplinkToken } from '../src/applink.js';
 import { assertPurchasable, createCheckoutSession, handleStripeWebhook, isAdminKey, stripeConfigured } from '../src/stripe.js';
 import { HttpError, type ApiKeyContext } from '../src/auth.js';
 import { dispatchMorningBriefs, expireDreamItems, isDreamWindow, processDreamChunk, runDreamsNight, warsawClock } from '../src/dreams.js';
-import { endCoreSession, extractSessionFacts, validateAgainstSchema, type CoreEventMessage } from '../src/core.js';
+import { endCoreSession, extractSessionFacts, validateAgainstSchema, buyCoreAgent, buyMinutePack, getCoreBalance, warsawMonthStartIso, type CoreEventMessage } from '../src/core.js';
+import { activateTestPlan, applyTestTopup, assertTestQueryBudget, learningAllowed, warsawDayKey, TEST_DAILY_QUERY_LIMIT } from '../src/testplan.js';
+import { stripeKindConfigured } from '../src/stripe.js';
 import { getWriteBudget, recordWrites, wrapD1Database, GovernorDeferredError } from '../src/governor.js';
 import { runRetention } from '../src/retention.js';
 import { handleCoreEventsBatch } from '../src/corequeue.js';
@@ -1100,6 +1104,8 @@ beforeAll(async () => {
             // (the fixture verifies the documented signature).
             ZADARMA_API_KEY: { type: 'text', value: 'test-zadarma-key' },
             PEOPLE_HMAC_KEY: { type: 'text', value: 'test-people-hmac-key-cf16-0123456789' },
+            // CF-22: AppLink shared secret (test value only).
+            APPLINK_SECRET: { type: 'text', value: 'test-applink-secret-cf22-0123456789abcdef' },
             ADMIN_EMAIL: { type: 'text', value: 'admin@example.test' },
             ZADARMA_API_SECRET: { type: 'text', value: 'test-zadarma-secret' },
             ZADARMA_BASE_URL: { type: 'text', value: `${fixtureBase}/zadarma` },
@@ -1662,6 +1668,23 @@ describe('in-process executor fallback (CF-2)', () => {
   }, 60_000);
 });
 
+describe('executor start failure (creation must not become a 500)', () => {
+  it('reports a Workflow create failure instead of throwing after the mission is committed', async () => {
+    const env = {
+      DB: db,
+      MISSIONS_WORKFLOW: {
+        create: async () => {
+          throw new Error('workflow create refused (fixture)');
+        },
+      },
+    } as unknown as Env;
+    const result = await startMissionExecutor(env, '00000000-0000-4000-8000-000000000001');
+    expect(result.kind).toBe('workflow');
+    expect(result.started).toBe(false);
+    expect(result.error).toContain('workflow create refused');
+  });
+});
+
 describe('step budget exhaustion (CF-2)', () => {
   it('refuses a new mission with step_budget_exhausted once the day budget is spent', async () => {
     // Drive today's counter to the suite's limit (50) directly — the
@@ -2000,7 +2023,7 @@ describe('web push (CF-3, WebCrypto VAPID + aes128gcm)', () => {
     expect(plain).toBe(
       JSON.stringify({
         title: 'CORE',
-        body: 'A monitored source changed. Open CORE for details.',
+        body: 'Monitorowane źródło się zmieniło. Otwórz CORE, żeby zobaczyć szczegóły.',
         type: 'watch_alert',
         url: '/',
       }),
@@ -2030,7 +2053,7 @@ describe('web push (CF-3, WebCrypto VAPID + aes128gcm)', () => {
     expect(decryptPushBody(pushRequests[1]!.body)).toBe(
       JSON.stringify({
         title: 'CORE',
-        body: 'An approval is waiting for your decision in CORE.',
+        body: 'Potwierdzenie czeka na Twoją decyzję w CORE.',
         type: 'approval_required',
         url: '/',
       }),
@@ -2043,7 +2066,7 @@ describe('web push (CF-3, WebCrypto VAPID + aes128gcm)', () => {
     expect(decryptPushBody(pushRequests[2]!.body)).toBe(
       JSON.stringify({
         title: 'CORE',
-        body: 'A mission has completed. Open CORE for the report.',
+        body: 'Misja zakończona. Otwórz CORE, żeby zobaczyć raport.',
         type: 'mission_completed',
         url: '/',
       }),
@@ -3074,7 +3097,7 @@ describe('web push fan-out via Queues (CF-6)', () => {
     expect(decryptPushBody(wire.body)).toBe(
       JSON.stringify({
         title: 'CORE',
-        body: 'A monitored source changed. Open CORE for details.',
+        body: 'Monitorowane źródło się zmieniło. Otwórz CORE, żeby zobaczyć szczegóły.',
         type: 'watch_alert',
         url: '/',
       }),
@@ -3491,7 +3514,7 @@ describe('CF audit (whole edition)', () => {
       const freshDb = await fresh.getD1Database('DB');
       const migrationsDir = join(appDir, 'migrations');
       const files = readdirSync(migrationsDir).filter((f) => f.endsWith('.sql')).sort();
-      expect(files.length).toBe(24); // CF-15 added 0015, CF-16 added 0016, CF-10 added 0017-0019, CF-17 added 0020, CF-18 added 0021, CF-19 added 0022, CF-20 added 0023 (stripe_events), CF-21 added 0024 (ecosystem)
+      expect(files.length).toBe(26); // CF-15 added 0015, CF-16 added 0016, CF-10 added 0017-0019, CF-17 added 0020, CF-18 added 0021, CF-19 added 0022, CF-20 added 0023 (stripe_events), CF-21 added 0024 (ecosystem), CF-23 added 0025 (test plan), CF-22 added 0026 (applink tokens)
       for (const file of files) {
         for (const statement of splitSqlStatements(readFileSync(join(migrationsDir, file), 'utf8'))) {
           await freshDb.prepare(statement).run();
@@ -4343,6 +4366,7 @@ describe('brain CF-8 (egress fortress, tasks, forecast, people)', () => {
     expect(created.status).toBe(201);
     expect(created.body['contract']).toBe('radar-brain/1');
     const dto = data(created.body);
+    expect((dto['executor'] as Record<string, unknown>)['started']).toBe(true);
     brainTaskId = String(dto['id']);
     const forecast = dto['forecast'] as Record<string, unknown>;
     expect(forecast).not.toBeNull();
@@ -6173,7 +6197,7 @@ describe('CF-13 LUMEN (visual identity layer)', () => {
     const icon = await (await worker.fetch('http://radar.local/icon.svg')).text();
     expect(icon).toContain('polyline');
     const sw = await (await worker.fetch('http://radar.local/sw.js')).text();
-    expect(sw).toContain('core-shell-v17-dzien-dobry'); // CF-20 ULTRA bumped the shell cache for the polished PWA + help view
+    expect(sw).toContain('core-shell-v19-cf22-final'); // CF-22 bumped the shell cache for the FINALNE UI v2 build
   }, 60_000);
 
   it('buildSignalShape: seeded Mission Control data draws a real deterministic line; no data stays flat', async () => {
@@ -7282,7 +7306,7 @@ describe('CORE CF-20 (single-cron DREAMS + ULTRA shell)', () => {
   it('the served shell is the CF-20 ULTRA build (cache name + help view present)', async () => {
     const worker = await mf.getWorker();
     const sw = await (await worker.fetch('http://radar.local/sw.js')).text();
-    expect(sw).toContain('core-shell-v17-dzien-dobry');
+    expect(sw).toContain('core-shell-v19-cf22-final');
     const html = await (await worker.fetch('http://radar.local/')).text();
     expect(html).toContain('id="view-help"');
     expect(html).toContain('data-view="help"');
@@ -7715,5 +7739,414 @@ describe('CORE CF-21 (DZIEŃ DOBRY: ecosystem registration, GUS auto-fill, conse
     // success and the tutorial (animation mounts there later).
     expect(appJs).toContain('showGreeting');
     expect(appJs).toContain('justRegistered');
+  }, 60_000);
+});
+
+// --------------------------------------------------------------- CF-23 test plan
+// The 15 PLN gross / 30-day test (30 AI queries a day, a number via
+// the CF-15 workflow, the separate learning consent), the 5 PLN /
+// +7-day number top-up, and the monthly renewal of agent minute
+// pools (agent pools count the current Warsaw month only; the
+// one-time pack counts all-time). Economics: core-media/CF23_ANALIZA.md.
+describe('CORE CF-23 (test plan 15 PLN, top-up 5 PLN, monthly minute renewal, WOW number)', () => {
+  const KEY_TEST_HTTP = 'rdr_23230001.secret-cf23-0123456789abcdef01234567';
+  const bareEnv = (): Env => ({ DB: db }) as unknown as Env;
+  const ctxFor = (org: string): ApiKeyContext => ({ keyId: 'key-cf23', organizationId: org, scopes: ['core:read', 'core:write'], keyName: 'cf23', applicationId: null });
+
+  beforeAll(async () => {
+    await seedKey(KEY_TEST_HTTP, 'org-cf23-http', ['core:read', 'core:write']);
+  });
+
+  it('warsawMonthStartIso: the renewal boundary is Warsaw midnight on the 1st', () => {
+    expect(warsawMonthStartIso(new Date('2026-12-15T12:00:00.000Z'))).toBe('2026-11-30T23:00:00.000Z'); // CET = UTC+1
+    expect(warsawMonthStartIso(new Date('2026-07-10T12:00:00.000Z'))).toBe('2026-06-30T22:00:00.000Z'); // CEST = UTC+2
+    expect(warsawDayKey(new Date('2026-12-15T12:00:00.000Z'))).toBe('2026-12-15');
+  });
+
+  it('monthly renewal: last month’s agent charges no longer count; pack charges always count', async () => {
+    const env = bareEnv();
+    await buyCoreAgent(env, ctxFor('org-cf23-renew'), { label: 'Agent CF-23' });
+    await buyMinutePack(env, ctxFor('org-cf23-renew'));
+    const periodStart = warsawMonthStartIso();
+    const lastMonth = new Date(new Date(periodStart).getTime() - 86_400_000).toISOString();
+    const ins = async (pool: string, callType: string, minutes: number, at: string, sid: string) => {
+      await db
+        .prepare("INSERT INTO core_minutes_ledger (id, organization_id, session_id, kind, pool, call_type, minutes, detail_json, created_at) VALUES (?, 'org-cf23-renew', ?, 'session_charge', ?, ?, ?, '{}', ?)")
+        .bind(`led-${sid}`, sid, pool, callType, minutes, at)
+        .run();
+    };
+    await ins('agent', 'landline', 60, lastMonth, 'cf23-old-agent');
+    await ins('pack', 'landline', 50, lastMonth, 'cf23-old-pack');
+    await ins('pack', 'mobile', 100, lastMonth, 'cf23-old-pack-m');
+    const bal = await getCoreBalance(db, 'org-cf23-renew');
+    expect(bal.pools.landline.agent_used).toBe(0); // renewed on the 1st
+    expect(bal.pools.landline.remaining).toBe(60 + 50); // full agent pool + pack remainder (100-50)
+    expect(bal.pools.landline.pack_used).toBe(50); // the one-time pack never renews
+    expect(bal.pools.mobile.pack_used).toBe(100);
+    expect(bal.minutes_period_start).toBe(periodStart);
+    await ins('agent', 'landline', 5, new Date().toISOString(), 'cf23-new-agent');
+    const bal2 = await getCoreBalance(db, 'org-cf23-renew');
+    expect(bal2.pools.landline.agent_used).toBe(5);
+  });
+
+  it('test activation: 30 days, the number goes through the CF-15 workflow, a second test is refused', async () => {
+    const env = bareEnv();
+    const { plan, numberOrder } = await activateTestPlan(env, { keyId: 'key-cf23', organizationId: 'org-cf23-fn' }, { learningConsent: true });
+    expect(plan.price_pln_gross).toBe(15);
+    expect(plan.learning_consent).toBe(1);
+    expect(new Date(plan.ends_at).getTime() - new Date(plan.starts_at).getTime()).toBe(30 * 86_400_000);
+    expect(numberOrder).not.toBeNull();
+    const orders = await db.prepare("SELECT COUNT(*) AS n FROM number_orders WHERE organization_id = 'org-cf23-fn' AND kind = 'order'").first<{ n: number }>();
+    expect(orders?.n).toBe(1);
+    await expect(activateTestPlan(env, { keyId: 'key-cf23', organizationId: 'org-cf23-fn' }, { learningConsent: true })).rejects.toMatchObject({ status: 409, code: 'test_already_active' });
+  });
+
+  it('daily query fuse: 30 turns pass, the 31st is a 429; organizations without a test are never counted', async () => {
+    const dbEnv = bareEnv().DB;
+    for (let i = 0; i < TEST_DAILY_QUERY_LIMIT; i++) {
+      const r = await assertTestQueryBudget(dbEnv, 'org-cf23-fn');
+      expect(r?.remaining).toBe(TEST_DAILY_QUERY_LIMIT - 1 - i);
+    }
+    await expect(assertTestQueryBudget(dbEnv, 'org-cf23-fn')).rejects.toMatchObject({ status: 429, code: 'test_daily_query_limit' });
+    expect(await assertTestQueryBudget(dbEnv, 'org-cf23-renew')).toBeNull();
+    const rows = await db.prepare("SELECT COUNT(*) AS n FROM core_query_usage WHERE organization_id = 'org-cf23-renew'").first<{ n: number }>();
+    expect(rows?.n).toBe(0);
+  });
+
+  it('learning consent gate: no consent + no agent = LEARN skips the organization entirely', async () => {
+    const env = bareEnv();
+    await activateTestPlan(env, { keyId: 'key-cf23', organizationId: 'org-cf23-nolearn' }, { learningConsent: false });
+    expect(await learningAllowed(db, 'org-cf23-nolearn')).toBe(false);
+    expect(await learningAllowed(db, 'org-cf23-fn')).toBe(true); // consent given
+    expect(await learningAllowed(db, 'org-cf23-renew')).toBe(true); // never had a test
+    const skipped = await runLearnCycle(env, 'org-cf23-nolearn', { skipWatch: true });
+    expect(skipped.status).toBe('skipped_no_learning_consent');
+    const cycles = await db.prepare("SELECT COUNT(*) AS n FROM learn_cycles WHERE organization_id = 'org-cf23-nolearn'").first<{ n: number }>();
+    expect(cycles?.n).toBe(0);
+    // Buying a full agent ends the test regime — the gate opens.
+    await buyCoreAgent(env, ctxFor('org-cf23-nolearn'), { label: 'Agent CF-23' });
+    expect(await learningAllowed(db, 'org-cf23-nolearn')).toBe(true);
+  });
+
+  it('top-up: +7 days on the active test, and only on an active test', async () => {
+    const env = bareEnv();
+    const before = await db.prepare("SELECT ends_at FROM core_test_plans WHERE organization_id = 'org-cf23-fn'").first<{ ends_at: string }>();
+    const { plan, topup } = await applyTestTopup(env, { keyId: 'key-cf23', organizationId: 'org-cf23-fn' });
+    expect(topup.price_pln_gross).toBe(5);
+    expect(topup.days_added).toBe(7);
+    expect(new Date(plan.ends_at).getTime() - new Date(before!.ends_at).getTime()).toBe(7 * 86_400_000);
+    await expect(applyTestTopup(env, { keyId: 'key-cf23', organizationId: 'org-cf23-renew' })).rejects.toMatchObject({ status: 409, code: 'test_not_active' });
+  });
+
+  it('stripe: per-kind configuration, test checkout carries the consent, the webhook activates test and top-up exactly once', async () => {
+    const WH = 'whsec_cf23_fixture_secret';
+    const env = (): Env =>
+      ({
+        DB: db,
+        ALLOW_PRIVATE_TARGETS: 'true',
+        STRIPE_BASE_URL: `${fixtureBase}/stripe`,
+        STRIPE_SECRET_KEY: 'sk_test_fixture_not_real',
+        STRIPE_WEBHOOK_SECRET: WH,
+        STRIPE_PRICE_AGENT: 'price_agent_fixture',
+        STRIPE_PRICE_PACK: 'price_pack_fixture',
+        STRIPE_PRICE_TEST: 'price_test_fixture',
+        STRIPE_PRICE_TEST_TOPUP: 'price_topup_fixture',
+      }) as unknown as Env;
+    expect(stripeKindConfigured(env(), 'test')).toBe(true);
+    expect(stripeKindConfigured(env(), 'test_topup')).toBe(true);
+    expect(stripeKindConfigured(bareEnv(), 'test')).toBe(false);
+
+    const session = await createCheckoutSession(env(), ctxFor('org-cf23-wh'), 'test', 'http://radar.local', { learningConsent: true });
+    expect(session.sessionId).toBe('cs_test_fixture');
+    const form = new URLSearchParams(stripeLastCheckoutBody);
+    expect(form.get('mode')).toBe('payment');
+    expect(form.get('line_items[0][price]')).toBe('price_test_fixture');
+    expect(form.get('metadata[kind]')).toBe('test');
+    expect(form.get('metadata[learning_consent]')).toBe('1');
+    await expect(createCheckoutSession(bareEnv(), ctxFor('org-cf23-wh'), 'test', 'http://radar.local')).rejects.toMatchObject({ code: 'payment_unconfigured' });
+
+    const sign = (payload: string): string => {
+      const t = Math.floor(Date.now() / 1000);
+      const v1 = createHmac('sha256', WH).update(`${t}.${payload}`).digest('hex');
+      return `t=${t},v1=${v1}`;
+    };
+    const payloadFor = (sessionId: string, kind: string, extra: Record<string, string> = {}): string =>
+      JSON.stringify({
+        id: `evt_${sessionId}`,
+        type: 'checkout.session.completed',
+        data: { object: { id: sessionId, payment_status: 'paid', metadata: { organization_id: 'org-cf23-wh', kind, ...extra } } },
+      });
+    const whReq = (payload: string): Request =>
+      new Request('http://radar.local/v1/stripe/webhook', { method: 'POST', headers: { 'stripe-signature': sign(payload) }, body: payload });
+
+    const p1 = payloadFor('cs_cf23_test', 'test', { learning_consent: '1' });
+    const r1 = (await handleStripeWebhook(env(), whReq(p1))) as { activated?: string };
+    expect(r1.activated).toBe('test');
+    const planRow = await db.prepare("SELECT payment_status, activation, learning_consent, ends_at FROM core_test_plans WHERE organization_id = 'org-cf23-wh'").first<{ payment_status: string; activation: string; learning_consent: number; ends_at: string }>();
+    expect(planRow?.payment_status).toBe('paid');
+    expect(planRow?.activation).toBe('stripe_webhook');
+    expect(planRow?.learning_consent).toBe(1);
+    const dup = (await handleStripeWebhook(env(), whReq(p1))) as { duplicate?: boolean };
+    expect(dup.duplicate).toBe(true);
+    const plans = await db.prepare("SELECT COUNT(*) AS n FROM core_test_plans WHERE organization_id = 'org-cf23-wh'").first<{ n: number }>();
+    expect(plans?.n).toBe(1);
+
+    const p2 = payloadFor('cs_cf23_topup', 'test_topup');
+    const r2 = (await handleStripeWebhook(env(), whReq(p2))) as { activated?: string };
+    expect(r2.activated).toBe('test_topup');
+    const after = await db.prepare("SELECT ends_at FROM core_test_plans WHERE organization_id = 'org-cf23-wh'").first<{ ends_at: string }>();
+    expect(new Date(after!.ends_at).getTime() - new Date(planRow!.ends_at).getTime()).toBe(7 * 86_400_000);
+  });
+
+  it('worker level: manual buy, status, top-up, and the daily limit over HTTP', async () => {
+    const bought = await api('/v1/core/test', KEY_TEST_HTTP, { method: 'POST', body: JSON.stringify({ learning_consent: false }) });
+    expect(bought.status).toBe(201);
+    expect((bought.body['plan'] as { active: boolean }).active).toBe(true);
+    const again = await api('/v1/core/test', KEY_TEST_HTTP, { method: 'POST', body: JSON.stringify({ learning_consent: false }) });
+    expect(again.status).toBe(409);
+    const st1 = await api('/v1/core/test', KEY_TEST_HTTP);
+    expect(st1.status).toBe(200);
+    expect(st1.body['daily_query_limit']).toBe(30);
+    expect(st1.body['queries_today']).toBe(0);
+    const endsBefore = (st1.body['plan'] as { ends_at: string }).ends_at;
+    const topped = await api('/v1/core/test/topup', KEY_TEST_HTTP, { method: 'POST', body: '{}' });
+    expect(topped.status).toBe(201);
+    const st2 = await api('/v1/core/test', KEY_TEST_HTTP);
+    expect(new Date((st2.body['plan'] as { ends_at: string }).ends_at).getTime() - new Date(endsBefore).getTime()).toBe(7 * 86_400_000);
+
+    // The test lets the organization talk with NO agent bought:
+    // session create would be a 402 minutes_exhausted without it.
+    const session = await api('/v1/core/sessions', KEY_TEST_HTTP, { method: 'POST', body: JSON.stringify({ mode: 'text' }) });
+    expect(session.status).toBe(201);
+    const sessionId = session.body['id'] as string;
+    const turn = await api(`/v1/core/sessions/${sessionId}/turns`, KEY_TEST_HTTP, { method: 'POST', body: JSON.stringify({ text: 'Cześć, testuję CORE.' }) });
+    expect(turn.status).toBe(200);
+    // Exhaust the day artificially: the next turn is the 31st.
+    await db
+      .prepare('INSERT INTO core_query_usage (organization_id, day_key, queries) VALUES (?, ?, 30) ON CONFLICT (organization_id, day_key) DO UPDATE SET queries = 30')
+      .bind('org-cf23-http', warsawDayKey())
+      .run();
+    const refused = await api(`/v1/core/sessions/${sessionId}/turns`, KEY_TEST_HTTP, { method: 'POST', body: JSON.stringify({ text: 'Jeszcze jedno pytanie.' }) });
+    expect(refused.status).toBe(429);
+    expect((refused.body['error'] as { code: string }).code).toBe('test_daily_query_limit');
+    await api(`/v1/core/sessions/${sessionId}/end`, KEY_TEST_HTTP, { method: 'POST', body: '{}' });
+  }, 60_000);
+
+  it('PWA: the test card, the renewal copy, the number guide and the WOW overlay ship in the shell', () => {
+    // The served shell is generated from public/ by
+    // scripts/build-public.mjs into src/public-assets.ts — the
+    // sources and the generated module are asserted together.
+    const html = readFileSync(join(appDir, 'public', 'index.html'), 'utf8');
+    const appJs = readFileSync(join(appDir, 'public', 'app.js'), 'utf8');
+    const css = readFileSync(join(appDir, 'public', 'style.css'), 'utf8');
+    const served = readFileSync(join(appDir, 'src', 'public-assets.ts'), 'utf8');
+    expect(html).toContain('id="btnBuyTest"');
+    expect(html).toContain('id="testLearnConsent"');
+    expect(html).toContain('id="btnTopup"');
+    expect(html).toContain('id="wowNumber"');
+    expect(html).toContain('Pule minut agentów odnawiają się co miesiąc');
+    expect(html).toContain('Numer telefonu — jak działać');
+    expect(appJs).toContain('maybeCelebrateNumbers');
+    expect(appJs).toContain('core.celebratedNumbers');
+    expect(appJs).toContain('/v1/core/test');
+    expect(css).toContain('prefers-reduced-motion');
+    expect(css).toContain('wowDigit');
+    expect(served).toContain('wowNumber');
+    expect(served).toContain('btnBuyTest');
+  });
+});
+
+// --------------------------------------------------------------- CF-22 FINALNE UI + środowisko ekosystemu
+describe('CORE CF-22 (FINALNE UI v2: rejestr LUMEN X, AppLink na żywo, WOW, tryb wideo)', () => {
+  const lum = (hex: string): number => {
+    const c = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255).map((v) => (v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4)));
+    return 0.2126 * c[0]! + 0.7152 * c[1]! + 0.0722 * c[2]!;
+  };
+  const contrast = (a: string, b: string): number => {
+    const [x, y] = [lum(a), lum(b)];
+    return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05);
+  };
+  const rgbDist = (a: string, b: string): number => {
+    const p = (h: string) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16));
+    const [x, y] = [p(a), p(b)];
+    return Math.hypot(x[0]! - y[0]!, x[1]! - y[1]!, x[2]! - y[2]!);
+  };
+
+  it('identity registry: 8 identities, HALO active with its own rose family, CORE keeps the registered indigo', () => {
+    const ids = Object.keys(IDENTITY_REGISTRY);
+    expect(ids.length).toBe(8);
+    expect(IDENTITY_REGISTRY.HALO.status).toBe('active');
+    expect(IDENTITY_REGISTRY.HALO.accentLight).toBe('#c2185b');
+    expect(IDENTITY_REGISTRY.HALO.accentDark).toBe('#ff9eb5');
+    expect(IDENTITY_REGISTRY.HALO.icon).toBe('◠');
+    expect(IDENTITY_REGISTRY.CORE.accentLight).toBe('#3d348b');
+    expect(IDENTITY_REGISTRY.CORE.accentDark).toBe('#a5a0ff');
+    const icons = Object.values(IDENTITY_REGISTRY).map((i) => i.icon);
+    expect(new Set(icons).size).toBe(icons.length);
+    // WCAG 2.2 AA contract for every identity, both themes.
+    for (const identity of Object.values(IDENTITY_REGISTRY)) {
+      for (const bg of ['#f6f7f9', '#ffffff']) expect(contrast(identity.accentLight, bg)).toBeGreaterThanOrEqual(4.5);
+      for (const bg of ['#0a0c10', '#000000']) expect(contrast(identity.accentDark, bg)).toBeGreaterThanOrEqual(4.5);
+    }
+    // No identity accent reuses a semantic hex; HALO keeps the
+    // >= 28 RGB distance from every semantic colour.
+    const semanticHexes = Object.values(SEMANTIC_COLORS).flatMap((c) => [c.light, c.dark, c.contrast]);
+    for (const identity of Object.values(IDENTITY_REGISTRY)) {
+      expect(semanticHexes).not.toContain(identity.accentLight);
+      expect(semanticHexes).not.toContain(identity.accentDark);
+    }
+    for (const hex of semanticHexes) {
+      expect(rgbDist(IDENTITY_REGISTRY.HALO.accentLight, hex)).toBeGreaterThanOrEqual(28);
+      expect(rgbDist(IDENTITY_REGISTRY.HALO.accentDark, hex)).toBeGreaterThanOrEqual(28);
+    }
+  });
+
+  it('the served shell IS the registry: indigo tokens in style.css and icon.svg, no sea teal left', () => {
+    const css = readFileSync(join(appDir, 'public', 'style.css'), 'utf8');
+    const icon = readFileSync(join(appDir, 'public', 'icon.svg'), 'utf8');
+    const html = readFileSync(join(appDir, 'public', 'index.html'), 'utf8');
+    const appJs = readFileSync(join(appDir, 'public', 'app.js'), 'utf8');
+    expect(css).toContain('--acc: #a5a0ff');
+    expect(css).toContain('--acc: #3d348b');
+    expect(css).toContain('--acc-ink: #241d5e');
+    expect(css).not.toContain('#39d0c4');
+    expect(css).not.toContain('#7df0e4');
+    expect(icon).toContain('#a5a0ff');
+    // CF-22 surfaces ship in the shell.
+    expect(html).toContain('id="view-ecosystem"');
+    expect(html).toContain('class="greet-anim"');
+    expect(html).toContain('id="btnCallVideo"');
+    expect(html).toContain('id="callVideo"');
+    expect(html).toContain('id="missionConstellation"');
+    expect(appJs).toContain('/v1/applink/tokens');
+    expect(appJs).toContain('getUserMedia');
+    expect(appJs).toContain('maybeLearnImpulse');
+    expect(appJs).toContain('maybeConstellation');
+    expect(appJs).toContain("classList.add('play')");
+  });
+
+  it('AppLink unit: without APPLINK_SECRET the issue is honestly applink_unconfigured', async () => {
+    const bareEnv = { DB: db } as unknown as Env;
+    await expect(
+      issueApplinkToken(bareEnv, { accountId: null, organizationId: 'org-a', targetApp: 'halo', requestOrigin: 'http://radar.local', actorType: 'api_key' }),
+    ).rejects.toMatchObject({ status: 503, code: 'applink_unconfigured' });
+    const withSecret = { DB: db, APPLINK_SECRET: 'unit-test-applink-secret-0123456789abcdef' } as unknown as Env;
+    const issued = await issueApplinkToken(withSecret, { accountId: null, organizationId: 'org-a', targetApp: 'halo', requestOrigin: 'http://radar.local', actorType: 'api_key' });
+    expect(issued.token.startsWith('ap1.')).toBe(true);
+    expect(issued.url).toContain('https://halo.axelgadomski.workers.dev/?applink_token=');
+    const exchanged = await exchangeApplinkToken(withSecret, issued.token);
+    expect(exchanged.organization_id).toBe('org-a');
+    expect(exchanged.target_app).toBe('halo');
+    expect(exchanged.session_token).toBeUndefined();
+    // Single use: the replay is refused.
+    await expect(exchangeApplinkToken(withSecret, issued.token)).rejects.toMatchObject({ status: 409, code: 'applink_token_used' });
+    // A tampered signature never exchanges.
+    const tampered = issued.token.slice(0, -2) + (issued.token.endsWith('aa') ? 'bb' : 'aa');
+    await expect(exchangeApplinkToken(withSecret, tampered)).rejects.toMatchObject({ status: 401, code: 'applink_token_invalid' });
+  });
+
+  it('AppLink worker flow: register -> links -> token to HALO -> exchange; token to CORE mints a session', async () => {
+    const reg = await api('/v1/ecosystem/register', null, {
+      method: 'POST',
+      body: JSON.stringify({
+        subject_type: 'jdg',
+        display_name: 'CF-22 Testowa Działalność',
+        nip: '5261040828',
+        email: 'cf22-firma@example.pl',
+        phone: '+48 600 000 000',
+        address: 'ul. Testowa 1, 00-001 Warszawa',
+        representative: 'Test Właściciel',
+        password: 'silne-haslo-cf22',
+        consents: { regulamin: true, prywatnosc: true, klauzula_ai: true, marketing: false },
+      }),
+    });
+    expect(reg.status).toBe(201);
+    const ecoToken = String(reg.body['session_token']);
+    const orgId = (reg.body['account'] as { organization_id: string }).organization_id;
+
+    const links = await api('/v1/applink/links', ecoToken);
+    expect(links.status).toBe(200);
+    expect(links.body['status']).toBe('ready');
+    const apps = links.body['apps'] as { key: string; link_status: string; url_status: string; is_here: boolean }[];
+    expect(apps.map((a) => a.key)).toEqual(['core', 'saldo', 'halo']);
+    expect(apps.every((a) => a.link_status === 'active')).toBe(true);
+    // SALDO's production address is not configured in this env:
+    // the entry says so instead of inventing a URL.
+    expect(apps.find((a) => a.key === 'saldo')?.url_status).toBe('app_url_unconfigured');
+    expect(apps.find((a) => a.key === 'halo')?.url_status).toBe('ready');
+    expect(apps.find((a) => a.key === 'core')?.is_here).toBe(true);
+
+    const issued = await api('/v1/applink/tokens', ecoToken, { method: 'POST', body: JSON.stringify({ target_app: 'halo' }) });
+    expect(issued.status).toBe(201);
+    expect(String(issued.body['url'])).toContain('applink_token=ap1.');
+    const exchanged = await api('/v1/applink/exchange', null, { method: 'POST', body: JSON.stringify({ token: issued.body['token'] }) });
+    expect(exchanged.status).toBe(200);
+    expect(exchanged.body['organization_id']).toBe(orgId);
+    expect(exchanged.body['target_app']).toBe('halo');
+
+    const toCore = await api('/v1/applink/tokens', ecoToken, { method: 'POST', body: JSON.stringify({ target_app: 'core' }) });
+    expect(toCore.status).toBe(201);
+    expect(String(toCore.body['url'])).toContain('/applink#t=ap1.');
+    const coreExchange = await api('/v1/applink/exchange', null, { method: 'POST', body: JSON.stringify({ token: toCore.body['token'] }) });
+    expect(coreExchange.status).toBe(200);
+    expect(String(coreExchange.body['session_token'])).toMatch(/^eco_/);
+    const replay = await api('/v1/applink/exchange', null, { method: 'POST', body: JSON.stringify({ token: toCore.body['token'] }) });
+    expect(replay.status).toBe(409);
+    expect((replay.body['error'] as { code: string }).code).toBe('applink_token_used');
+
+    const badApp = await api('/v1/applink/tokens', ecoToken, { method: 'POST', body: JSON.stringify({ target_app: 'purre' }) });
+    expect(badApp.status).toBe(400);
+    const noAuth = await api('/v1/applink/links', null);
+    expect(noAuth.status).toBe(401);
+  }, 60_000);
+
+  it('GET /applink serves the ecosystem start page (three apps, one register button, honest status)', async () => {
+    const worker = await mf.getWorker();
+    const res = await worker.fetch('http://radar.local/applink');
+    expect(res.status).toBe(200);
+    const html = await res.text();
+    expect(html).toContain('Jedno konto. Cały ekosystem.');
+    expect(html).toContain('CORE to podstawa ekosystemu');
+    expect(html).toContain('Załóż konto ekosystemu');
+    expect(html).toContain('SALDO');
+    expect(html).toContain('HALO');
+    expect(html).toContain('animateMotion');
+  });
+
+  it('vision: status names the vision providers; a frame gets a labelled fake answer in test mode; garbage is refused', async () => {
+    expect(VISION_PROVIDERS).toEqual(['mistral', 'gemini']);
+    expect(visionConfigured({ CF_TEST_MODE: '1' } as unknown as Env)).toBe(true);
+    expect(visionConfigured({} as unknown as Env)).toBe(false);
+    expect(visionProviderStatus({} as unknown as Env).every((p) => p.status === 'unconfigured')).toBe(true);
+
+    const KEY22 = 'rdr_cf220022.secret-cf22-0123456789abcdef0123456';
+    await seedKey(KEY22, 'org-cf22', ['core:read', 'core:write']);
+    const status = await api('/v1/core/vision', KEY22);
+    expect(status.status).toBe(200);
+    expect(status.body['status']).toBe('ready');
+    const providers = status.body['providers'] as { provider: string }[];
+    expect(providers.map((p) => p.provider)).toEqual(['mistral', 'gemini']);
+
+    const frame = 'data:image/jpeg;base64,/9j/4AAQSkZJRgABAQEASABIAAD/2wBDAP//////////////////////////////////////////////////////////////////////////////////////2wBDAf//////////////////////////////////////////////////////////////////////////////////////wAARCAABAAEDASIAAhEBAxEB/8QAFAABAAAAAAAAAAAAAAAAAAAACf/EABQQAQAAAAAAAAAAAAAAAAAAAAD/xAAUAQEAAAAAAAAAAAAAAAAAAAAA/8QAFBEBAAAAAAAAAAAAAAAAAAAAAP/aAAwDAQACEQMRAD8AvwH/2Q==';
+    // Worker level: the frame travels the REAL egress path
+    // (serialized as an image_url content part) to the Mistral
+    // fixture — the first vision provider in chain order.
+    const answer = await api('/v1/core/vision', KEY22, { method: 'POST', body: JSON.stringify({ image_data_url: frame, question: 'Co widać?' }) });
+    expect(answer.status).toBe(200);
+    expect(String(answer.body['text'])).toBe('mistral-fixture-reply');
+    expect(answer.body['provider']).toBe('mistral');
+    // Unit level (CF_TEST_MODE fakes): the fake adapter answers a
+    // labelled fake-vision text and ONLY vision providers are
+    // attempted — Groq & co. never see the frame.
+    const fakeTurn = await runVisionTurn({ DB: db, CF_TEST_MODE: '1' } as unknown as Env, { organizationId: 'org-cf22', imageDataUrl: frame, question: 'Co widać?' });
+    expect(fakeTurn.status).toBe('completed');
+    expect(String(fakeTurn.text)).toMatch(/^core-fake-vision:mistral:/);
+    expect(fakeTurn.attempts.every((a) => a.provider === 'mistral' || a.provider === 'gemini')).toBe(true);
+
+    const garbage = await api('/v1/core/vision', KEY22, { method: 'POST', body: JSON.stringify({ image_data_url: 'data:text/html;base64,PHNjcmlwdD5hbGVydCgxKTwvc2NyaXB0Pg==' }) });
+    expect(garbage.status).toBe(400);
+    expect((garbage.body['error'] as { code: string }).code).toBe('invalid_image');
+    const noAuth = await api('/v1/core/vision', null, { method: 'POST', body: JSON.stringify({ image_data_url: frame }) });
+    expect(noAuth.status).toBe(401);
   }, 60_000);
 });

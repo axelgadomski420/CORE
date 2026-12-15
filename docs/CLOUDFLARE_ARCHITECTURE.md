@@ -1952,3 +1952,34 @@ registration first, then the tutorial, then the app.
   (`#greetingMoment` in `view-greeting`) — static in CF-21; the
   WOW welcome animation (UI_SYSTEM.md §11) mounts there in
   CF-22 without touching the registration or tutorial logic.
+
+## 20. What CF-23 built (test plan, number top-up, monthly minute renewal, WOW number, 2026-12-15)
+
+- **Economics first:** `core-media/CF23_ANALIZA.md` — the 15 PLN
+  test verified against Zadarma's official price list (geographic
+  number $4/mo monthly vs $2/mo annual billing; incoming calls
+  free; outgoing PL 0,05–0,088 PLN/min) and Stripe PL's official
+  fee (1,5% + 1 PLN). Verdict: viable only with annual-billed
+  numbers in a shared pool, a 30-day term and the 30-queries/day
+  fuse; the 5 PLN top-up honestly buys +7 days, never a month.
+- **Test plan (migration 0025, `src/testplan.ts`):**
+  `core_test_plans` (window, learning-consent flag, provenance),
+  `core_test_topups`, `core_query_usage` (per Warsaw day).
+  Activation files the number through CF-15 `requestNumberOrder`;
+  `requireMinutes` admits an active test; `assertTestQueryBudget`
+  runs before every turn in `CoreBrainDO.handleTurn` and
+  `runCoreTurnD1`; `learningAllowed` gates `runLearnCycle`.
+- **Stripe:** `StripePurchaseKind` gains `test` / `test_topup`
+  (one-time Checkout, consent in metadata, webhook-only
+  activation, per-kind price configuration). Live catalog: Agent
+  description gained the monthly-renewal sentence; "CORE — Test"
+  (15 PLN) and "CORE — Doładowanie numeru (test)" (5 PLN)
+  products/prices created.
+- **Monthly renewal:** `getCoreBalance` windows AGENT-pool
+  charges to the current Warsaw month (`minutes_period_start` in
+  the DTO); pack charges remain all-time.
+- **PWA:** Licznik gains the test card (offer, consent checkbox,
+  status, top-up) and the renewal copy; Pomoc gains the 3-step
+  number mini guide (also a strip in Potwierdzenia); the WOW
+  number materialization (`#wowNumber`) fires once per real
+  assignment from `refreshNumbers`/`refreshTest`.

@@ -3,6 +3,7 @@ import { appendAudit, newId, nowIso } from './db.js';
 import { callIntegration } from './egress.js';
 import { ProviderError, type Env } from './providers.js';
 import { buildCoreSystemPrompt, runChatTurn, type ChatTurnResult } from './core-models.js';
+import { getActiveTestPlan, assertTestQueryBudget } from './testplan.js';
 import { assembleContextPack } from './context.js';
 import type { ChatToolCall, ChatToolDef } from './egress.js';
 import { applyFieldMapping, parseIcsEvents } from './presets.js';
@@ -31,7 +32,18 @@ import type { BrainApplicationRow } from './people.js';
  * and charged AFTER a session ends with the real duration rounded
  * up to whole minutes, allocated agent-pool-first, then pack.
  * Exhaustion of a call type is a hard 402 with the buy-more offers
- * in the body. The payment itself does not exist here: purchases
+ * in the body.
+ *
+ * CF-23 monthly renewal (the owner's subscription truth, now true
+ * in code, not just in the price list): AGENT pools are MONTHLY —
+ * agent-pool charges count only from the start of the current
+ * Warsaw calendar month (warsawMonthStartIso), so the pools renew
+ * on the 1st, exactly as the subscription copy says. PACK charges
+ * count all-time: the pack is a one-time purchase and its minutes
+ * never renew and never expire. An organization on an active TEST
+ * plan (src/testplan.ts) has no minute pools at all — requireMinutes
+ * lets it in on the test's own terms, and the daily query cap is
+ * its hard limit instead. The payment itself does not exist here: purchases
  * are recorded with payment_status 'payment_unconfigured' and a
  * manual activation label — nothing pretends a Stripe charge
  * happened.
@@ -138,6 +150,10 @@ export interface CoreBalance {
   agents_active: number;
   monthly_price_pln_gross: number;
   packs_active: number;
+  /** CF-23: agent-pool charges count only from this instant (the
+   * start of the current Warsaw calendar month) — agent pools
+   * renew monthly; pack charges count all-time. */
+  minutes_period_start: string;
   pools: { landline: CorePoolBalance; mobile: CorePoolBalance };
   /** Legacy combined view (both call types, both pool kinds). */
   minutes_limit_total: number;
@@ -151,6 +167,37 @@ export interface CoreBalance {
     payment_status: 'payment_unconfigured';
     note: string;
   };
+}
+
+/** The UTC instant of Warsaw-local midnight on the 1st of the
+ * current Warsaw month — the renewal boundary of the agent pools.
+ * Computed by reading the Warsaw wall clock at a UTC guess and
+ * shifting by the difference (two passes settle the DST offset;
+ * EU clock changes never happen at midnight on the 1st). */
+export function warsawMonthStartIso(at: Date = new Date()): string {
+  const fmt = (d: Date) =>
+    new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Europe/Warsaw',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hourCycle: 'h23',
+    }).formatToParts(d);
+  const num = (parts: Intl.DateTimeFormatPart[], type: string): number => Number(parts.find((p) => p.type === type)?.value ?? '0');
+  const head = fmt(at);
+  const year = num(head, 'year');
+  const month = num(head, 'month');
+  const target = Date.UTC(year, month - 1, 1, 0, 0, 0);
+  let guess = target;
+  for (let i = 0; i < 2; i++) {
+    const wall = fmt(new Date(guess));
+    const wallAsUtc = Date.UTC(num(wall, 'year'), num(wall, 'month') - 1, num(wall, 'day'), num(wall, 'hour') % 24, num(wall, 'minute'), num(wall, 'second'));
+    guess += target - wallAsUtc;
+  }
+  return new Date(guess).toISOString();
 }
 
 export async function getCoreBalance(db: D1Database, organizationId: string): Promise<CoreBalance> {
@@ -172,16 +219,24 @@ export async function getCoreBalance(db: D1Database, organizationId: string): Pr
     )
     .bind(organizationId)
     .first<{ n: number; landline: number; mobile: number }>();
+  const periodStart = warsawMonthStartIso();
   const { results: usedRows } = await db
     .prepare(
-      `SELECT pool, call_type, COALESCE(SUM(minutes), 0) AS minutes
+      `SELECT pool, call_type,
+              COALESCE(SUM(minutes), 0) AS minutes_all,
+              COALESCE(SUM(CASE WHEN created_at >= ? THEN minutes ELSE 0 END), 0) AS minutes_period
          FROM core_minutes_ledger WHERE organization_id = ? AND kind = 'session_charge'
         GROUP BY pool, call_type`,
     )
-    .bind(organizationId)
-    .all<{ pool: string; call_type: string; minutes: number }>();
-  const used = (pool: 'agent' | 'pack', callType: CoreCallType): number =>
-    usedRows.find((r) => r.pool === pool && r.call_type === callType)?.minutes ?? 0;
+    .bind(periodStart, organizationId)
+    .all<{ pool: string; call_type: string; minutes_all: number; minutes_period: number }>();
+  // CF-23: the agent pool reads the CURRENT month (it renews on
+  // the 1st); the pack pool reads all-time (one-time purchase).
+  const used = (pool: 'agent' | 'pack', callType: CoreCallType): number => {
+    const row = usedRows.find((r) => r.pool === pool && r.call_type === callType);
+    if (!row) return 0;
+    return pool === 'agent' ? row.minutes_period : row.minutes_all;
+  };
   const pool = (callType: CoreCallType, agentLimit: number, packLimit: number): CorePoolBalance => {
     const agentUsed = used('agent', callType);
     const packUsed = used('pack', callType);
@@ -202,6 +257,7 @@ export async function getCoreBalance(db: D1Database, organizationId: string): Pr
     agents_active: agents?.n ?? 0,
     monthly_price_pln_gross: (agents?.n ?? 0) * CORE_AGENT_PRICE_PLN_GROSS,
     packs_active: packs?.n ?? 0,
+    minutes_period_start: periodStart,
     pools: { landline, mobile },
     minutes_limit_total: landline.limit_total + mobile.limit_total,
     minutes_used_total: landline.used_total + mobile.used_total,
@@ -339,6 +395,12 @@ export async function requireMinutes(db: D1Database, organizationId: string, cal
   const balance = await getCoreBalance(db, organizationId);
   const poolBalance = balance.pools[callType];
   if (poolBalance.remaining <= 0) {
+    // CF-23: an active TEST plan is the other way in — the test
+    // carries no minute pools; its hard cap is the daily query
+    // limit enforced per turn (src/testplan.ts). Its sessions
+    // settle as overage against the empty pools, exactly like a
+    // session that outran its balance.
+    if (await getActiveTestPlan(db, organizationId)) return balance;
     const label = callType === 'mobile' ? 'komórkowych' : 'stacjonarnych';
     throw new HttpError(
       402,
@@ -1248,6 +1310,9 @@ export async function runCoreTurnD1(
   const session = input.session;
   if (session.status !== 'open') throw new HttpError(409, 'session_ended', 'This CORE session has ended; start a new one');
   const balance = await requireMinutes(db, session.organization_id, session.call_type === 'mobile' ? 'mobile' : 'landline');
+  // CF-23: the test plan's daily query fuse (a no-op returning
+  // null for every organization without an active test plan).
+  await assertTestQueryBudget(db, session.organization_id);
   const generation = session.generation + 1;
   await db
     .prepare('UPDATE core_sessions SET generation = ?, updated_at = ? WHERE id = ?')

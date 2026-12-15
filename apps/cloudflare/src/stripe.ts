@@ -25,15 +25,33 @@
  */
 import { HttpError, type ApiKeyContext } from './auth.js';
 import { buyCoreAgent, buyMinutePack } from './core.js';
+import { activateTestPlan, applyTestTopup } from './testplan.js';
 import { callStripeApi, systemEgressContext } from './egress.js';
 import type { Env } from './providers.js';
 import { timingSafeEqualHex } from './util.js';
 
-export type StripePurchaseKind = 'agent' | 'pack';
+export type StripePurchaseKind = 'agent' | 'pack' | 'test' | 'test_topup';
 
 /** Stripe is usable only with the secret key AND both price ids. */
 export function stripeConfigured(env: Env): boolean {
   return Boolean(env.STRIPE_SECRET_KEY && env.STRIPE_PRICE_AGENT && env.STRIPE_PRICE_PACK);
+}
+
+/** CF-23: per-kind configuration — the test plan and its top-up
+ * have their own one-time prices, independent of the agent/pack
+ * pair above (a deployment may wire the test before the rest). */
+export function stripeKindConfigured(env: Env, kind: StripePurchaseKind): boolean {
+  if (!env.STRIPE_SECRET_KEY) return false;
+  switch (kind) {
+    case 'agent':
+      return Boolean(env.STRIPE_PRICE_AGENT);
+    case 'pack':
+      return Boolean(env.STRIPE_PRICE_PACK);
+    case 'test':
+      return Boolean(env.STRIPE_PRICE_TEST);
+    case 'test_topup':
+      return Boolean(env.STRIPE_PRICE_TEST_TOPUP);
+  }
 }
 
 /**
@@ -70,15 +88,17 @@ export async function createCheckoutSession(
   key: ApiKeyContext,
   kind: StripePurchaseKind,
   origin: string,
+  opts: { learningConsent?: boolean } = {},
 ): Promise<{ sessionId: string; checkoutUrl: string }> {
-  if (!stripeConfigured(env)) {
+  if (!stripeKindConfigured(env, kind)) {
+    const priceVar = kind === 'agent' ? 'STRIPE_PRICE_AGENT' : kind === 'pack' ? 'STRIPE_PRICE_PACK' : kind === 'test' ? 'STRIPE_PRICE_TEST' : 'STRIPE_PRICE_TEST_TOPUP';
     throw new HttpError(
       409,
       'payment_unconfigured',
-      'Stripe is not configured on this Worker (STRIPE_SECRET_KEY / STRIPE_PRICE_AGENT / STRIPE_PRICE_PACK) — no checkout can be created and no money can be taken. (Płatności Stripe nieskonfigurowane.)',
+      `Stripe is not configured on this Worker for '${kind}' (STRIPE_SECRET_KEY / ${priceVar}) — no checkout can be created and no money can be taken. (Płatności Stripe nieskonfigurowane.)`,
     );
   }
-  const price = kind === 'agent' ? env.STRIPE_PRICE_AGENT! : env.STRIPE_PRICE_PACK!;
+  const price = kind === 'agent' ? env.STRIPE_PRICE_AGENT! : kind === 'pack' ? env.STRIPE_PRICE_PACK! : kind === 'test' ? env.STRIPE_PRICE_TEST! : env.STRIPE_PRICE_TEST_TOPUP!;
   const form: Record<string, string> = {
     mode: kind === 'agent' ? 'subscription' : 'payment',
     success_url: `${origin}/?platnosc=ok`,
@@ -89,6 +109,10 @@ export async function createCheckoutSession(
     'metadata[kind]': kind,
     client_reference_id: key.organizationId,
   };
+  // CF-23: the test's learning consent travels in the session
+  // metadata — it is the buyer's own explicit flag from the
+  // checkout request, never inferred and never defaulted on.
+  if (kind === 'test') form['metadata[learning_consent]'] = opts.learningConsent ? '1' : '0';
   const ctx = systemEgressContext('stripe_checkout', { organizationId: key.organizationId, actorId: key.keyId });
   const res = await callStripeApi(env, ctx, { path: '/v1/checkout/sessions', form });
   const body = res.json as { id?: string; url?: string; error?: { message?: string } } | null;
@@ -151,7 +175,7 @@ export async function handleStripeWebhook(env: Env, req: Request): Promise<Recor
   if (session.payment_status !== 'paid') return { received: true, ignored: 'not_paid' };
   const organizationId = session.metadata?.['organization_id'];
   const kind = session.metadata?.['kind'];
-  if (!organizationId || (kind !== 'agent' && kind !== 'pack')) return { received: true, ignored: 'no_metadata' };
+  if (!organizationId || (kind !== 'agent' && kind !== 'pack' && kind !== 'test' && kind !== 'test_topup')) return { received: true, ignored: 'no_metadata' };
 
   const db = env.DB;
   const claim = await db
@@ -164,6 +188,19 @@ export async function handleStripeWebhook(env: Env, req: Request): Promise<Recor
     if (kind === 'agent') {
       const { agent } = await buyCoreAgent(env, actor, { label: 'Agent CORE' }, { paymentStatus: 'paid', activation: 'stripe_webhook', ref: session.id });
       return { received: true, activated: 'agent', agent_id: agent.id };
+    }
+    if (kind === 'test') {
+      const { plan } = await activateTestPlan(
+        env,
+        actor,
+        { learningConsent: session.metadata?.['learning_consent'] === '1' },
+        { paymentStatus: 'paid', activation: 'stripe_webhook', ref: session.id },
+      );
+      return { received: true, activated: 'test', test_plan_id: plan.id };
+    }
+    if (kind === 'test_topup') {
+      const { plan } = await applyTestTopup(env, actor, { paymentStatus: 'paid', activation: 'stripe_webhook', ref: session.id });
+      return { received: true, activated: 'test_topup', test_plan_id: plan.id };
     }
     const { pack } = await buyMinutePack(env, actor, { paymentStatus: 'paid', activation: 'stripe_webhook', ref: session.id });
     return { received: true, activated: 'pack', pack_id: pack.id };

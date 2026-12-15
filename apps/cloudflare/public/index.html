@@ -21,6 +21,16 @@
   <button data-view="chat" class="on">Rozmowa</button>
   <button id="btnMore" title="Wszystkie pozostałe widoki">Więcej</button>
 </nav>
+<!-- CF-23 WOW (UI_SYSTEM §11): a REAL number assignment materializes
+     on the CORE signal line — the line draws itself and the digits
+     appear one by one. Fired once per purchase by app.js
+     (maybeCelebrateNumbers); prefers-reduced-motion shows the
+     static version. Pure CSS/SVG, no libraries. -->
+<div id="wowNumber" hidden role="status" aria-live="polite">
+  <svg id="wowLine" viewBox="0 0 600 60" preserveAspectRatio="none" aria-hidden="true"><path d="M0,30 C60,6 120,54 180,30 S300,6 360,30 S480,54 540,30 L600,30" fill="none"/></svg>
+  <div id="wowDigits" aria-hidden="true"></div>
+  <div id="wowCaption">Twój numer CORE jest aktywny</div>
+</div>
 <main>
   <!-- ============================================ Dzień dobry: powitanie (CF-21) -->
   <section class="view" id="view-welcome">
@@ -125,6 +135,26 @@
     <h2 class="view-title">Dzień dobry!</h2>
     <div class="card" id="greetingMoment">
       <p class="day-thing" id="greetingText">Twoje konto ekosystemu jest gotowe.</p>
+      <!-- CF-22 WOW moment 1 (UI_SYSTEM §11): przy sukcesie
+           rejestracji linia-podpis CORE łączy trzy aplikacje
+           ekosystemu — rysuje się raz, tylko tutaj, tylko po
+           prawdziwej rejestracji (app.js dodaje klasę .play w
+           showGreeting; logowanie tędy NIE przechodzi).
+           prefers-reduced-motion = statyczny stan końcowy. -->
+      <svg class="greet-anim" viewBox="0 0 520 120" role="img" aria-label="Linia sygnału CORE łączy SALDO, CORE i HALO — jedno konto ekosystemu">
+        <path class="g-axis" d="M70,58 L450,58" />
+        <path class="g-link" d="M70,58 C150,20 210,96 260,58 C310,20 370,96 450,58" fill="none" />
+        <circle class="g-node n1" cx="70" cy="58" r="13" stroke="#93d4ff" />
+        <circle class="g-node n2" cx="260" cy="58" r="16" stroke="#a5a0ff" />
+        <circle class="g-node n3" cx="450" cy="58" r="13" stroke="#ff9eb5" />
+        <circle class="g-dot" cx="260" cy="58" r="4" />
+        <text class="g-label" x="70" y="94">SALDO</text>
+        <text class="g-sub" x="70" y="110">finanse</text>
+        <text class="g-label" x="260" y="94">CORE</text>
+        <text class="g-sub" x="260" y="110">mózg · tu jesteś</text>
+        <text class="g-label" x="450" y="94">HALO</text>
+        <text class="g-sub" x="450" y="110">sekretarka</text>
+      </svg>
       <p>Od teraz jednym kontem wchodzisz do całego ekosystemu: <b>CORE</b> — mózg, który Cię zna i uczy się co godzinę; <b>SALDO</b> — finanse i księgowość; <b>HALO</b> — sekretarka głosowa. Najpierw pokażę Ci CORE krok po kroku, po ludzku.</p>
       <p class="meta">SALDO · CORE · HALO — jedno konto, jeden ekosystem.</p>
     </div>
@@ -217,6 +247,7 @@
       <div class="row" style="margin-top:8px"><button class="ghost" id="btnLogout">Wyloguj się</button></div>
     </div>
     <div class="more-list" id="navExtra">
+      <button data-view="ecosystem">Ekosystem <span>SALDO · CORE · HALO — jedno konto, przejścia AppLink</span></button>
       <button data-view="tutorial">Samouczek <span>„Na dzień dobry" — krok po kroku</span></button>
       <button data-view="mission">Mission Control <span>zadania krok po kroku</span></button>
       <button data-view="approvals">Potwierdzenia <span>co czeka na Twoją decyzję</span></button>
@@ -231,9 +262,38 @@
     </div>
   </section>
 
+  <!-- ============================================ Ekosystem (CF-22, AppLink) -->
+  <section class="view" id="view-ecosystem">
+    <h2 class="view-title">Ekosystem</h2>
+    <p class="day-thing">Jedno konto działa wszędzie. <b>CORE to podstawa</b> — mózg ekosystemu; SALDO i HALO stoją na nim jak klocki. Przejścia między aplikacjami niesie AppLink: jednorazowy token ważny 5 minut, bez ponownego logowania.</p>
+    <div class="card">
+      <svg class="eco-map" viewBox="0 0 520 110" role="img" aria-label="Mapa ekosystemu: SALDO, CORE i HALO na jednym koncie">
+        <path class="g-axis" d="M70,52 L450,52" />
+        <circle class="g-node" cx="70" cy="52" r="13" stroke="#93d4ff" />
+        <circle class="g-node" cx="260" cy="52" r="16" stroke="#a5a0ff" />
+        <circle class="g-node" cx="450" cy="52" r="13" stroke="#ff9eb5" />
+        <circle id="ecoDot" r="5" cx="260" cy="52" />
+        <text class="g-label" x="70" y="88">SALDO</text>
+        <text class="g-label" x="260" y="88">CORE</text>
+        <text class="g-label" x="450" y="88">HALO</text>
+      </svg>
+      <div class="meta" id="ecoStatus">Ładuję stan powiązań…</div>
+    </div>
+    <div id="ecoApps"></div>
+  </section>
+
   <!-- ============================================ Mission Control -->
   <section class="view" id="view-mission">
     <h2 class="view-title">Mission Control</h2>
+    <!-- CF-22 WOW moment 9: konstelacja ukończonej misji —
+         gwiazdy to PRAWDZIWE ustalenia tej misji (findings),
+         rysowane raz, gdy misja przechodzi w stan „done"
+         (wykrywa app.js na prawdziwych danych /v1/missions). -->
+    <div class="card" id="missionConstellation" hidden>
+      <h2 id="constellationTitle">Konstelacja misji</h2>
+      <div id="constellationBody"></div>
+      <p class="meta">Gwiazdy to ustalenia ukończonej misji — prawdziwe dane z Mission Control, nie dekoracja.</p>
+    </div>
     <div class="card">
       <div class="row"><b>Mission Control</b><button class="ghost" id="btnMissionRefresh">Odśwież</button><span class="meta" id="missionMeta"></span></div>
       <p class="meta">Widok tylko do odczytu na prawdziwych danych tej aplikacji. Pusta sekcja mówi wprost „brak danych" — panel niczego nie wykonuje.</p>
@@ -251,6 +311,7 @@
     <div class="card">
       <div class="row"><b>Akcje wymagające potwierdzenia</b><button class="ghost" id="btnApprRefresh">Odśwież</button></div>
       <p class="meta">Zatwierdzenie wywołania integracji wykonuje je dopiero po Twojej decyzji; kroki misji przechodzą bramkę GUARDIAN (CF-7). Odrzucenie niczego nie wykonuje.</p>
+      <p class="meta"><b>Numer telefonu — jak działać:</b> 1) wybierasz numer (przy zakupie testu albo w Ustawieniach), 2) zatwierdzasz zakup tutaj — to wydatek, więc zawsze czeka na Twoje „Zatwierdź" i mieści się w budżecie, 3) numer działa: rozmowy prowadzi CORE, a minuty biorą się z pul agenta odnawianych co miesiąc (zużycie: Licznik). Pełen mini poradnik: Pomoc → „Numer telefonu — jak działać".</p>
       <div id="apprList" class="meta">—</div>
       <div class="seal lumen-seal" id="apprSeal" hidden></div>
     </div>
@@ -276,16 +337,31 @@
         <div>Aktywni agenci: <b id="agentsCount">—</b> · koszt: <b id="agentsCost">—</b> zł brutto/mies.</div>
         <button class="act" id="btnBuy">Dokup agenta (+99 zł brutto, +60 stacj. +60 kom.)</button>
       </div>
+      <div class="meta"><b>Pule minut agentów odnawiają się co miesiąc</b> — zużycie liczy się od 1. dnia bieżącego miesiąca; niewykorzystane minuty nie przechodzą na kolejny miesiąc.</div>
       <div class="meta" id="buyNote">Płatność: payment_unconfigured — aktywacja manualna, bez udawania płatności.</div>
       <div id="agentsList"></div>
     </div>
     <div class="card">
       <div class="row">
-        <div><b>Pakiet dodatkowy</b>: maks. 300 minut za 49 zł brutto — 200 komórkowych + 100 domowych/stacjonarnych. Zużywany po pulach agentów.</div>
+        <div><b>Pakiet dodatkowy</b>: maks. 300 minut za 49 zł brutto — 200 komórkowych + 100 domowych/stacjonarnych. Zużywany po pulach agentów. Pakiet jest jednorazowy: jego minuty <b>nie odnawiają się</b> co miesiąc — zostają do zużycia.</div>
         <button class="act" id="btnBuyPack">Dokup pakiet (+49 zł brutto)</button>
       </div>
       <div class="meta" id="packNote">Płatność: payment_unconfigured — aktywacja manualna, bez udawania płatności.</div>
       <div id="packsList"></div>
+    </div>
+    <div class="card">
+      <div class="row">
+        <div><b>Wersja testowa</b>: 30 dni za 15 zł brutto — własny numer z workflow numerów i maks. 30 zapytań AI dziennie (czat i głos razem). Po limicie test wraca następnego dnia; pełny agent nie ma dziennego limitu.</div>
+        <button class="act" id="btnBuyTest">Kup test (15 zł brutto)</button>
+      </div>
+      <label class="inline"><input type="checkbox" id="testLearnConsent"> Zgadzam się, aby CORE uczył się na rozmowach z tego konta (nauka i pamięć błędów — tak CORE staje się lepszy). Zgoda jest osobna i dobrowolna: bez niej test działa tak samo, tylko CORE nie uczy się na tym koncie.</label>
+      <div class="meta" id="testNote">Test nie jest darmowy także dlatego, że CORE uczy się na rozmowach — stąd osobna zgoda powyżej. Płatność: payment_unconfigured — aktywacja manualna, bez udawania płatności.</div>
+      <div id="testStatus" class="meta">—</div>
+      <div class="row" id="testTopupRow" hidden>
+        <div><b>Doładowanie numeru</b>: +7 dni testu i numeru za 5 zł brutto. Pełny miesiąc numeru to osobne zamówienie w workflow numerów — 5 zł go nie pokrywa i aplikacja tego nie obiecuje.</div>
+        <button class="act" id="btnTopup">Doładuj numer (+5 zł brutto)</button>
+      </div>
+      <div class="meta" id="topupNote"></div>
     </div>
   </section>
 
@@ -475,15 +551,26 @@
     </div>
     <div class="card">
       <h2>Mission Control, potwierdzenia, licznik</h2>
-      <p class="meta"><b>Mission Control</b> to podgląd na żywo (tylko odczyt): piramida agentów, misje, nauka, linia sygnału rysowana z prawdziwych danych. <b>Potwierdzenia</b>: akcje o skutkach (wywołania integracji, zakupy numerów) czekają tu na Twoje „Zatwierdź" — odrzucenie niczego nie wykonuje. <b>Licznik</b>: minuty stacjonarne i komórkowe to dwie osobne pule — 60 + 60 na każdego agenta (99 zł brutto/mies.); pakiet dodatkowy to maks. 300 minut za 49 zł brutto (200 komórkowych + 100 stacjonarnych), zużywany po pulach agentów. Płatności mają status payment_unconfigured — aktywacja jest manualna.</p>
+      <p class="meta"><b>Mission Control</b> to podgląd na żywo (tylko odczyt): piramida agentów, misje, nauka, linia sygnału rysowana z prawdziwych danych. <b>Potwierdzenia</b>: akcje o skutkach (wywołania integracji, zakupy numerów) czekają tu na Twoje „Zatwierdź" — odrzucenie niczego nie wykonuje. <b>Licznik</b>: minuty stacjonarne i komórkowe to dwie osobne pule — 60 + 60 na każdego agenta (99 zł brutto/mies.); <b>pule minut agentów odnawiają się co miesiąc</b> (zużycie liczy się od 1. dnia miesiąca). Pakiet dodatkowy to maks. 300 minut za 49 zł brutto (200 komórkowych + 100 stacjonarnych), zużywany po pulach agentów — jest jednorazowy i się nie odnawia. Płatności mają status payment_unconfigured — aktywacja jest manualna.</p>
     </div>
     <div class="card">
       <h2>Panel admina</h2>
       <p class="meta"><b>Prompt poprawkowy</b>: wpisujesz dyrektywę, model szkicuje plan, a zatwierdzenie kolejkuje ją do bramki PROPOSE → REVIEW → TEST → APPROVE → DEPLOY — aplikacja nie przepisuje się sama. <b>Skarbiec Zadarma</b>: klucze API wklejone w panelu szyfrują się w bazie i nigdy nie wracają na ekran. <b>Optymalizator LLM</b>: zużycie darmowych pul modeli, koszty i budżety. <b>Niezawodność CF-10</b>: łańcuch audytu, incydenty, zestaw regresyjny i globalny kill switch. <b>Profil głosowy</b>: CORE uczy się Twojego sposobu mówienia z transkryptów (idiolekt); biometria głosowa ma status unconfigured.</p>
     </div>
     <div class="card">
+      <h2>Numer telefonu — jak działać (mini poradnik)</h2>
+      <p class="meta"><b>Krok 1: wybierasz numer.</b> Przy zakupie wersji testowej numer zgłasza się sam do workflow numerów; osobno kupisz go też w <b>Ustawieniach</b> (karta numerów). Numer jest przypisany do Twojej organizacji na opłacony okres.</p>
+      <p class="meta"><b>Krok 2: zatwierdzasz zakup.</b> Zakup numeru to wydatek, więc zamówienie czeka w <b>Potwierdzeniach</b> na Twoje „Zatwierdź" i musi zmieścić się w ustawionym budżecie miesięcznym. Nic nie kupuje się samo i po cichu.</p>
+      <p class="meta"><b>Krok 3: numer działa.</b> Rozmowy prowadzi <b>CORE — to on jest głównym do rozmów</b>. (W aplikacji HALO odbiera sekretarka i przekazuje sprawy do CORE.) Minuty biorą się z pul agenta: 60 minut stacjonarnych + 60 komórkowych na agenta, i <b>odnawiają się co miesiąc</b>. Zużycie i stan pul sprawdzisz w <b>Liczniku</b>. Wersję testową możesz przedłużyć doładowaniem numeru (+7 dni za 5 zł brutto) w Liczniku.</p>
+    </div>
+    <div class="card">
       <h2>Numery i pamięć</h2>
       <p class="meta">Numery telefonów kupuje automatyzacja Zadarma z widoku <b>Ustawienia</b> (karta numerów): zakup to wydatek, więc przy włączonej akceptacji najpierw trafia do Potwierdzeń. CORE uczy się cały czas: co godzinę przegląda sieć i aktualizuje profile ludzi, w nocy DREAMS konsoliduje (widok <b>Sny i brief</b>), a pamięć i podsumowania sesji znajdziesz w <b>Pamięć i logi</b>. Dane nie wychodzą poza zarejestrowane integracje i zatwierdzone modele — pamięć i dane o ludziach nigdy nie są wysyłane na zewnątrz. Wszystkie dokumenty prawne (polityka prywatności, polityka cookies, regulamin, klauzula AI) i zarządzanie zgodami znajdziesz w jednym miejscu: widok <b>RODO i prawo</b>.</p>
+    </div>
+    <div class="card">
+      <h2>Ekosystem, AppLink i tryb wideo</h2>
+      <p class="meta"><b>Ekosystem (widok „Więcej → Ekosystem")</b>: jedno konto działa w CORE, SALDO i HALO. CORE to podstawa — mózg, na którym stoją pozostałe aplikacje. Przycisk „Przejdź" przy SALDO albo HALO wystawia jednorazowy token AppLink (ważny 5 minut, do jednego użycia) i przenosi Cię bez ponownego logowania. Publiczna strona-start ekosystemu: <b>/applink</b> na adresie tej aplikacji. Bez wspólnego sekretu ekosystemu po stronie serwera przejścia mają status <b>applink_unconfigured</b> i każda aplikacja prosi o własne logowanie — nic nie jest udawane.</p>
+      <p class="meta"><b>Tryb wideo</b>: na ekranie połączenia przycisk „Włącz kamerę" włącza kamerę w aplikacji (przeglądarka pyta o zgodę; czerwony wskaźnik pokazuje, że kamera działa). CORE co kilka sekund patrzy na klatkę obrazu modelem wizyjnym z łańcucha routerów i odpowiada głosem. Klatki nie są nigdzie zapisywane — do pamięci trafia tylko tekst odpowiedzi. Gdy żaden skonfigurowany model nie przyjmuje obrazu, zobaczysz status <b>vision_unconfigured</b> i kamera się nie włączy. Wideo działa tylko w aplikacji — połączenie przez numer operatorski przenosi wyłącznie głos.</p>
     </div>
     <div class="card">
       <h2>Gdy coś nie działa: statusy</h2>
@@ -524,10 +611,24 @@
     <div class="call-status" id="callStatus">Łączenie…</div>
     <div class="call-timer" id="callTimer">0:00</div>
     <p class="meta call-note" id="callNote">Rozmowa głosowa w aplikacji: mikrofon i głos CORE, bez połączenia operatorskiego. Po 5 sekundach ciszy CORE powie „Rozłączam się — cisza." i zakończy rozmowę.</p>
+    <!-- CF-22: tryb wideo W APLIKACJI (UI_SYSTEM §10) — kamera
+         użytkownika za jego zgodą (getUserMedia pyta o nią
+         przeglądarka), z jawnym wskaźnikiem kamery. Klatki idą do
+         modelu wizyjnego z łańcucha routerów; CORE odpowiada
+         głosem męskim. Gdy żaden model nie przyjmuje obrazu,
+         przycisk pokazuje uczciwy status vision_unconfigured
+         i kamera się nie włącza. Wideo przez numer operatorski
+         nie istnieje — sieć telefoniczna nie przenosi obrazu. -->
+    <div class="call-video" id="callVideoWrap" hidden>
+      <video id="callVideo" autoplay playsinline muted></video>
+      <span class="cam-ind" id="camInd"><span class="cam-dot"></span>Kamera włączona — CORE widzi obraz</span>
+    </div>
     <div class="call-actions">
       <button class="ghost" id="btnCallMute">Wycisz mikrofon</button>
+      <button class="ghost" id="btnCallVideo" aria-pressed="false">Włącz kamerę</button>
       <span class="end-wrap"><span class="silence-ring" id="silenceRing"></span><button class="danger" id="btnCallEnd">Zakończ rozmowę</button></span>
     </div>
+    <p class="meta" id="videoStatus" hidden></p>
     <div class="call-log" id="callLog" aria-live="polite"></div>
     <div class="row call-type">
       <input id="callInput" placeholder="Możesz też pisać — to ta sama rozmowa" autocomplete="off">

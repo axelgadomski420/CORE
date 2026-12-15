@@ -26,7 +26,7 @@ import {
   type PersonRow,
 } from './people.js';
 import { appendAudit, newId, nowIso, verifyAuditChain } from './db.js';
-import { selectExecutor } from './executor.js';
+import { selectExecutor, startMissionExecutor } from './executor.js';
 import {
   createMissionRecord,
   decideApproval,
@@ -115,12 +115,15 @@ import {
 } from './numbers.js';
 import { submitAdminPrompt, listAdminPrompts, decideAdminPrompt } from './admin.js';
 import { assertPurchasable, createCheckoutSession, handleStripeWebhook, isAdminKey, requireAdmin, stripeConfigured } from './stripe.js';
+import { activateTestPlan, applyTestTopup, getActiveTestPlan, getTestStatus } from './testplan.js';
 import { enrollVoiceProfile, getVoiceProfile, recognizeSpeaker, voiceProfileDto } from './voice-profile.js';
 import { closeIncident, createIncident, qualityReport, runRegressionSet } from './incidents.js';
 import { calibrationReport, killSwitchEngaged, recordResolution, setKillSwitch, validateClaims, type ClaimInput } from './reliability.js';
 import { setZadarmaCredentials, clearZadarmaCredentials, zadarmaCredentialStatus } from './vault.js';
 import { optimizerAdminView } from './llm-optimizer.js';
-import { chatProviderStatus } from './core-models.js';
+import { chatProviderStatus, runVisionTurn, visionConfigured, visionProviderStatus } from './core-models.js';
+import { applinkLinks, exchangeApplinkToken, issueApplinkToken, renderApplinkPage } from './applink.js';
+import { resolveSessionAccount } from './accounts.js';
 import { getWriteBudget, wrapEnvDb } from './governor.js';
 import { activatePreset, listPresets, presetMissingRequirements, type CorePresetRow } from './presets.js';
 import { voiceProvider } from './voice.js';
@@ -351,6 +354,14 @@ async function handleFetch(req: Request, env: Env, ctx?: ExecutionContext): Prom
     if (method === 'GET' && path === '/icon.svg') {
       return new Response(PUBLIC_ICON_SVG, { headers: { 'content-type': 'image/svg+xml; charset=utf-8' } });
     }
+    // CF-22: the ecosystem's public front door (AppLink landing,
+    // docs/ECOSYSTEM_IDENTITY.md §7). Server-rendered from
+    // src/applink.ts: the one-account story, the three apps, the
+    // single register button, and the exchange of an arriving
+    // one-time token (#t=…) into an ecosystem session.
+    if (method === 'GET' && path === '/applink') {
+      return new Response(renderApplinkPage(env, url.origin), { headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-cache' } });
+    }
 
     // ---------------------------------------------------------- health
     if (path === '/healthz' && method === 'GET') {
@@ -488,6 +499,48 @@ async function handleFetch(req: Request, env: Env, ctx?: ExecutionContext): Prom
         skipped: typeof body['skipped'] === 'boolean' ? body['skipped'] : undefined,
       });
       return json({ account: accountDto(updated) });
+    }
+
+    // ---------------------------------------------------------- CF-22 AppLink (ecosystem handoff)
+    // The mechanism of docs/ECOSYSTEM_IDENTITY.md §7a, implemented
+    // in src/applink.ts: issue a one-time signed token for the
+    // caller's OWN organization, exchange a presented token
+    // exactly once, read the organization's app links. Without
+    // APPLINK_SECRET all three answer applink_unconfigured.
+    if (path === '/v1/applink/tokens' && method === 'POST') {
+      const key = await requireApiKey(env, req, 'core:write');
+      const body = (await req.json().catch(() => null)) as Record<string, unknown> | null;
+      if (!body || typeof body['target_app'] !== 'string') throw new HttpError(400, 'invalid_body', 'JSON body with target_app (core|saldo|halo) required');
+      // An ecosystem session names its account (the exchange can
+      // then mint a session at the target); an owner API key
+      // issues claims-only tokens — the key itself is the owner's
+      // credential, no session is minted for it.
+      let accountId: string | null = null;
+      const auth = req.headers.get('authorization') ?? '';
+      if (auth.startsWith('Bearer eco_')) {
+        const account = await resolveSessionAccount(env, auth.slice('Bearer '.length).trim());
+        accountId = account?.id ?? null;
+      }
+      const issued = await issueApplinkToken(env, {
+        accountId,
+        organizationId: key.organizationId,
+        targetApp: body['target_app'],
+        requestOrigin: url.origin,
+        actorType: accountId ? 'ecosystem_account' : 'api_key',
+      });
+      return json(issued, 201);
+    }
+    if (path === '/v1/applink/exchange' && method === 'POST') {
+      // No API key here: the signed one-time token IS the
+      // credential. Verification + single-use live in applink.ts.
+      const body = (await req.json().catch(() => null)) as Record<string, unknown> | null;
+      if (!body || typeof body['token'] !== 'string') throw new HttpError(400, 'invalid_body', 'JSON body with token required');
+      const exchanged = await exchangeApplinkToken(env, body['token']);
+      return json(exchanged);
+    }
+    if (path === '/v1/applink/links' && method === 'GET') {
+      const key = await requireApiKey(env, req, 'core:read');
+      return json(await applinkLinks(env, key.organizationId, url.origin));
     }
 
     // ---------------------------------------------------------- sources
@@ -691,7 +744,7 @@ async function handleFetch(req: Request, env: Env, ctx?: ExecutionContext): Prom
         input: (body['input'] ?? {}) as Record<string, unknown>,
       });
       const executor = selectExecutor(env);
-      const created = { ...missionDto(mission, steps), executor: executor.kind };
+      const created: Record<string, unknown> = { ...missionDto(mission, steps), executor: executor.kind };
       await db
         .prepare(
           `INSERT INTO idempotency_keys (organization_id, key_id, idem_key, endpoint, response_status, response_body, created_at)
@@ -709,7 +762,27 @@ async function handleFetch(req: Request, env: Env, ctx?: ExecutionContext): Prom
         // started; return the winner's response (Stage 8 semantics).
         return json(JSON.parse(stored.response_body) as unknown, stored.response_status);
       }
-      await executor.start(env, mission.id, ctx ? (p) => ctx.waitUntil(p) : undefined);
+      // The mission and its idempotency record are committed above;
+      // an executor start failure is recorded and surfaced, never a
+      // 500 that the idempotent replay would contradict. The stored
+      // response is updated so replays tell the same story.
+      const executorStart = await startMissionExecutor(env, mission.id, ctx ? (p) => ctx.waitUntil(p) : undefined);
+      if (!executorStart.started) {
+        await appendAudit(db, {
+          organizationId: key.organizationId,
+          actorType: 'api_key',
+          action: 'mission.executor_start_failed',
+          entityType: 'mission',
+          entityId: mission.id,
+          metadata: { executor: executorStart.kind, error: executorStart.error ?? 'unknown' },
+        });
+        created['executor_started'] = false;
+        created['executor_error'] = executorStart.error ?? 'unknown';
+        await db
+          .prepare('UPDATE idempotency_keys SET response_body = ? WHERE organization_id = ? AND key_id = ? AND idem_key = ? AND endpoint = ?')
+          .bind(JSON.stringify(created), key.organizationId, key.keyId, idemKey, endpoint)
+          .run();
+      }
       return json(created, 201);
     }
     const missionMatch = /^\/v1\/missions\/([0-9a-f-]{36})(?:\/(approve|reject|reconcile))?$/.exec(path);
@@ -759,11 +832,26 @@ async function handleFetch(req: Request, env: Env, ctx?: ExecutionContext): Prom
         }
         const result = await reconcileMission(env, key, missionId, resolution);
         if (resolution === 'requeue') {
-          const executor = selectExecutor(env);
-          await executor.start(env, missionId, ctx ? (p) => ctx.waitUntil(p) : undefined).catch(() => undefined);
+          const executorStart = await startMissionExecutor(env, missionId, ctx ? (p) => ctx.waitUntil(p) : undefined);
+          if (!executorStart.started) {
+            await appendAudit(db, {
+              organizationId: key.organizationId,
+              actorType: 'api_key',
+              action: 'mission.executor_start_failed',
+              entityType: 'mission',
+              entityId: missionId,
+              metadata: { executor: executorStart.kind, error: executorStart.error ?? 'unknown', via: 'reconcile_requeue' },
+            });
+          }
           const mission = await loadMission(db, key.organizationId, missionId);
           const steps = await loadSteps(db, missionId);
-          return json(missionDto(mission, steps));
+          const dto = missionDto(mission, steps) as Record<string, unknown>;
+          dto['executor'] = {
+            kind: executorStart.kind,
+            started: executorStart.started,
+            ...(executorStart.error ? { error: executorStart.error } : {}),
+          };
+          return json(dto);
         }
         return json(missionDto(result.mission, result.steps));
       }
@@ -1187,6 +1275,47 @@ async function handleFetch(req: Request, env: Env, ctx?: ExecutionContext): Prom
         payments: { provider: 'stripe', configured: stripeConfigured(env) },
       });
     }
+    // ---------------------------------------------------------- CF-22 vision (in-app video mode)
+    // One camera frame -> the vision-capable models of the chat
+    // chain (src/core-models.ts runVisionTurn). The frame is
+    // transient — never stored; only the text answer returns.
+    // When no vision provider is configured the status endpoint
+    // says so and the turn answers 503 vision_unconfigured, so
+    // the PWA keeps the camera off instead of pretending to see.
+    if (path === '/v1/core/vision' && method === 'GET') {
+      await requireApiKey(env, req, 'core:read');
+      const providers = visionProviderStatus(env);
+      return json({ status: visionConfigured(env) ? 'ready' : 'vision_unconfigured', providers });
+    }
+    if (path === '/v1/core/vision' && method === 'POST') {
+      const key = await requireApiKey(env, req, 'core:write');
+      const body = (await req.json().catch(() => null)) as Record<string, unknown> | null;
+      if (!body || typeof body['image_data_url'] !== 'string') {
+        throw new HttpError(400, 'invalid_body', 'JSON body with image_data_url (JPEG/PNG data URL) required');
+      }
+      // The same shape the egress gateway enforces (JPEG/PNG
+      // data URL, capped) — checked here too so a malformed
+      // frame is a clean 400 in every mode, never a model call.
+      if (body['image_data_url'].length > 700_000 || !/^data:image\/(jpeg|png);base64,[A-Za-z0-9+/=]+$/.test(body['image_data_url'])) {
+        throw new HttpError(400, 'invalid_image', 'image_data_url must be a JPEG/PNG data URL of at most 700000 characters');
+      }
+      if (!visionConfigured(env)) {
+        throw new HttpError(503, 'vision_unconfigured', 'Żaden skonfigurowany model nie przyjmuje obrazu (vision_unconfigured): tryb wideo jest wyłączony, kamera nie została włączona.');
+      }
+      const result = await runVisionTurn(env, {
+        organizationId: key.organizationId,
+        imageDataUrl: body['image_data_url'],
+        question: typeof body['question'] === 'string' ? body['question'] : undefined,
+      });
+      if (result.status === 'completed' && result.text) {
+        return json({ status: 'completed', text: result.text, provider: result.provider, model: result.model, attempts: result.attempts });
+      }
+      const allUnconfigured = result.attempts.length > 0 && result.attempts.every((a) => a.status === 'unconfigured' || a.status === 'blocked_policy');
+      if (allUnconfigured) {
+        throw new HttpError(503, 'vision_unconfigured', 'Żaden skonfigurowany model nie przyjmuje obrazu (vision_unconfigured): tryb wideo jest wyłączony, kamera nie została włączona.');
+      }
+      return json({ status: 'failed', error: result.error ?? 'vision_failed', attempts: result.attempts }, 502);
+    }
     if (path === '/v1/core/balance' && method === 'GET') {
       const { key } = await requireBrain(env, req, 'core:read');
       return json(await getCoreBalance(db, key.organizationId));
@@ -1257,6 +1386,61 @@ async function handleFetch(req: Request, env: Env, ctx?: ExecutionContext): Prom
         },
         201,
       );
+    }
+    // CF-23: the TEST plan (15 PLN gross / 30 days / 30 AI queries
+    // a day) and the number top-up (5 PLN gross / +7 days). Same
+    // payment honesty as agents and packs: with Stripe configured
+    // the ONLY activation path is the verified webhook; without
+    // it, checkout says payment_unconfigured and the manual path
+    // labels itself.
+    if (path === '/v1/core/test' && method === 'GET') {
+      const { key } = await requireBrain(env, req, 'core:read');
+      return json(await getTestStatus(env, key.organizationId));
+    }
+    if (path === '/v1/core/test' && method === 'POST') {
+      const { key } = await requireBrain(env, req, 'core:write');
+      assertPurchasable(env);
+      const body = (await req.json().catch(() => ({}))) as Record<string, unknown>;
+      const { plan, numberOrder } = await activateTestPlan(env, key, { learningConsent: body['learning_consent'] === true });
+      return json(
+        {
+          plan: await getTestStatus(env, key.organizationId),
+          number_order: numberOrder,
+          payment: { status: 'payment_unconfigured', note: 'No payment was taken: Stripe is not wired for the test plan in this deployment. The test was activated manually and the record says so.' },
+          activated_plan_id: plan.id,
+        },
+        201,
+      );
+    }
+    if (path === '/v1/core/test/checkout' && method === 'POST') {
+      const { key } = await requireBrain(env, req, 'core:write');
+      if (await getActiveTestPlan(db, key.organizationId)) {
+        throw new HttpError(409, 'test_already_active', 'Ta organizacja ma już aktywny test CORE — kolejny test można kupić po jego zakończeniu (albo przedłużyć obecny doładowaniem numeru).');
+      }
+      const body = (await req.json().catch(() => ({}))) as Record<string, unknown>;
+      const origin = new URL(req.url).origin;
+      const session = await createCheckoutSession(env, key, 'test', origin, { learningConsent: body['learning_consent'] === true });
+      return json({ checkout_url: session.checkoutUrl, session_id: session.sessionId }, 201);
+    }
+    if (path === '/v1/core/test/topup' && method === 'POST') {
+      const { key } = await requireBrain(env, req, 'core:write');
+      assertPurchasable(env);
+      const { plan, prolongOrder } = await applyTestTopup(env, key);
+      return json(
+        {
+          plan: await getTestStatus(env, key.organizationId),
+          prolong_order: prolongOrder,
+          payment: { status: 'payment_unconfigured', note: 'No payment was taken: Stripe is not wired for the top-up in this deployment. The top-up was applied manually and the record says so.' },
+          topped_up_plan_id: plan.id,
+        },
+        201,
+      );
+    }
+    if (path === '/v1/core/test/topup/checkout' && method === 'POST') {
+      const { key } = await requireBrain(env, req, 'core:write');
+      const origin = new URL(req.url).origin;
+      const session = await createCheckoutSession(env, key, 'test_topup', origin);
+      return json({ checkout_url: session.checkoutUrl, session_id: session.sessionId }, 201);
     }
     // CF-12: integration presets (seeded templates) and activation.
     if (path === '/v1/core/presets' && method === 'GET') {

@@ -99,3 +99,38 @@ export const inProcessExecutor = new InProcessMissionExecutor();
 export function selectExecutor(env: Env): MissionExecutor {
   return env.MISSIONS_WORKFLOW ? workflowExecutor : inProcessExecutor;
 }
+
+export interface ExecutorStartResult {
+  kind: 'workflow' | 'in-process';
+  started: boolean;
+  error?: string;
+}
+
+/**
+ * Start a mission's executor without letting a platform start failure
+ * rewrite history: by the time this is called the mission (and, for
+ * Brain tasks, the task + frozen forecast) is already committed in
+ * D1, so throwing here turned a successful creation into a 500 whose
+ * idempotent replay then returned the very record the caller was told
+ * had failed (observed live on POST /v1/brain/tasks). The failure is
+ * returned, never swallowed — callers record it in the audit log and
+ * surface it in the response; the mission stays `queued` and a later
+ * reconcile/requeue can start it again.
+ */
+export async function startMissionExecutor(
+  env: Env,
+  missionId: string,
+  waitUntil?: (promise: Promise<unknown>) => void,
+): Promise<ExecutorStartResult> {
+  const executor = selectExecutor(env);
+  try {
+    await executor.start(env, missionId, waitUntil);
+    return { kind: executor.kind, started: true };
+  } catch (e) {
+    return {
+      kind: executor.kind,
+      started: false,
+      error: (e instanceof Error ? e.message : String(e)).slice(0, 500),
+    };
+  }
+}

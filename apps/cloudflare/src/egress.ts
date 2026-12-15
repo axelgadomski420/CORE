@@ -868,6 +868,14 @@ export interface ChatToolDef {
 export interface ChatMessage {
   role: 'system' | 'user' | 'assistant' | 'tool';
   content: string;
+  /** CF-22: an image attached to a USER message (in-app video
+   * mode: one camera frame as a data URL). Serialized as an
+   * OpenAI-style image_url content part by callChatCompletion —
+   * only vision-capable providers ever receive it (the router in
+   * src/core-models.ts restricts image turns to them). The frame
+   * is transient: it is never persisted by the gateway or the
+   * router; only the model's text answer enters the record. */
+  imageDataUrl?: string;
   /** CF-12: an assistant message that requested tool calls
    * (model-driven function calling). */
   toolCalls?: ChatToolCall[];
@@ -1016,6 +1024,16 @@ export async function callChatCompletion(
   if (!Array.isArray(request.messages) || request.messages.length === 0 || request.messages.some((m) => typeof m?.content !== 'string' || m.content.length > 20_000)) {
     return fail('egress_payload_denied', 'chat messages must be a non-empty list of texts of at most 20000 characters', null, false);
   }
+  // CF-22: image parts ride ONLY on user messages, only as JPEG /
+  // PNG data URLs, capped well under the provider request limits
+  // (a 480px camera frame is ~40-90 KB; the cap is a guard rail,
+  // not a target).
+  for (const m of request.messages) {
+    if (m.imageDataUrl === undefined) continue;
+    if (m.role !== 'user' || typeof m.imageDataUrl !== 'string' || m.imageDataUrl.length > 700_000 || !/^data:image\/(jpeg|png);base64,[A-Za-z0-9+/=]+$/.test(m.imageDataUrl)) {
+      return fail('egress_payload_denied', 'an image part must be a user-message JPEG/PNG data URL of at most 700000 characters', null, false);
+    }
+  }
   // The identifier scan from the CF-8 payload contract applies to
   // conversation text too: credentials and PESEL numbers are refused
   // before any provider sees them.
@@ -1057,6 +1075,18 @@ export async function callChatCompletion(
           role: 'assistant',
           content: m.content || null,
           tool_calls: m.toolCalls.map((c) => ({ id: c.id, type: 'function', function: { name: c.name, arguments: c.arguments } })),
+        };
+      }
+      if (m.imageDataUrl) {
+        // CF-22 vision: OpenAI-style content parts — the shape the
+        // Gemini OpenAI-compatibility endpoint and Mistral both
+        // accept for image input.
+        return {
+          role: m.role,
+          content: [
+            { type: 'text', text: m.content },
+            { type: 'image_url', image_url: { url: m.imageDataUrl } },
+          ],
         };
       }
       return { role: m.role, content: m.content };

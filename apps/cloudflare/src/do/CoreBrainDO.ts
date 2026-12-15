@@ -20,6 +20,7 @@ import {
 import type { ChatToolCall } from '../egress.js';
 import { buildCoreSystemPrompt, runChatTurn } from '../core-models.js';
 import { assembleContextPack } from '../context.js';
+import { assertTestQueryBudget } from '../testplan.js';
 
 /**
  * CF-11 — CoreBrainDO: the live state of ONE CORE conversation
@@ -180,6 +181,9 @@ export class CoreBrainDO extends DurableObject<Env> {
     // session's call type pools (CF-12).
     const callType: CoreCallType = meta.call_type ?? resolveCallType(meta.mode);
     const balanceBefore = await requireMinutes(db, meta.organization_id, callType);
+    // CF-23: the test plan's daily query fuse (a no-op for every
+    // organization without an active test plan).
+    await assertTestQueryBudget(db, meta.organization_id);
     const generation = meta.generation + 1;
     meta.generation = generation;
     this.setMeta(meta);

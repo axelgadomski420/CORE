@@ -5,6 +5,7 @@ import { runDueChecks } from './watch.js';
 import { addFact, SENSITIVE_CATEGORIES } from './people.js';
 import { ensureApplication } from './brain.js';
 import { createProposal } from './learning.js';
+import { learningAllowed } from './testplan.js';
 
 /**
  * CF-18 LEARN — the hourly learning cycle (owner directive
@@ -90,7 +91,7 @@ export function extractPersonFactCandidates(finding: FindingRowLite): PersonFact
 }
 
 export interface LearnCycleResult {
-  status: 'completed' | 'already_ran' | 'failed';
+  status: 'completed' | 'already_ran' | 'failed' | 'skipped_no_learning_consent';
   hourKey: string;
   findingsNew: number;
   factsApplied: number;
@@ -113,6 +114,13 @@ export async function runLearnCycle(
 ): Promise<LearnCycleResult> {
   const db = env.DB;
   const hourKey = warsawHourKey();
+  // CF-23: the test plan's learning consent is a hard gate — an
+  // organization whose access is a test bought WITHOUT the
+  // learning consent teaches CORE nothing: no findings are read,
+  // no facts are applied or proposed, no cycle row is written.
+  if (!(await learningAllowed(db, organizationId))) {
+    return { status: 'skipped_no_learning_consent', hourKey, findingsNew: 0, factsApplied: 0, factsProposed: 0 };
+  }
   const existing = await db
     .prepare('SELECT status FROM learn_cycles WHERE organization_id = ? AND hour_key = ?')
     .bind(organizationId, hourKey)

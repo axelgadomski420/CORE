@@ -121,7 +121,7 @@ crons = ["*/15 * * * *", "30 1 * * *"]
 # cannot reach private ranges from the edge anyway, and this flag exists
 # solely so Miniflare tests can use a local HTTP fixture server.
 ALLOW_PRIVATE_TARGETS = "false"
-APP_VERSION = "0.22.0-cf21-dzien-dobry"
+APP_VERSION = "0.24.1-cf22-brainfix"
 # CF-12 global D1 write governor (src/governor.ts). Default in code:
 # 90000 = the Free plan's 100,000 rows written/day minus a 10% margin.
 # D1_WRITES_DAILY_LIMIT = "90000"
@@ -239,6 +239,18 @@ WORKFLOW_STEPS_DAILY_LIMIT = "3000"
 #                         absent = provisioning 'unconfigured')
 #   ZADARMA_BASE_URL   -> plain var, default https://api.zadarma.com
 #                         (tests point it at the local fixture).
+# CF-22 AppLink (środowisko ekosystemu) — APPLINK_SECRET to SEKRET
+# (`wrangler secret put APPLINK_SECRET`), WSPÓLNY dla CORE, SALDO
+# i HALO: ta sama wartość w każdej aplikacji, każde wdrożenie ma
+# własną kopię w swoim magazynie sekretów. Wartość operatorska
+# żyje wyłącznie w ~/workspace/core-keys/applink.env (poza repo).
+# Bez sekretu wszystkie powierzchnie AppLink zwracają uczciwy
+# status applink_unconfigured. Adresy aplikacji (zmienne jawne):
+#   APPLINK_SALDO_URL -> publiczny adres produkcyjny SALDO
+#                        (brak = wpis saldo pokazuje
+#                        app_url_unconfigured, bez zgadywania)
+#   APPLINK_HALO_URL  -> default https://halo.axelgadomski.workers.dev
+#   APPLINK_CORE_URL  -> default: origin żądania (ten Worker)
 # CF-21 GUS BIR (REGON) — sekret Workera, NIE zmienna w tym pliku:
 #   GUS_BIR_KEY        -> `wrangler secret put GUS_BIR_KEY`
 #                         (bezpłatny klucz produkcyjny: wniosek na

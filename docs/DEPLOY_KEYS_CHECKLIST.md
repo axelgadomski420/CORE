@@ -8,6 +8,7 @@ baza `core` powstanie po zwolnieniu miejsca albo przejściu na Workers Paid.
 | Nazwa | Rodzaj | Do czego |
 |---|---|---|
 | `PEOPLE_HMAC_KEY` | sekret | podpisy tombstone'ów usunięć osób + szyfrowanie skarbca poświadczeń (CF-16) |
+| `APPLINK_SECRET` | sekret | AppLink (CF-22): podpisy jednorazowych tokenów przejścia między CORE/SALDO/HALO; wartość w `~/workspace/core-keys/applink.env` (600, poza repo) — SALDO i HALO wklejają TĘ SAMĄ wartość jako własny sekret |
 | `VAPID_PRIVATE_KEY_JWK` | sekret | podpisywanie Web Push |
 | `VAPID_PUBLIC_KEY` | zmienna | klucz publiczny Web Push (para do prywatnego) |
 | `VAPID_SUBJECT` | zmienna | `mailto:` właściciela przy Web Push |
@@ -37,6 +38,19 @@ endpoint webhooka `we_1Ums0BQymJpBfC1EZe4Tel0C` →
 sekret Workera `STRIPE_WEBHOOK_SECRET`. Aktywacja agentów i pakietów
 wyłącznie po zweryfikowanym webhooku; bez kompletu konfiguracji
 obowiązuje dotychczasowa uczciwa ścieżka ręczna.
+
+CF-23 (2026-12-15): opis produktu „CORE — Agent" uzupełniony przez
+API Stripe o zdanie „Pule minut odnawiają się co miesiąc" (to samo
+zdanie jest prawdą w kodzie: pule agentów liczą się od 1. dnia
+bieżącego miesiąca warszawskiego; pakiet jest jednorazowy i się nie
+odnawia). Nowe produkty LIVE: „CORE — Test" (`prod_VoXU6urTq34mj4`,
+cena jednorazowa 15 zł — `price_1UmuPlQymJpBfC1EVnIfHqPP`) i „CORE —
+Doładowanie numeru (test)" (`prod_VoXUcUBrMz3Ba8`, cena jednorazowa
+5 zł — `price_1UmuPnQymJpBfC1ELsbDloJz`); zmienne `STRIPE_PRICE_TEST`
+i `STRIPE_PRICE_TEST_TOPUP` ustawiane na Workerze przy deployu
+CF-23. Do pełni brakuje nadal wyłącznie `STRIPE_SECRET_KEY` — bez
+niego checkout testu (jak agentów i pakietów) zgłasza
+`payment_unconfigured`.
 
 ## Opcjonalne zmienne (domyślne wartości są bezpieczne)
 

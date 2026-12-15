@@ -161,10 +161,15 @@ export async function getPushConfig(env: Env): Promise<PushConfig | null> {
 export type PushEventType = 'watch_alert' | 'mission_completed' | 'mission_failed' | 'approval_required' | 'morning_brief';
 
 const EVENT_TEXT: Record<PushEventType, { title: string; body: string }> = {
-  watch_alert: { title: 'CORE', body: 'A monitored source changed. Open CORE for details.' },
-  mission_completed: { title: 'CORE', body: 'A mission has completed. Open CORE for the report.' },
-  mission_failed: { title: 'CORE', body: 'A mission has failed. Open CORE for details.' },
-  approval_required: { title: 'CORE', body: 'An approval is waiting for your decision in CORE.' },
+  // CF-22: notifications are product artifacts too — the same
+  // identity rule as every screen (docs/UI_SYSTEM.md §12): the
+  // CORE name, the product's Polish voice, one thought per
+  // message. (These four bodies were English until CF-22 while
+  // the whole product speaks Polish — aligned now.)
+  watch_alert: { title: 'CORE', body: 'Monitorowane źródło się zmieniło. Otwórz CORE, żeby zobaczyć szczegóły.' },
+  mission_completed: { title: 'CORE', body: 'Misja zakończona. Otwórz CORE, żeby zobaczyć raport.' },
+  mission_failed: { title: 'CORE', body: 'Misja się nie powiodła. Otwórz CORE, żeby zobaczyć szczegóły.' },
+  approval_required: { title: 'CORE', body: 'Potwierdzenie czeka na Twoją decyzję w CORE.' },
   // CF-9: the morning brief push is FULLY generic by design — no
   // brief content, no counts, nothing about people or memory ever
   // enters a push payload (docs/CF9 design §5).

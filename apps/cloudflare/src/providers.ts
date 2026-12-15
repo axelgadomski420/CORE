@@ -85,6 +85,8 @@ export interface Env {
   STRIPE_WEBHOOK_SECRET?: string;
   STRIPE_PRICE_AGENT?: string;
   STRIPE_PRICE_PACK?: string;
+  STRIPE_PRICE_TEST?: string;
+  STRIPE_PRICE_TEST_TOPUP?: string;
   STRIPE_BASE_URL?: string;
   ADMIN_EMAIL?: string;
   /** CF-21: GUS BIR (REGON) registry for the ecosystem registration
@@ -102,6 +104,19 @@ export interface Env {
   GUS_BIR_ENV?: string;
   GUS_BIR_URL?: string;
   VAT_WHITELIST_BASE_URL?: string;
+  /** CF-22: AppLink — the ecosystem handoff (src/applink.ts,
+   * docs/ECOSYSTEM_IDENTITY.md §7a). APPLINK_SECRET is a SECRET
+   * (`wrangler secret put APPLINK_SECRET`) shared by CORE, SALDO
+   * and HALO — the same value in each app's own secret store;
+   * absent = every AppLink surface honestly reports
+   * applink_unconfigured. The APPLINK_*_URL vars are the public
+   * base addresses of the family apps (CORE defaults to the
+   * request origin, HALO to its production Worker; SALDO has no
+   * default until its production address exists). */
+  APPLINK_SECRET?: string;
+  APPLINK_CORE_URL?: string;
+  APPLINK_SALDO_URL?: string;
+  APPLINK_HALO_URL?: string;
   ALLOW_PRIVATE_TARGETS?: string;
   APP_VERSION?: string;
   // CF-3 Web Push (VAPID, RFC 8292 — see src/push.ts). The public key
