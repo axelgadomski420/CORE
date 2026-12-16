@@ -44,6 +44,16 @@ export type ModelTaskType =
   | 'agent_tools'
   | 'agent_long';
 
+/** Owner rule 2026-12-16: FREE APIs and free limits only. A route
+ * is 'free' when it cannot bill the owner — the Workers AI neuron
+ * pool, a verified free-tier provider account (calls past the free
+ * limits are rate-limited, never charged), or an OpenRouter
+ * `:free` endpoint (the egress fortress refuses paid ids). A
+ * 'paid' entry stands DISABLED in this registry until the owner
+ * explicitly approves paid use for it — never by default, never
+ * retroactively. */
+export const FREE_ONLY_RULE = 'zasada darmowych API (właściciel 2026-12-16)';
+
 export interface CollectiveModelEntry {
   key: string;
   family: ModelFamily;
@@ -54,6 +64,12 @@ export interface CollectiveModelEntry {
   /** Secret NAME the Worker needs for this entry, or null when the
    * platform binding itself is the credential (Workers AI). */
   requiresSecret: 'GROQ_API_KEY' | 'OPENROUTER_API_KEY' | null;
+  /** Free/paid classification under FREE_ONLY_RULE. 'paid' entries
+   * are never configured and never serve (see disabledReason). */
+  access: 'free' | 'paid';
+  /** Why a 'paid' entry stands disabled. Required when
+   * access === 'paid', absent otherwise. */
+  disabledReason?: string;
   contextTokens: number | null;
   /** List-price valuation only (USD per 1M in/out tokens); null
    * when no price is published or the traffic rides the platform
@@ -76,6 +92,7 @@ export const MODEL_COLLECTIVE: readonly CollectiveModelEntry[] = [
     roles: ['chat_fast', 'mission', 'forecast', 'verify'],
     license: 'Apache 2.0',
     requiresSecret: null,
+    access: 'free',
     contextTokens: 131_072,
     costUsdPer1M: null,
     base: true,
@@ -90,6 +107,7 @@ export const MODEL_COLLECTIVE: readonly CollectiveModelEntry[] = [
     roles: ['mission', 'forecast', 'code'],
     license: 'Apache 2.0',
     requiresSecret: null,
+    access: 'free',
     contextTokens: 131_072,
     costUsdPer1M: null,
     notes:
@@ -103,6 +121,7 @@ export const MODEL_COLLECTIVE: readonly CollectiveModelEntry[] = [
     roles: ['verify', 'chat_quality', 'mission'],
     license: 'Apache 2.0',
     requiresSecret: null,
+    access: 'free',
     contextTokens: 131_072,
     costUsdPer1M: null,
     notes:
@@ -116,10 +135,11 @@ export const MODEL_COLLECTIVE: readonly CollectiveModelEntry[] = [
     roles: ['verify', 'chat_quality', 'chat_fast'],
     license: 'Apache 2.0',
     requiresSecret: 'GROQ_API_KEY',
+    access: 'free',
     contextTokens: 131_072,
     costUsdPer1M: { in: 0.15, out: 0.6 },
     notes:
-      'Zapas rodziny na najszybszej inferencji (model produkcyjny Groq, nie preview). Regulowany poziom rozumowania low/medium/high, natywne function calling.',
+      'Zapas rodziny na najszybszej inferencji (model produkcyjny Groq, nie preview). Regulowany poziom rozumowania low/medium/high, natywne function calling. Dostęp: free tier konta właściciela (zweryfikowano na żywo 2026-12-16: wywołanie funkcyjne OK; konto free tier nie billuje — po limitach zwraca 429, nie rachunek). Cena w costUsdPer1M to wyłącznie cennik listowy do wartościowania.',
   },
   {
     key: 'gpt-oss-20b@groq',
@@ -129,6 +149,7 @@ export const MODEL_COLLECTIVE: readonly CollectiveModelEntry[] = [
     roles: ['chat_fast'],
     license: 'Apache 2.0',
     requiresSecret: 'GROQ_API_KEY',
+    access: 'free',
     contextTokens: 131_072,
     costUsdPer1M: { in: 0.05, out: 0.2 },
     notes: 'Szybki, tani szczebel zapasu: klasyfikacje i krótkie odpowiedzi, gdy liczy się czas.',
@@ -141,10 +162,11 @@ export const MODEL_COLLECTIVE: readonly CollectiveModelEntry[] = [
     roles: ['chat_quality', 'mission', 'code'],
     license: 'Apache 2.0',
     requiresSecret: 'GROQ_API_KEY',
+    access: 'free',
     contextTokens: 131_072,
     costUsdPer1M: { in: 0.29, out: 0.59 },
     notes:
-      'Poziom jakościowy rodziny Qwen3 na Groq; ten sam model jest bazą fine-tuningu eksperymentu wag (OpenThoughts3/OpenR1). Katalog Groq rotuje wariantami Qwen — niedostępność zgłasza się uczciwie i drabinka idzie dalej.',
+      'Poziom jakościowy rodziny Qwen3 na Groq; ten sam model jest bazą fine-tuningu eksperymentu wag (OpenThoughts3/OpenR1). Katalog Groq rotuje wariantami Qwen — niedostępność zgłasza się uczciwie i drabinka idzie dalej. STAN ŻYWY 2026-12-16: model NIEobecny w katalogu konta właściciela (404 model_not_found); konto serwuje za to qwen/qwen3.8-27b (wywołania funkcyjne zweryfikowane) — podmiana identyfikatora tego wpisu wymaga osobnego przyrostu (rejestr egress + polityki czatu), do tego czasu wpis uczciwie pada na drabince.',
   },
   {
     key: 'qwen3-32b@openrouter',
@@ -154,6 +176,7 @@ export const MODEL_COLLECTIVE: readonly CollectiveModelEntry[] = [
     roles: ['chat_quality', 'mission', 'code', 'forecast'],
     license: 'Apache 2.0',
     requiresSecret: 'OPENROUTER_API_KEY',
+    access: 'free',
     contextTokens: 131_072,
     costUsdPer1M: { in: 0, out: 0 },
     notes:
@@ -167,6 +190,7 @@ export const MODEL_COLLECTIVE: readonly CollectiveModelEntry[] = [
     roles: ['mission', 'forecast', 'verify', 'code'],
     license: 'Apache 2.0',
     requiresSecret: 'OPENROUTER_API_KEY',
+    access: 'free',
     contextTokens: 131_072,
     costUsdPer1M: { in: 0, out: 0 },
     notes: 'Sufit mocy rodziny Qwen3 (235B, 22B aktywnych). Tylko :free; rotacja endpointów jak wyżej.',
@@ -179,6 +203,7 @@ export const MODEL_COLLECTIVE: readonly CollectiveModelEntry[] = [
     roles: ['mission', 'forecast'],
     license: 'MIT',
     requiresSecret: 'OPENROUTER_API_KEY',
+    access: 'free',
     contextTokens: 131_072,
     costUsdPer1M: { in: 0, out: 0 },
     notes:
@@ -192,6 +217,7 @@ export const MODEL_COLLECTIVE: readonly CollectiveModelEntry[] = [
     roles: ['agent_tools', 'mission'],
     license: 'MIT',
     requiresSecret: 'OPENROUTER_API_KEY',
+    access: 'free',
     contextTokens: 131_072,
     costUsdPer1M: { in: 0, out: 0 },
     notes: 'Specjalista agentowy/tool-use (106B, 12B aktywnych) na darmowym endpoincie OpenRouter.',
@@ -204,6 +230,7 @@ export const MODEL_COLLECTIVE: readonly CollectiveModelEntry[] = [
     roles: ['agent_long', 'agent_tools'],
     license: 'Modified MIT',
     requiresSecret: 'OPENROUTER_API_KEY',
+    access: 'free',
     contextTokens: 131_072,
     costUsdPer1M: { in: 0, out: 0 },
     notes:
@@ -250,9 +277,13 @@ export const ROLE_TABLE: Record<ModelTaskType, readonly string[]> = {
 };
 
 // ------------------------------------------------------------ configuration
-export type CollectiveEntryStatus = 'ready' | 'unverified_live' | 'unconfigured';
+export type CollectiveEntryStatus = 'ready' | 'unverified_live' | 'unconfigured' | 'disabled';
 
 export function entryConfigured(env: Env, entry: CollectiveModelEntry): boolean {
+  // FREE_ONLY_RULE: a paid entry is never configured, even when
+  // its secret is present — the disable is a policy fact, not a
+  // configuration gap, and only the owner can lift it.
+  if (entry.access === 'paid') return false;
   if (env.CF_TEST_MODE === '1') return true; // deterministic fakes serve every slot in tests
   if (entry.provider === 'workers-ai') return Boolean(env.AI);
   if (entry.requiresSecret === 'GROQ_API_KEY') return Boolean(env.GROQ_API_KEY);
@@ -261,6 +292,7 @@ export function entryConfigured(env: Env, entry: CollectiveModelEntry): boolean 
 }
 
 export function entryStatus(env: Env, entry: CollectiveModelEntry): CollectiveEntryStatus {
+  if (entry.access === 'paid') return 'disabled';
   if (!entryConfigured(env, entry)) return 'unconfigured';
   return env.CF_TEST_MODE === '1' ? 'ready' : 'unverified_live';
 }
@@ -272,7 +304,7 @@ export function entryStatus(env: Env, entry: CollectiveModelEntry): CollectiveEn
 export function modelCollectiveStatus(env: Env): {
   base: { key: string; provider: string; model: string; family: ModelFamily; status: CollectiveEntryStatus };
   emergency_mode_capable: boolean;
-  entries: { key: string; provider: string; model: string; family: ModelFamily; roles: readonly ModelTaskType[]; license: string; status: CollectiveEntryStatus }[];
+  entries: { key: string; provider: string; model: string; family: ModelFamily; roles: readonly ModelTaskType[]; license: string; access: 'free' | 'paid'; disabled_reason: string | null; status: CollectiveEntryStatus }[];
 } {
   const base = collectiveEntry(BASE_MODEL_KEY)!;
   const entries = MODEL_COLLECTIVE.map((e) => ({
@@ -282,6 +314,8 @@ export function modelCollectiveStatus(env: Env): {
     family: e.family,
     roles: e.roles,
     license: e.license,
+    access: e.access,
+    disabled_reason: e.access === 'paid' ? (e.disabledReason ?? FREE_ONLY_RULE) : null,
     status: entryStatus(env, e),
   }));
   return {
@@ -664,7 +698,8 @@ export async function planModelRoute(
   const candidates: RouteCandidate[] = working.map((w) => {
     const count = failures.get(`${w.entry.provider}/${w.entry.model}`) ?? 0;
     const configured = entryConfigured(env, w.entry);
-    if (!configured) note(w.entry.key, 'unconfigured: brak sekretu/bindingu — pomijany w wykonaniu');
+    if (w.entry.access === 'paid') note(w.entry.key, `disabled: ${w.entry.disabledReason ?? FREE_ONLY_RULE} — wpis płatny wyłączony z wykonania`);
+    else if (!configured) note(w.entry.key, 'unconfigured: brak sekretu/bindingu — pomijany w wykonaniu');
     if (w.entry.base) note(w.entry.key, 'foundation: podłoga awaryjna rodziny (Workers AI, bez klucza)');
     return {
       key: w.entry.key,

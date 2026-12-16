@@ -1,0 +1,42 @@
+CORE 0.29.0-freeonly-groq: zasada darmowych API w rejestrze kolektywu + weryfikacja Groq free tier
+
+Zakres przyrostu (polecenie właściciela 2026-12-16 04:42 i 04:45:
+„podłącz Groq pod CORE" + „używamy wyłącznie darmowych API i limitów"):
+
+1. Rejestr kolektywu (src/model-collective.ts): każdy wpis niesie
+   pole access ('free' | 'paid') wg nowej stałej FREE_ONLY_RULE
+   („zasada darmowych API (właściciel 2026-12-16)"). Wpis płatny
+   stoi jako disabled z powodem: entryConfigured zwraca dla niego
+   false nawet przy obecnym sekrecie, status kolektywu pokazuje
+   'disabled' wraz z disabled_reason, a Router v2 nigdy go nie
+   wybiera i nazywa powód w śladzie trasy. Wszystkie 11 obecnych
+   wpisów to trasy free (pula Workers AI, Groq free tier,
+   OpenRouter :free), więc żaden nie wymagał wyłączenia —
+   mechanizm wyłącza przyszłe wpisy płatne konstrukcyjnie.
+2. Noty wpisów Groq zaktualizowane o stan żywy zweryfikowany
+   2026-12-16 drogą sejfu Muse (konektor custom.groq): konto
+   właściciela jest free tier (katalog 11 modeli), wywołania
+   funkcyjne openai/gpt-oss-120b i qwen/qwen3.8-27b przeszły
+   (finish_reason: tool_calls). Wpis qwen3-32b@groq uczciwie
+   oznaczony: model nieobecny dziś w katalogu konta (404
+   model_not_found), serwowany jest qwen/qwen3.8-27b — podmiana
+   identyfikatora to osobny przyrost (egress + polityki).
+3. Dokument docs/MODEL_COLLECTIVE.md: nowy §4.2 z zasadą
+   darmowych API, jej podstawą weryfikacji i konsekwencjami.
+4. Testy: +2 w test/model-collective.test.ts (wszystkie wpisy
+   free i bez disabled_reason; syntetyczny wpis płatny stoi
+   disabled nawet z sekretem). Pełna suita 291/291 PASS,
+   typecheck czysty.
+
+Czego ten przyrost świadomie NIE robi: sekretu GROQ_API_KEY na
+Workerze CORE nadal nie ma (zweryfikowano listę bindingów na
+żywo: 21 bindingów, brak GROQ_API_KEY). Klucz właściciela siedzi
+w sejfie Muse, a sejf jest jednokierunkowy — Muse nie może
+przenieść wartości do Workera. Jeden ruch właściciela odblokuje
+całość: panel Cloudflare → Workers & Pages → core → Settings →
+Variables and Secrets → Add secret GROQ_API_KEY. Po tym wpisie
+wpisy Groq w statusie przechodzą z unconfigured na
+unverified_live bez żadnej zmiany kodu, a pierwszy krok misji
+przez Groq zapisze wiersz model_calls z producer_model.
+
+Wersja: 0.29.0-freeonly-groq (wrangler.toml APP_VERSION).

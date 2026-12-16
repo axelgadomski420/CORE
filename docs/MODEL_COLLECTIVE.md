@@ -175,12 +175,44 @@ jeśli model ma nieść ruch czatu.
 `GET /v1/core/status` zwraca sekcję `model_collective`: model
 podstawowy, listę wpisów z ich statusem (`ready` — skonfigurowany,
 `unverified_live` — skonfigurowany, bez zaobserwowanego żywego
-wywołania, `unconfigured` — brak sekretu) oraz flagę
+wywołania, `unconfigured` — brak sekretu, `disabled` — wpis płatny wyłączony zasadą darmowych API) oraz flagę
 `emergency_mode_capable: true`, gdy podłoga Workers AI jest związana.
 `GET /v1/core/models` zwraca pełny rejestr z kapitałem kalibracji per
 model i domena. Żaden status nie jest zgadywany: `configured` wynika z
 obecności sekretu albo bindingu, dokładnie jak w dotychczasowych
 statusach dostawców CORE.
+
+### 4.2 Zasada darmowych API (właściciel 2026-12-16)
+
+Właściciel zdecydował 2026-12-16: **używamy wyłącznie darmowych
+API i darmowych limitów**. Każdy wpis rejestru niesie odtąd pole
+`access`:
+
+- `free` — trasa nie może obciążyć właściciela rachunkiem: pula
+  neuronów Workers AI, konto dostawcy na **free tier**
+  (zweryfikowane na żywo; po wyczerpaniu limitów dostawca zwraca
+  429, nie rachunek — konto bez podpiętego billingu nie może
+  generować kosztów) albo endpoint OpenRouter `:free` (bramka
+  egress odrzuca płatne identyfikatory konstrukcyjnie).
+- `paid` — wpis stoi w rejestrze jako **wyłączony** (`disabled`
+  z powodem „zasada darmowych API (właściciel 2026-12-16)"):
+  `entryConfigured` zwraca dla niego `false` nawet, gdy sekret
+  jest obecny, router nigdy go nie wybiera, a status pokazuje
+  powód wyłączenia. Wyłączenie płatnego wpisu może zdjąć tylko
+  właściciel, osobną wyraźną decyzją — nigdy automatycznie
+  i nigdy wstecznie.
+
+Stan na wdrożenie zasady (2026-12-16): wszystkie 11 wpisów
+rejestru to trasy `free`, żaden nie wymaga wyłączenia. Konto Groq
+właściciela zweryfikowano na żywo jako free tier (katalog
+darmowy, 11 modeli; wywołania funkcyjne gpt-oss-120b
+i qwen/qwen3.8-27b przeszły). Ceny `costUsdPer1M` przy wpisach
+Groq to cennik listowy do wartościowania — nie źródło rozliczeń
+i nie dowód płatnego użycia. Uczciwa konsekwencja: wpis
+`qwen3-32b@groq` wskazuje model, którego katalog konta dziś nie
+serwuje (404); serwowany wariant to `qwen/qwen3.8-27b` —
+podmiana identyfikatora (rejestr + egress + polityki) jest
+osobnym przyrostem.
 
 ---
 

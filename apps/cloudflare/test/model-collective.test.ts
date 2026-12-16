@@ -7,16 +7,20 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
   BASE_MODEL_ID,
   BASE_MODEL_KEY,
+  FREE_ONLY_RULE,
   MODEL_COLLECTIVE,
   ROLE_TABLE,
   capitalFromStats,
   collectiveEntry,
+  entryConfigured,
+  entryStatus,
   listModelForecasts,
   modelCalibrationCapital,
   modelCollectiveStatus,
   planModelRoute,
   recordModelForecast,
   settleModelForecast,
+  type CollectiveModelEntry,
 } from '../src/model-collective.js';
 import { recordModelFailure } from '../src/learning.js';
 import { WORKERS_AI_MODELS, runModelStep, type ModelEnv } from '../src/models.js';
@@ -177,6 +181,45 @@ describe('CF-26 registry', () => {
     expect(WORKERS_AI_CHAT_MODEL).toBe(BASE_MODEL_ID);
     expect(WORKERS_AI_MODELS.supervisor.id).toBe('@cf/qwen/qwq-32b');
     expect(WORKERS_AI_MODELS.coordinator.id).toBe('@cf/openai/gpt-oss-120b');
+  });
+});
+
+describe('CF-26 free-only rule (właściciel 2026-12-16)', () => {
+  it('every registry entry is a free route and carries no disabled reason', () => {
+    for (const e of MODEL_COLLECTIVE) {
+      expect(e.access, e.key).toBe('free');
+      expect(e.disabledReason, e.key).toBeUndefined();
+      // OpenRouter routes stay :free by id — the egress fortress
+      // refuses paid ids, and the registry must never name one.
+      if (e.provider === 'openrouter') expect(e.model.endsWith(':free'), e.key).toBe(true);
+    }
+    const status = modelCollectiveStatus(testEnv);
+    for (const e of status.entries) {
+      expect(e.access, e.key).toBe('free');
+      expect(e.disabled_reason, e.key).toBeNull();
+      expect(e.status, e.key).not.toBe('disabled');
+    }
+  });
+
+  it('a paid entry stands disabled even with its secret present — policy, not configuration', () => {
+    const paid: CollectiveModelEntry = {
+      key: 'paid-synthetic@test',
+      family: 'qwen3',
+      provider: 'groq',
+      model: 'synthetic/paid-model',
+      roles: ['mission'],
+      license: 'Apache 2.0',
+      requiresSecret: 'GROQ_API_KEY',
+      access: 'paid',
+      disabledReason: FREE_ONLY_RULE,
+      contextTokens: null,
+      costUsdPer1M: { in: 1, out: 1 },
+      notes: 'synthetic test entry',
+    };
+    const envWithSecret = { GROQ_API_KEY: 'present-but-must-not-matter' } as unknown as Env;
+    expect(entryConfigured(envWithSecret, paid)).toBe(false);
+    expect(entryConfigured(testEnv, paid)).toBe(false);
+    expect(entryStatus(envWithSecret, paid)).toBe('disabled');
   });
 });
 
