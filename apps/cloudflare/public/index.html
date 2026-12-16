@@ -184,6 +184,19 @@
         <canvas id="sigChat" class="sig" role="img" aria-label="Żywa linia sygnału mózgu CORE — kształt rysowany z prawdziwych danych Mission Control"></canvas>
         <div class="sig-state" id="sigChatState">Linia sygnału CORE</div>
       </div>
+    <!-- AETHER (2026-12-16): centrum dowodzenia — żywy stan AI wprost na
+         rozmowie, zamiast wycieczki po panelach. Każdy kafelek pochodzi
+         z prawdziwego endpointu tej samej aplikacji (/v1/core/status,
+         /v1/mission-control; dla sesji admina także /v1/admin/free-quota
+         i /v1/admin/guardians). Czego endpoint nie zwraca, tego kafelek
+         nie pokazuje — zero fikcyjnych wskaźników. -->
+    <div class="aether-deck" id="aetherDeck">
+      <div class="deck-head">
+        <span class="deck-title">Centrum dowodzenia</span>
+        <span class="deck-meta" id="deckMeta">stan: łączenie…</span>
+      </div>
+      <div class="deck-grid" id="deckGrid"></div>
+    </div>
     <div class="card call-hero">
       <button id="btnCall" class="call-orb-btn" aria-label="Zadzwoń do CORE — rozmowa głosowa w aplikacji">
         <svg viewBox="0 0 24 24" width="40" height="40" fill="currentColor" aria-hidden="true"><path d="M6.62 10.79c1.44 2.83 3.76 5.14 6.59 6.59l2.2-2.2c.27-.27.67-.36 1.02-.24 1.12.37 2.33.57 3.57.57.55 0 1 .45 1 1V20c0 .55-.45 1-1 1-9.39 0-17-7.61-17-17 0-.55.45-1 1-1h3.5c.55 0 1 .45 1 1 0 1.25.2 2.45.57 3.57.11.35.03.74-.25 1.02l-2.2 2.2z"/></svg>
@@ -531,6 +544,11 @@
       </div>
     </div>
     <div class="card">
+      <b>Limity darmowych dostawców — HARD STOP i dzienny budżet</b>
+      <p class="meta">Licznik strażnika darmowych limitów (D1): ile każdy dostawca zużył w bieżącym oknie minutowym i dziennym, ile zostało i kiedy okno się resetuje. Dostawca po limicie jest odcięty do resetu (stan czerwony) — degradacja idzie drabiną: podłoga Workers AI → cache → tryb regułowy → kolejka misji; płatna trasa nigdy nie włącza się sama. Dzienny budżet to rachunek z kap strażnika przy jawnych scenariuszach tokenów (docs/FREE_BUDGET.md).</p>
+      <div id="freeQuotaBox" class="meta">—</div>
+    </div>
+    <div class="card">
       <b>Optymalizator LLM — pule, limity, koszty</b>
       <p class="meta">Stan z modułu llmOptimizer: co się kończy (zużycie darmowych pul dziś), ile kosztują wywołania płatne wobec budżetu, aktywność agentów i ostatnie błędy. Router pomija pulę po osiągnięciu 90% jej dziennego limitu; cooldown (bezpiecznik) otwiera się dopiero po serii błędów infrastruktury 5xx/timeout — pojedynczy limit 429 to tylko przełączenie w obrębie tury.</p>
       <div id="llmOptimizerBox" class="meta">—</div>
@@ -675,6 +693,16 @@
       <button class="ghost" id="btnCallSend">Wyślij</button>
     </div>
   </div>
+</div>
+<!-- AETHER (2026-12-16): ceremonia — sygnatura świetlna CORE liczona na
+     GPU (WebGPU/WGSL; fallback: statyczny kadr canvas 2D). Występuje
+     tylko w dwóch momentach: start aplikacji (znak CORE: pierścień
+     i rdzeń) oraz decyzja (ukończona misja — pieczęć). Poza tym ekran
+     zostaje spokojny. Dotknięcie lub klawisz pomija ceremonię. -->
+<div id="aetherCeremony" hidden role="presentation">
+  <canvas id="aetherCanvas" aria-hidden="true"></canvas>
+  <div class="aether-label"><span>CORE</span><b>AETHER</b></div>
+  <div class="aether-skip">dotknij, aby pominąć</div>
 </div>
 <div id="voiceDock" data-state="idle" role="region" aria-label="Dok głosowy CORE">
   <button id="dockOrb" aria-label="Mów do CORE"><span class="halo"></span><span class="orb-core"></span></button>

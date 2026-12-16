@@ -624,3 +624,78 @@ GET /v1/admin/free-quota. Testy (free-quota.test.ts, 6): RPM cut-off
 + wiersz stanu, RPD z dobą pacyficzną, pacing, kapa Hydrogena przy
 wolnym oknie dostawcy oraz dowód sieciowy — wyczerpany Groq
 blokowany PRZED siecią (szpieg fetch nigdy nie wywołany).
+
+## 13. Przyrost 2026-12-16: najtańsze Muse przez OpenRouter (0.32.0)
+
+Polecenie właściciela 07:16: „i Muse najtańsze dodajcie". Żywy
+katalog OpenRouter (441 modeli, pobrany kluczem z sejfu Muse
+przez nowy konektor `custom.openrouter`) niesie rodzinę Meta
+Muse: `muse-ember-1.1:free` ($0), `muse-ember` ($0.10 wejście /
+$0.50 wyjście za 1M — najtańszy płatny Muse), `muse-glimmer-30b`
+($0.13/$0.90), `muse-spark 1.1–1.3` ($1.25/$4.25), `muse-wonder`
+($4.00/$20.00). Kontekst całej rodziny Ember/Spark/Wonder: 1M
+tokenów.
+
+Do rejestru weszły dwa najtańsze szczeble:
+
+- `muse-ember-1.1@openrouter` (access=free) — ostatnia instancja
+  czatu zgodnie z decyzją właściciela 2026-12-15 (OpenRouter
+  wyłącznie :free, wyłącznie Muse Ember, na końcu łańcucha).
+  Płaszczyzna czatu znała ten model już wcześniej
+  (core-models.ts + biała lista egress OPENROUTER_CHAT_MODELS);
+  przyrost dopisuje go do rejestru kolektywu jako ogon tabel
+  chat_fast i chat_quality, z nową rodziną wag `muse`. Test na
+  żywo kluczem z sejfu: HTTP 200, koszt $0, zadanie z monetami
+  rozwiązane poprawnie po polsku (~3,9 s). Uwaga: model jest
+  ciężki rozumowaniem (659/715 tokenów wyjścia = reasoning) —
+  mały budżet wyjścia ucina widoczną odpowiedź.
+- `muse-ember@openrouter` (access=paid) — wpis ewidencyjny
+  najtańszego płatnego Muse: stoi konstrukcyjnie wyłączony
+  zasadą free-only (disabledReason z ceną), nie występuje w
+  żadnej tabeli ról, a forteca egress i tak odrzuca identyfikatory
+  OpenRouter bez `:free`. Odblokowanie = wyraźna decyzja
+  właściciela.
+
+Polityka treningu OpenRouter bez zmian: `unknown` = traktowane
+jak `may_train` (zapora odcina wpisy Muse od danych poufnych
+i danych o ludziach). HARD STOP dostawcy (20 RPM / 50 RPD,
+src/free-quota.ts) jest per dostawca, więc oba wpisy Muse
+podpadają pod niego automatycznie. Testy: blok „Meta Muse
+najtaniej przez OpenRouter" w model-collective.test.ts (wolny
+Ember jako ogon czatu + płatny Ember wyłączony mimo obecnego
+sekretu) oraz przepisany test reguły free-only (wpis płatny może
+istnieć wyłącznie jako wyłączona ewidencja z powodem). Sekret
+OPENROUTER_API_KEY na Workerze CORE nadal czeka na wklejenie
+przez właściciela w panelu Cloudflare (sejf Muse jest
+jednokierunkowy) — po wklejeniu wpis :free ożyje bez redeployu.
+
+## 14. Rozszerzenie 2026-12-16 07:18: panel limitów, dzienny budżet, workflow wyczerpania (0.32.0)
+
+Trzy domknięcia wokół HARD STOPU z §12.4:
+
+- **Panel admina — limity użycia.** Karta „Limity darmowych
+  dostawców" w panelu admina czyta GET /v1/admin/free-quota:
+  per dostawca zużyte w oknie minutowym i dziennym, ile zostało
+  (`remaining_minute`/`remaining_day`, nowe pola statusu) i kiedy
+  reset (`resets_at` liczony serwerowo). Odcięty dostawca świeci
+  na czerwono. Tylko licznik D1 — brak danych pokazuje brak
+  danych.
+- **Dzienny budżet.** `src/free-budget.ts` liczy pulę całego
+  kolektywu z kap strażnika i puli neuronów, przy trzech jawnych
+  scenariuszach tokenów na zapytanie i — gdy licznik ma dane —
+  zmierzonej średniej tokenów wejścia. Pełen rachunek z liczbami:
+  docs/FREE_BUDGET.md; panel pokazuje linię „dzienny budżet ≈ X
+  zapytań / ≈ Y tokenów" (scenariusz średni) z zakresem scenariuszy.
+- **Workflow wyczerpania jako polityka** (`src/quota-degradation.ts`):
+  drabina podłoga Workers AI → cache → tryb regułowy → kolejka
+  misji → rekord incydentu. Misja niekrytyczna odrzucona przez
+  budżet neuronów podłogi wraca do kolejki ze znacznikiem
+  `deferred_quota_exhausted` (wznowienie: północ UTC) zamiast
+  błędu — QuotaDeferralError w missions.ts, bez rekordu Failure
+  Memory i bez spalonej próby; kroki krytyczne zachowują uczciwą
+  blokadę. Bramka w runChatTurn zabrania płatnego fallbacku
+  llmOptimizer, gdy którykolwiek strzeżony dostawca jest odcięty
+  kwotą: wyczerpanie darmowej puli nigdy nie wydaje pieniędzy.
+  Test: test/quota-degradation.test.ts (symulowane wyczerpanie
+  wszystkich dostawców → czat w trybie regułowym, misja w
+  kolejce, zero wywołań płatnych).

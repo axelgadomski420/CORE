@@ -775,3 +775,94 @@ body[data-font="large"] input, body[data-font="large"] select, body[data-font="l
 body[data-motion="reduced"] *, body[data-motion="reduced"] *::before, body[data-motion="reduced"] *::after { transition: none !important; animation: none !important; }
 body[data-motion-mode="on"] { font-size: 18px; }
 body[data-motion-mode="on"] button, body[data-motion-mode="on"] input, body[data-motion-mode="on"] select { min-height: 72px; }
+
+/* ================================================================
+ * AETHER (2026-12-16): warstwa „systemu operacyjnego AI" na żywym
+ * motywie LUMEN — bez nowej palety: akcentem zostaje indygo rejestru
+ * (--acc), tekst bez zmian (kontrast >= 4.5:1), a głębia powstaje
+ * z warstw światła i szkła, nie z dodatkowych kolorów.
+ *  - deck centrum dowodzenia: szkło + hairline, liczby tabelaryczne;
+ *  - ceremonia: pełnoekranowa sygnatura świetlna (WebGPU w app.js),
+ *    tylko start i decyzja — poza tym spokój;
+ *  - wejście widoku: jeden krótki ruch (zanik + uniesienie 6 px),
+ *    wyłącznie przy braku preferencji zredukowanego ruchu.
+ * ================================================================ */
+@media (prefers-reduced-motion: no-preference) {
+  .view.on { animation: aether-view-in 0.22s ease-out; }
+}
+@keyframes aether-view-in {
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 1; transform: none; }
+}
+
+/* ---- centrum dowodzenia (deck na czacie) ---- */
+.aether-deck {
+  margin: 0 0 12px;
+  padding: 12px 14px 6px;
+  border: 1px solid var(--edge);
+  border-radius: 14px;
+  background:
+    linear-gradient(180deg, var(--glass-hi), var(--glass-lo)),
+    var(--panel);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04), 0 10px 30px rgba(0, 0, 0, 0.25);
+}
+.deck-head {
+  display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap;
+  padding-bottom: 8px; border-bottom: 1px solid var(--edge);
+}
+.deck-title {
+  font-size: 12.5px; font-weight: 700; letter-spacing: 0.16em;
+  text-transform: uppercase; color: var(--light);
+}
+.deck-meta { margin-left: auto; font-size: 12.5px; color: var(--mut); font-variant-numeric: tabular-nums; }
+.deck-grid {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(148px, 1fr));
+  gap: 10px; margin: 10px 0 4px;
+}
+.deck-tile {
+  background: linear-gradient(180deg, var(--glass-hi), transparent), var(--panel2);
+  border: 1px solid var(--edge); border-radius: 10px;
+  padding: 10px 14px 12px; min-height: 64px;
+}
+.deck-tile .k {
+  display: block; font-size: 11.5px; letter-spacing: 0.1em;
+  text-transform: uppercase; color: var(--mut); margin-bottom: 3px;
+}
+.deck-tile .v { display: block; font-size: 16.5px; font-weight: 650; color: var(--txt); font-variant-numeric: tabular-nums; overflow-wrap: break-word; }
+.deck-tile .s { display: block; font-size: 12.5px; color: var(--mut); margin-top: 1px; }
+/* Alert idzie zmienną --warn: ciemny bursztyn w jasnym motywie,
+ * jasny w ciemnym — kontrast trzyma się w obu (lekcja ze zrzutów). */
+.deck-tile.alert { box-shadow: inset 0 0 0 1px var(--warn); }
+.deck-tile.alert .v { color: var(--warn); }
+.deck-empty { background: var(--panel); padding: 12px 14px; color: var(--mut); font-size: 14px; }
+@media (max-width: 560px) {
+  .deck-grid { grid-template-columns: repeat(auto-fit, minmax(128px, 1fr)); }
+  .deck-tile .v { font-size: 15.5px; }
+}
+
+/* ---- ceremonia startu / decyzji ---- */
+#aetherCeremony {
+  position: fixed; inset: 0; z-index: 70;
+  background:
+    radial-gradient(90% 520px at 50% 38%, rgba(165, 160, 255, 0.13), rgba(11, 14, 19, 0) 70%),
+    var(--bg);
+  display: flex; align-items: center; justify-content: center;
+  opacity: 1; transition: opacity 0.45s ease;
+  cursor: pointer;
+}
+#aetherCeremony[hidden] { display: none; }
+#aetherCeremony.out { opacity: 0; pointer-events: none; }
+#aetherCanvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+.aether-label {
+  position: relative; text-align: center; pointer-events: none;
+  color: var(--txt);
+}
+.aether-label span { display: block; font-size: 15px; letter-spacing: 0.5em; color: var(--mut); }
+.aether-label b { display: block; font-size: 34px; font-weight: 700; letter-spacing: 0.34em; color: var(--light); text-shadow: 0 0 22px var(--glow); margin-top: 4px; }
+.aether-skip {
+  position: absolute; bottom: 26px; left: 0; right: 0; text-align: center;
+  font-size: 13px; color: var(--mut); pointer-events: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  #aetherCeremony { transition: none; }
+}

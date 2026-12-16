@@ -1,0 +1,60 @@
+CORE AETHER 0.32.0 — centrum dowodzenia i ceremonia sygnatury na produkcyjnym froncie CORE
+
+Decyzja właściciela 2026-12-16 07:22 („zrób ten wygląd") po audycie CORE NEXUS.
+Przyrost wyłącznie frontendowy: apps/cloudflare/public/ + regeneracja
+src/public-assets.ts + test bramki. Zero zmian w API, egress, autoryzacji,
+bezpiecznikach i sekretach. Kolory wyłącznie z rejestru tożsamości CORE
+(indygo #3d348b / #a5a0ff przez istniejące tokeny motywu LUMEN) — bez ogólnego
+fioletu pakietu UI i bez dublowania silnika motywów.
+
+Co powstało:
+1. CENTRUM DOWODZENIA (deck na czacie) — rozmowa zostaje główną powierzchnią,
+   a żywy stan AI siada nad nią jako zwarty pasek szkła z kafelkami wyłącznie
+   z prawdziwych endpointów tej samej aplikacji: model czatu i tryb mózgu
+   z obwodów (/v1/core/status), misje w toku i kolejka, zatwierdzenia, zapora
+   wyjść 24 h, minuty, neurony dnia i poziom budżetu zapisów D1
+   (/v1/mission-control). Dla sesji admina dochodzą kafelki darmowych limitów
+   (/v1/admin/free-quota) i strażników „błąd raz" (/v1/admin/guardians) —
+   tylko gdy endpoint zwróci 200. Czego endpoint nie daje, kafelek nie
+   pokazuje: zero fikcyjnych wskaźników. Odświeżanie przy wejściu w widok,
+   powrocie do karty i dotknięciu decka (bez pollingu w tle, zgodnie
+   z ekonomią zapytań CF-9).
+2. CEREMONIA AETHER — sygnatura świetlna liczona na GPU: WGSL compute
+   (sprężyna do kształtu, tłumienie, migotanie) + render z additive
+   blending, adaptacja modułu zweryfikowanego w warsztacie Nakładki
+   Jednego UI (uniform 64 B, stride cząstki 32 B). Kształty CORE: start
+   aplikacji = pierścień + gęsty rdzeń + orbita; decyzja (ukończona misja,
+   ten sam moment co istniejąca konstelacja findings) = pieczęć z ptaszkiem.
+   Poza tymi dwoma momentami ekran zostaje spokojny. Poziomy cząstek
+   16000/8000/3000 z auto-degradacją przy spadku FPS; kolor czytany z tokenu
+   --acc bieżącego motywu (indygo rejestru w obu wariantach). Fallback:
+   brak WebGPU = ten sam kształt jako statyczny kadr canvas 2D;
+   prefers-reduced-motion = jedna uformowana klatka bez animacji.
+   Ceremonia pomijalna (dotyk/klawisz), raz na ładowanie strony.
+3. WARSTWA WIZUALNA — szkło i hairline'y decka, liczby tabelaryczne,
+   jedno wejście widoku (zanik + uniesienie 6 px, tylko bez preferencji
+   zredukowanego ruchu), alert kafelka zmienną --warn (kontrast w jasnym
+   i ciemnym motywie — poprawka po bramce zrzutów).
+
+Bramki i weryfikacja:
+- Bramka uruchomienia (test/launch-gate.test.ts): parsowanie serwowanego
+  JS + identyczność osadzonych assetów + nowe asercje AETHER (obecność
+  decka/ceremonii, punkty wejścia WGSL cs/vs/fs, zbilansowane klamry
+  shaderów).
+- Bramka zrzutów PRZED deployem: lokalny podgląd 1:1 z public/ przy
+  stubach o prawdziwych kształtach odpowiedzi API, headless Chromium —
+  8 zrzutów obejrzanych (ceremonia jasna/ciemna, pieczęć, deck
+  desktop/mobile, jasny/ciemny), zero błędów konsoli; trzy wady znalezione
+  na zrzutach i naprawione przed wdrożeniem (pusta szara komórka siatki,
+  łamanie wartości w połowie słowa, kontrast alertu w jasnym motywie).
+- Pełna suita zielona; /healthz po deployu raportuje 0.32.0-aether.
+
+Świadomie poza zakresem: backend i kontrakt API bez zmian; widoki poza
+czatem bez przebudowy (Mission Control i panel admina już pokazują te same
+dane w pełnej formie); finalny werdykt o wyglądzie należy do właściciela
+na żywej wersji — UI nie jest nazywane finalnym.
+
+Uwaga o zakresie pusha: delta obejmuje także wcześniej zbudowane lokalnie,
+dotąd niewysłane zmiany rejestru kolektywu (Muse przez OpenRouter, limity
+panelu admina, docs/FREE_BUDGET.md) — zweryfikowane tą samą pełną suitą
+przed wysyłką, jako jeden spójny stan drzewa.

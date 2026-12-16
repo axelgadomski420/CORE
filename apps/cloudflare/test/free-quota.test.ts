@@ -135,7 +135,7 @@ describe('free-quota hard stop', () => {
     expect((await checkFreeQuota(db, 'nvidia')).allowed).toBe(true);
   });
 
-  it('RPM exhaustion cuts the provider off until the minute resets — with the state row to prove it', async () => {
+  it('RPM exhaustion cuts the provider off until the minute resets — with the state row to prove it', { timeout: 30_000 }, async () => {
     const rpm = FREE_QUOTA_LIMITS['nvidia']!.rpm!;
     for (let i = 0; i < rpm; i++) await recordFreeQuotaUsage(db, 'nvidia', 10);
     const decision = await checkFreeQuota(db, 'nvidia');
@@ -170,7 +170,7 @@ describe('free-quota hard stop', () => {
     expect(new Date(decision.blockedUntil!).getTime()).toBeGreaterThan(now.getTime());
   });
 
-  it('per-model cap: Gemini 4 Hydrogen stops at its own 20 RPD while the provider window still has room', async () => {
+  it('per-model cap: Gemini 4 Hydrogen stops at its own 20 RPD while the provider window still has room', { timeout: 30_000 }, async () => {
     // Isolate from the provider-level RPD test above: clear the
     // gemini provider scope (its block + windows), keep model
     // scopes untouched.

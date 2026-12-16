@@ -244,6 +244,15 @@ export interface ProviderQuotaStatus {
   limits: FreeQuotaLimits;
   calls_last_minute: number;
   calls_today: number;
+  /** Calls left in the current minute window (null = no RPM cap). */
+  remaining_minute: number | null;
+  /** Calls left in the current day window (null = no RPD cap). */
+  remaining_day: number | null;
+  /** When the binding window next resets (ISO): the active block's
+   * end when cut off, else the day-window rollover when an RPD cap
+   * exists, else the next minute boundary. The admin panel shows
+   * this as "reset o …" — computed here so the panel never guesses. */
+  resets_at: string;
   blocked_until: string | null;
   block_reason: string | null;
 }
@@ -258,12 +267,19 @@ export async function freeQuotaStatus(db: D1Database, now: Date = new Date()): P
       .bind(provider)
       .first<{ blocked_until: string | null; block_reason: string | null }>()
       .catch(() => null);
+    const callsMinute = await windowCalls(db, provider, 'minute', minuteKey(now));
+    const callsDay = await windowCalls(db, provider, 'day', dayKey(now, limits.dayTz));
+    const blockedUntil = state?.blocked_until ?? null;
+    const nextMinute = new Date(Math.floor(now.getTime() / 60_000) * 60_000 + 60_000).toISOString();
     out.push({
       provider,
       limits,
-      calls_last_minute: await windowCalls(db, provider, 'minute', minuteKey(now)),
-      calls_today: await windowCalls(db, provider, 'day', dayKey(now, limits.dayTz)),
-      blocked_until: state?.blocked_until ?? null,
+      calls_last_minute: callsMinute,
+      calls_today: callsDay,
+      remaining_minute: limits.rpm === null ? null : Math.max(0, limits.rpm - callsMinute),
+      remaining_day: limits.rpd === null ? null : Math.max(0, limits.rpd - callsDay),
+      resets_at: blockedUntil && new Date(blockedUntil).getTime() > now.getTime() ? blockedUntil : limits.rpd !== null ? nextDayStartUtc(now, limits.dayTz).toISOString() : nextMinute,
+      blocked_until: blockedUntil,
       block_reason: state?.block_reason ?? null,
     });
   }

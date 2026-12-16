@@ -25,6 +25,23 @@ import {
   strategyKeyFor,
 } from './learning.js';
 import { checkGuardians } from './error-once.js';
+import { isQuotaDeferrableBlock, nextUtcMidnight, recordQuotaExhaustionIncident } from './quota-degradation.js';
+
+/** Workflow wyczerpania, szczebel (c) (właściciel 2026-12-16,
+ * src/quota-degradation.ts): thrown by a model step when the
+ * Workers AI floor refused on its neuron budget and the step is
+ * NOT critical. runStepAttempt catches it and parks the mission
+ * back in the queue until the neuron day resets — the mission
+ * waits for quota weather instead of dying of it. Critical steps
+ * never throw it: their refusal stays an honest blocked finding. */
+export class QuotaDeferralError extends Error {
+  readonly resumeAt: string;
+  constructor(resumeAt: string) {
+    super(`quota_deferred: the Workers AI neuron budget is exhausted; the mission waits in the queue until the window resets at ${resumeAt}`);
+    this.name = 'QuotaDeferralError';
+    this.resumeAt = resumeAt;
+  }
+}
 import { runModelStep } from './models.js';
 import { actionClassOf, autonomyGate, getAutonomyLevel, killSwitchEngaged } from './reliability.js';
 import {
@@ -744,6 +761,15 @@ async function executeModelStep(
     });
   }
   if (result.status === 'blocked') {
+    // Workflow wyczerpania, szczebel (c): the floor's neuron
+    // budget refusal is quota weather, cured by the day reset —
+    // a NON-critical step defers the whole mission to the queue
+    // (QuotaDeferralError, handled in runStepAttempt) instead of
+    // completing with a blocked finding that buries the work.
+    // Critical steps keep the honest blocked output below.
+    if (isQuotaDeferrableBlock(result.error) && !criticalStep) {
+      throw new QuotaDeferralError(nextUtcMidnight());
+    }
     return { model_blocked: true, reason: result.error, provider: result.provider, model: result.model, tier };
   }
   if (result.status === 'failed') {
@@ -1299,6 +1325,35 @@ async function runStepAttempt(env: Env, mission: MissionRow, step: MissionStepRo
     return 'advanced';
   } catch (e) {
     const message = e instanceof Error ? e.message : String(e);
+    // Workflow wyczerpania, szczebel (c)+(d) (właściciel
+    // 2026-12-16): a quota deferral is NOT a failure — no Failure
+    // Memory record, no attempt burned. The step returns to
+    // queued with its attempt count restored, the mission waits
+    // in queued under the deferral marker (any later advance
+    // resumes it once the window has reset), an audit entry and
+    // the deduped budget_pressure incident carry the evidence,
+    // and the driver stops here ('blocked' outcome) instead of
+    // spinning against the same wall.
+    if (e instanceof QuotaDeferralError) {
+      const marker = `deferred_quota_exhausted:reset_at=${e.resumeAt}`;
+      await setStep(db, step.id, { status: 'queued', attempts: step.attempts, error: marker, finished_at: null });
+      await setMission(db, mission.id, { status: 'queued', error: marker });
+      await appendAudit(db, {
+        organizationId: mission.organization_id,
+        actorType: 'system',
+        action: 'mission.deferred_quota_exhaustion',
+        entityType: 'mission',
+        entityId: mission.id,
+        metadata: { step_key: step.step_key, agent_id: step.agent_id, resume_at: e.resumeAt },
+      }).catch(() => undefined);
+      await recordQuotaExhaustionIncident(db, {
+        organizationId: mission.organization_id,
+        exhaustedProviders: ['workers-ai'],
+        detectedVia: 'mission_executor',
+        taskId: mission.id,
+      }).catch(() => undefined);
+      return 'blocked';
+    }
     // CF-7 needs_reconciliation (PCAFE pattern, design §4.6 pkt 3):
     // an ambiguous provider outcome — the action may or may not have
     // happened upstream — is NEVER retried blindly. Step and mission

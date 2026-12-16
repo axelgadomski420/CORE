@@ -1173,9 +1173,54 @@ function applyContrast() {
 
 
 // ------------------------------------------------------------ admin (CF-16)
+// Limity darmowych dostawców (rozszerzenie 2026-12-16): zużycie z
+// licznika D1 strażnika (GET /v1/admin/free-quota) — zużyte /
+// zostało / reset per dostawca, czerwony stan przy odcięciu, pod
+// spodem rachunek dziennego budżetu i stan workflow wyczerpania.
+// Tylko realne dane z endpointu; brak odpowiedzi = brak danych,
+// nie wymyślone zero.
+function refreshFreeQuota() {
+  api('/v1/admin/free-quota').then(function (r) {
+    var box = $('freeQuotaBox');
+    if (!box) return;
+    if (r.status !== 200) { box.textContent = 'Brak danych — sprawdź klucz API.'; return; }
+    var d = r.body;
+    var html = '';
+    (d.providers || []).forEach(function (p) {
+      var cut = p.blocked_until && new Date(p.blocked_until).getTime() > Date.now();
+      var lim = p.limits || {};
+      var parts = [];
+      if (lim.rpm !== null && lim.rpm !== undefined) parts.push('minuta: ' + p.calls_last_minute + '/' + lim.rpm + ' (zostało ' + p.remaining_minute + ')');
+      if (lim.rpd !== null && lim.rpd !== undefined) parts.push('doba: ' + p.calls_today + '/' + lim.rpd + ' (zostało ' + p.remaining_day + ')');
+      if (parts.length === 0) parts.push('dziś: ' + p.calls_today + ' wywołań');
+      parts.push('reset: ' + String(p.resets_at || '').replace('T', ' ').slice(0, 16) + ' UTC');
+      var state = cut ? '<b style="color:var(--bad)">ODCIĘTY do resetu</b>' : '<b>w limicie</b>';
+      html += '<div class="kv"><span>' + esc(p.provider) + ' · ' + parts.join(' · ') + '</span>' + state + '</div>';
+    });
+    var b = d.daily_budget;
+    if (b) {
+      var mid = (b.totals || []).filter(function (t) { return t.scenario === 'mid'; })[0];
+      var low = (b.totals || []).filter(function (t) { return t.scenario === 'low'; })[0];
+      var high = (b.totals || []).filter(function (t) { return t.scenario === 'high'; })[0];
+      if (mid) html += kv('Dzienny budżet kolektywu', '≈ ' + mid.requests.toLocaleString('pl-PL') + ' zapytań / ≈ ' + mid.tokens.toLocaleString('pl-PL') + ' tokenów (scenariusz średni)' + (low && high ? ' · zakres: ' + low.tokens.toLocaleString('pl-PL') + '–' + high.tokens.toLocaleString('pl-PL') + ' tokenów' : ''));
+      html += kv('Średnia zmierzona (licznik D1)', b.measured_avg_input_tokens_per_call !== null && b.measured_avg_input_tokens_per_call !== undefined ? b.measured_avg_input_tokens_per_call + ' tokenów wejścia na wywołanie (ostatnie 7 dób)' : 'brak danych — budżet liczony wyłącznie scenariuszami');
+    }
+    var g = d.degradation;
+    if (g) {
+      if (g.any_exhausted) {
+        html += '<div class="kv"><span>workflow wyczerpania: aktywny · odcięci: ' + (g.exhausted || []).map(function (e) { return esc(e.provider); }).join(', ') + ' · najbliższy reset: ' + esc(String(g.next_reset_at || '').replace('T', ' ').slice(0, 16)) + ' UTC · misje w kolejce do resetu: ' + (g.deferred_missions || 0) + '</span><b style="color:var(--bad)">degradacja</b></div>';
+      } else {
+        html += kv('Workflow wyczerpania', 'nieaktywny · misje w kolejce do resetu: ' + (g.deferred_missions || 0) + ' · drabina: podłoga Workers AI → cache → reguły → kolejka misji (płatna trasa nigdy sama)');
+      }
+    }
+    box.innerHTML = html || '<div class="empty">Brak danych licznika.</div>';
+  });
+}
+
 function refreshAdmin() {
   refreshVoiceProfile();
   refreshReliability();
+  refreshFreeQuota();
   api('/v1/admin/llm-optimizer').then(function (r) {
     var box = $('llmOptimizerBox');
     if (!box) return;
@@ -2348,3 +2393,371 @@ if ($('themeFontChk')) $('themeFontChk').addEventListener('change', function () 
 if ($('themeMotionChk')) $('themeMotionChk').addEventListener('change', function () { putTheme({ motion: $('themeMotionChk').checked ? 'reduced' : 'full' }); });
 if ($('themeMotionModeChk')) $('themeMotionModeChk').addEventListener('change', function () { putTheme({ motion_mode: $('themeMotionModeChk').checked }); });
 loadTheme();
+
+
+// ---------------------------------------------------------- AETHER (2026-12-16)
+// Centrum dowodzenia na czacie + ceremonia sygnatury świetlnej.
+// Zakres: wyłącznie warstwa prezentacji. Deck czyta te same prawdziwe
+// endpointy, z których korzystają Mission Control i panel admina;
+// ceremonia to WebGPU/WGSL z fallbackiem canvas 2D (statyczny kadr).
+// Żadnych nowych wywołań zapisu, żadnych fikcyjnych wskaźników.
+
+// ---- deck: żywy stan AI ----
+function aetherTile(k, v, s, alert) {
+  return '<div class="deck-tile' + (alert ? ' alert' : '') + '"><span class="k">' + esc(k) + '</span>' +
+    '<span class="v">' + esc(v) + '</span>' + (s ? '<span class="s">' + esc(s) + '</span>' : '') + '</div>';
+}
+var AETHER_BRAIN_LABELS = { full: 'pełna moc', degraded: 'zdegradowany', rules_only: 'tylko reguły', off: 'tryb ręczny' };
+var AETHER_GOV_LABELS = { ok: 'w normie', warn_70: '70% puli', alert_90: '90% puli', exhausted: 'pula wyczerpana' };
+function refreshAetherDeck() {
+  var grid = $('deckGrid'); if (!grid) return;
+  if (!key()) { grid.innerHTML = '<div class="deck-empty">Brak klucza sesji — zaloguj się, aby zobaczyć żywy stan CORE.</div>'; return; }
+  Promise.all([api('/v1/core/status'), api('/v1/mission-control')]).then(function (rs) {
+    var st = rs[0], mc = rs[1];
+    var tiles = [];
+    // Model czatu: najpierw lustro pigułki (model, który realnie
+    // odpowiedział w ostatniej turze), potem głowa łańcucha ze statusu.
+    var pillTxt = ($('providerPill').textContent || '').replace(/^model:\s*/, '').trim();
+    if (st.status === 200 && st.body.providers) {
+      var head = null, configured = 0;
+      st.body.providers.forEach(function (p) { if (p.status !== 'unconfigured') { configured++; if (!head) head = p; } });
+      if (pillTxt && pillTxt !== '—') tiles.push(aetherTile('Odpowiada', pillTxt, head ? 'łańcuch: ' + head.provider + '/' + head.model : ''));
+      else if (head) tiles.push(aetherTile('Model czatu', head.provider + '/' + head.model, 'skonfigurowanych w łańcuchu: ' + configured));
+    }
+    if (st.status === 200 && st.body.failsafe) {
+      var mode = st.body.failsafe.brain_mode || 'full';
+      var circuits = st.body.failsafe.circuits || [];
+      var open = circuits.filter(function (c) { return (c.state || c.circuit_state) === 'open'; }).length;
+      tiles.push(aetherTile('Tryb mózgu', AETHER_BRAIN_LABELS[mode] || mode, 'obwody otwarte: ' + open + ' z ' + circuits.length, mode !== 'full' || open > 0));
+    }
+    if (mc.status === 200) {
+      var d = mc.body, by = d.pyramid.missions_by_status || {};
+      tiles.push(aetherTile('Misje w toku', String(d.pyramid.missions_in_progress), 'kolejka: ' + (by.queued || 0) + ' · ukończone: ' + (by.done || 0)));
+      tiles.push(aetherTile('Do zatwierdzenia', String(d.core.pending_approvals), 'kroki misji: ' + d.pyramid.steps_waiting_approval, d.core.pending_approvals > 0));
+      tiles.push(aetherTile('Zapora wyjść (24 h)', d.fortress.blocked + ' zablokowanych', 'dozwolone/ukończone: ' + ((d.fortress.by_outcome.authorized || 0) + (d.fortress.by_outcome.completed || 0)), d.fortress.blocked > 0));
+      tiles.push(aetherTile('Minuty', d.core.minutes.remaining + ' / ' + d.core.minutes.limit, 'agenci aktywni: ' + d.core.agents_active));
+      var tiers = (d.budgets.neurons && d.budgets.neurons.tiers) || [];
+      if (tiers.length) {
+        var used = 0, budget = 0;
+        tiers.forEach(function (t) { used += (t.used_neurons + t.reserved_neurons); budget += t.budget_neurons; });
+        tiles.push(aetherTile('Neurony dziś', used + ' / ' + budget, 'dzień: ' + d.budgets.neurons.day));
+      }
+      var dw = d.budgets.d1_writes;
+      if (dw && dw.writes !== undefined) {
+        tiles.push(aetherTile('Zapisy D1', dw.writes + ' / ' + dw.limit, 'poziom: ' + (AETHER_GOV_LABELS[dw.level] || dw.level), dw.level === 'alert_90' || dw.level === 'exhausted'));
+      }
+      $('deckMeta').textContent = 'stan: ' + String(d.generated_at || '').replace('T', ' ').slice(0, 19) + ' UTC · dotknij, aby odświeżyć';
+    }
+    grid.innerHTML = tiles.length ? tiles.join('') : '<div class="deck-empty">Brak danych stanu — endpointy nie zwróciły jeszcze wyników.</div>';
+    // Kafelki admina: tylko gdy sesja jest adminem i endpoint odpowie 200.
+    if (state.isAdmin) {
+      api('/v1/admin/free-quota').then(function (r) {
+        if (r.status !== 200) return;
+        var ex = (r.body.degradation && r.body.degradation.exhausted) || [];
+        var extra = aetherTile('Darmowe limity', ex.length ? 'odcięci: ' + ex.map(function (e) { return e.provider; }).join(', ') : 'wszyscy dostawcy w limicie',
+          'misje w kolejce do resetu: ' + ((r.body.degradation && r.body.degradation.deferred_missions) || 0), ex.length > 0);
+        api('/v1/admin/guardians').then(function (g) {
+          if (g.status === 200) {
+            var active = (g.body.guardians || []).filter(function (x) { return x.status === 'active'; }).length;
+            extra += aetherTile('Strażnicy „błąd raz”', active + ' aktywnych', 'zdejmuje tylko człowiek');
+          }
+          grid.innerHTML += extra;
+        });
+      });
+    }
+  }).catch(function () { /* deck zostaje przy poprzednim stanie */ });
+}
+if ($('aetherDeck')) $('aetherDeck').addEventListener('click', refreshAetherDeck);
+var _aetherShowView = showView;
+showView = function (name) {
+  _aetherShowView(name);
+  if (name === 'chat') { refreshAetherDeck(); aetherMaybeStart(); }
+};
+document.addEventListener('visibilitychange', function () {
+  if (!document.hidden && $('view-chat').classList.contains('on')) refreshAetherDeck();
+});
+
+// ---- ceremonia: sygnatura świetlna (WebGPU/WGSL + fallback 2D) ----
+// Adaptacja modułu zweryfikowanego w warsztacie Nakładki Jednego UI
+// (ten sam układ uniformów 64 B i stride cząstki 32 B). Kształty CORE:
+// 'core' = pierścień + gęsty rdzeń + orbita (start aplikacji);
+// 'seal' = pierścień + ptaszek (decyzja: ukończona misja).
+var AETHER_MAX = 20000;
+var AETHER_TIERS = [16000, 8000, 3000];
+var aether = { ready: false, failed: false, tier: 1, count: 8000, raf: 0, playing: false,
+  startT: 0, lastT: 0, dur: 3000, frames: 0, ft: 0, started: false, lastSeal: 0,
+  params: { calm: 0.45, bright: 0.95, size: 3.2, r: 0.647, g: 0.627, b: 1.0 } };
+var aetherGpu = null;
+
+var AETHER_COMPUTE_WGSL = [
+  'struct U { dt: f32, time: f32, count: u32, snap: f32, calm: f32, bright: f32, size: f32, w: f32, h: f32, pad0: f32, pad1: f32, pad2: f32, color: vec3f, pad3: f32 }',
+  'struct P { pos: vec2f, vel: vec2f, tgt: vec2f, seed: f32, sz: f32 }',
+  '@group(0) @binding(0) var<uniform> u: U;',
+  '@group(0) @binding(1) var<storage, read_write> ps: array<P>;',
+  '@compute @workgroup_size(128)',
+  'fn cs(@builtin(global_invocation_id) gid: vec3u) {',
+  '  let i = gid.x;',
+  '  if (i >= u.count) { return; }',
+  '  var p = ps[i];',
+  '  if (u.snap > 0.5) { p.pos = p.tgt; p.vel = vec2f(0.0, 0.0); ps[i] = p; return; }',
+  '  let dt = min(u.dt, 0.05);',
+  '  let k = mix(30.0, 9.0, u.calm);',
+  '  let damp = exp(-dt * mix(2.0, 4.2, u.calm));',
+  '  var f = (p.tgt - p.pos) * k;',
+  '  let shim = (1.0 - u.calm * 0.75) * 26.0;',
+  '  let ph = p.seed * 39.7;',
+  '  f += vec2f(sin(u.time * 1.7 + ph), cos(u.time * 1.3 + ph * 1.7)) * shim;',
+  '  p.vel = (p.vel + f * dt) * damp;',
+  '  p.pos = p.pos + p.vel * dt;',
+  '  ps[i] = p;',
+  '}'
+].join('\n');
+
+var AETHER_RENDER_WGSL = [
+  'struct U { dt: f32, time: f32, count: u32, snap: f32, calm: f32, bright: f32, size: f32, w: f32, h: f32, pad0: f32, pad1: f32, pad2: f32, color: vec3f, pad3: f32 }',
+  'struct P { pos: vec2f, vel: vec2f, tgt: vec2f, seed: f32, sz: f32 }',
+  '@group(0) @binding(0) var<uniform> u: U;',
+  '@group(0) @binding(2) var<storage, read> psR: array<P>;',
+  'struct VOut { @builtin(position) clip: vec4f, @location(0) uv: vec2f, @location(1) tw: f32 }',
+  '@vertex',
+  'fn vs(@builtin(instance_index) idx: u32, @builtin(vertex_index) vi: u32) -> VOut {',
+  '  let p = psR[idx];',
+  '  var corners = array<vec2f, 6>(vec2f(-1.0, -1.0), vec2f(1.0, -1.0), vec2f(-1.0, 1.0), vec2f(-1.0, 1.0), vec2f(1.0, -1.0), vec2f(1.0, 1.0));',
+  '  let c = corners[vi];',
+  '  let px = p.pos + c * (u.size * p.sz);',
+  '  var o: VOut;',
+  '  o.clip = vec4f(px.x / u.w * 2.0 - 1.0, 1.0 - px.y / u.h * 2.0, 0.0, 1.0);',
+  '  o.uv = c;',
+  '  o.tw = 0.75 + 0.25 * sin(u.time * 2.2 + p.seed * 43.0);',
+  '  return o;',
+  '}',
+  '@fragment',
+  'fn fs(in: VOut) -> @location(0) vec4f {',
+  '  let d = length(in.uv);',
+  '  let a = pow(max(0.0, 1.0 - d), 2.0) * u.bright * in.tw;',
+  '  return vec4f(u.color * a, a);',
+  '}'
+].join('\n');
+
+function aetherAccent() {
+  var raw = getComputedStyle(document.documentElement).getPropertyValue('--acc').trim();
+  var m = raw.match(/^#([0-9a-f]{6})$/i);
+  if (m) {
+    aether.params.r = parseInt(m[1].substr(0, 2), 16) / 255;
+    aether.params.g = parseInt(m[1].substr(2, 2), 16) / 255;
+    aether.params.b = parseInt(m[1].substr(4, 2), 16) / 255;
+    return raw;
+  }
+  var rgb = raw.match(/(\d+)[,\s]+(\d+)[,\s]+(\d+)/);
+  if (rgb) {
+    aether.params.r = rgb[1] / 255; aether.params.g = rgb[2] / 255; aether.params.b = rgb[3] / 255;
+    return 'rgb(' + rgb[1] + ',' + rgb[2] + ',' + rgb[3] + ')';
+  }
+  return '#a5a0ff';
+}
+function aetherShapePoints(shape, w, h, n) {
+  var pts = [], cx = w / 2, cy = h / 2, i, a, t;
+  if (shape === 'seal') {
+    var R2 = Math.min(w, h) * 0.30;
+    for (i = 0; i < n; i++) {
+      if (Math.random() < 0.62) { a = Math.random() * Math.PI * 2; var r2 = R2 * (0.93 + Math.random() * 0.14); pts.push([cx + Math.cos(a) * r2, cy + Math.sin(a) * r2]); }
+      else {
+        var seg = [[-0.48, 0.02], [-0.14, 0.38], [0.56, -0.42]], s = Math.random() < 0.4 ? 0 : 1;
+        t = Math.random();
+        pts.push([cx + (seg[s][0] + (seg[s + 1][0] - seg[s][0]) * t) * R2 + (Math.random() - 0.5) * 3,
+                  cy + (seg[s][1] + (seg[s + 1][1] - seg[s][1]) * t) * R2 + (Math.random() - 0.5) * 3]);
+      }
+    }
+    return pts;
+  }
+  // 'core': pierścień + gęsty rdzeń + cienka orbita
+  var R = Math.min(w, h) * 0.27;
+  for (i = 0; i < n; i++) {
+    var pick = Math.random();
+    if (pick < 0.52) { a = Math.random() * Math.PI * 2; var rr = R * (0.92 + Math.random() * 0.16); pts.push([cx + Math.cos(a) * rr, cy + Math.sin(a) * rr]); }
+    else if (pick < 0.82) { a = Math.random() * Math.PI * 2; var cr = Math.sqrt(Math.random()) * R * 0.34; pts.push([cx + Math.cos(a) * cr, cy + Math.sin(a) * cr]); }
+    else { a = Math.random() * Math.PI * 2; var or2 = R * 1.5 * (0.97 + Math.random() * 0.06); pts.push([cx + Math.cos(a) * or2, cy + Math.sin(a) * or2 * 0.92]); }
+  }
+  return pts;
+}
+function aetherWriteUniforms(dt, time, snap) {
+  if (!aetherGpu) return;
+  var cv = $('aetherCanvas');
+  var buf = new ArrayBuffer(64), dv = new DataView(buf);
+  dv.setFloat32(0, dt, true); dv.setFloat32(4, time, true);
+  dv.setUint32(8, aether.count, true); dv.setFloat32(12, snap, true);
+  dv.setFloat32(16, aether.params.calm, true); dv.setFloat32(20, aether.params.bright, true);
+  dv.setFloat32(24, aether.params.size, true);
+  dv.setFloat32(28, cv.width, true); dv.setFloat32(32, cv.height, true);
+  dv.setFloat32(48, aether.params.r, true); dv.setFloat32(52, aether.params.g, true); dv.setFloat32(56, aether.params.b, true);
+  aetherGpu.device.queue.writeBuffer(aetherGpu.uBuf, 0, buf);
+}
+function aetherFrame(dt, time, snap) {
+  var dev = aetherGpu.device;
+  aetherWriteUniforms(dt, time, snap);
+  var enc = dev.createCommandEncoder();
+  var cp = enc.beginComputePass();
+  cp.setPipeline(aetherGpu.cPipe); cp.setBindGroup(0, aetherGpu.bind);
+  cp.dispatchWorkgroups(Math.ceil(aether.count / 128)); cp.end();
+  var rp = enc.beginRenderPass({ colorAttachments: [{
+    view: aetherGpu.ctx.getCurrentTexture().createView(),
+    loadOp: 'clear', clearValue: { r: 0, g: 0, b: 0, a: 0 }, storeOp: 'store' }] });
+  rp.setPipeline(aetherGpu.rPipe); rp.setBindGroup(0, aetherGpu.bind);
+  rp.draw(6, aether.count); rp.end();
+  dev.queue.submit([enc.finish()]);
+}
+function aetherHide() {
+  aether.playing = false;
+  if (aether.raf) cancelAnimationFrame(aether.raf);
+  aether.raf = 0;
+  var ov = $('aetherCeremony');
+  if (!ov || ov.hidden) return;
+  ov.classList.add('out');
+  setTimeout(function () { ov.hidden = true; ov.classList.remove('out'); }, 480);
+}
+function aetherLoop(now) {
+  if (!aether.playing) return;
+  var t = now - aether.startT;
+  var dt = Math.min(0.05, (now - (aether.lastT || now)) / 1000); aether.lastT = now;
+  try { aetherFrame(dt, t / 1000, 0); } catch (e) { aetherHide(); return; }
+  aether.frames++; aether.ft += dt;
+  if (aether.frames >= 90) {
+    var fps = aether.frames / Math.max(aether.ft, 0.001);
+    aether.frames = 0; aether.ft = 0;
+    if (fps < 38 && aether.tier < AETHER_TIERS.length - 1) { aether.tier++; aether.count = AETHER_TIERS[aether.tier]; }
+  }
+  if (t >= aether.dur) { aetherHide(); return; }
+  aether.raf = requestAnimationFrame(aetherLoop);
+}
+function aetherFallback2D(shape) {
+  // Brak WebGPU: ten sam kształt jako statyczny kadr canvas 2D.
+  var cv = $('aetherCanvas'); if (!cv) return;
+  var dpr = Math.min(window.devicePixelRatio || 1, 2);
+  cv.width = Math.round(cv.clientWidth * dpr); cv.height = Math.round(cv.clientHeight * dpr);
+  var ctx = cv.getContext('2d'); if (!ctx) return;
+  var col = aetherAccent();
+  var pts = aetherShapePoints(shape, cv.width, cv.height, 900);
+  ctx.clearRect(0, 0, cv.width, cv.height);
+  ctx.fillStyle = col; ctx.shadowColor = col; ctx.shadowBlur = 8 * dpr;
+  pts.forEach(function (p) {
+    ctx.beginPath(); ctx.arc(p[0], p[1], (1.1 + Math.random() * 1.3) * dpr, 0, Math.PI * 2); ctx.fill();
+  });
+}
+function aetherPlay(shape) {
+  var ov = $('aetherCeremony'); if (!ov) return;
+  aetherAccent();
+  ov.hidden = false; ov.classList.remove('out');
+  var reduced = reducedMotion();
+  if (aether.ready && aetherGpu) {
+    try {
+      var cv = $('aetherCanvas');
+      var dpr = Math.min(window.devicePixelRatio || 1, 2);
+      cv.width = Math.round(window.innerWidth * dpr); cv.height = Math.round(window.innerHeight * dpr);
+      aether.count = AETHER_TIERS[aether.tier];
+      aether.params.size = 3.2 * dpr;
+      var pts = aetherShapePoints(shape, cv.width, cv.height, aether.count);
+      var data = new Float32Array(AETHER_MAX * 8);
+      for (var i = 0; i < aether.count; i++) {
+        var o = i * 8, p = pts[i % pts.length];
+        data[o] = Math.random() * cv.width; data[o + 1] = Math.random() * cv.height;
+        data[o + 2] = 0; data[o + 3] = 0;
+        data[o + 4] = p[0]; data[o + 5] = p[1];
+        data[o + 6] = Math.random(); data[o + 7] = 0.6 + Math.random() * 0.9;
+      }
+      aetherGpu.device.queue.writeBuffer(aetherGpu.pBuf, 0, data.buffer, 0, aether.count * 32);
+      if (reduced) {
+        aetherFrame(0, 0, 1);
+        setTimeout(aetherHide, 1400);
+        return;
+      }
+      aether.dur = shape === 'seal' ? 1500 : 3000;
+      aether.playing = true; aether.frames = 0; aether.ft = 0;
+      aether.startT = performance.now(); aether.lastT = 0;
+      if (aether.raf) cancelAnimationFrame(aether.raf);
+      aether.raf = requestAnimationFrame(aetherLoop);
+      return;
+    } catch (e) { /* spadamy do fallbacku 2D */ }
+  }
+  aetherFallback2D(shape);
+  setTimeout(aetherHide, reduced ? 1400 : 1900);
+}
+function aetherMaybeStart() {
+  if (aether.started || !key()) return;
+  if (!$('view-chat').classList.contains('on')) return;
+  // Inicjalizacja WebGPU jest asynchroniczna — daj jej chwilę, zanim
+  // ceremonia zdecyduje się na fallback 2D (maks. 3 próby co 500 ms).
+  if (!aether.ready && !aether.failed && (aetherMaybeStart.tries || 0) < 3) {
+    aetherMaybeStart.tries = (aetherMaybeStart.tries || 0) + 1;
+    setTimeout(aetherMaybeStart, 500);
+    return;
+  }
+  aether.started = true;
+  aetherPlay('core');
+}
+if ($('aetherCeremony')) {
+  $('aetherCeremony').addEventListener('click', aetherHide);
+  document.addEventListener('keydown', function (e) {
+    if (!$('aetherCeremony').hidden && (e.key === 'Escape' || e.key === 'Enter' || e.key === ' ')) aetherHide();
+  });
+}
+// Decyzja = ukończona misja: istniejąca konstelacja findings dostaje
+// pieczęć sygnatury (ten sam moment, druga warstwa światła).
+if (typeof renderConstellation === 'function') {
+  var _aetherRenderConstellation = renderConstellation;
+  renderConstellation = function (mission, findings) {
+    _aetherRenderConstellation(mission, findings);
+    var now = Date.now();
+    if (now - aether.lastSeal > 10000) { aether.lastSeal = now; aetherPlay('seal'); }
+  };
+}
+(function aetherInit() {
+  try {
+    var cores = navigator.hardwareConcurrency || 4;
+    var mem = navigator.deviceMemory || 4;
+    aether.tier = (cores >= 8 && mem >= 4) ? 0 : (cores >= 4 ? 1 : 2);
+    aether.count = AETHER_TIERS[aether.tier];
+    if (!('gpu' in navigator) || !navigator.gpu) { aether.failed = true; return; }
+    navigator.gpu.requestAdapter().then(function (adapter) {
+      if (!adapter) throw new Error('brak adaptera');
+      return adapter.requestDevice();
+    }).then(function (device) {
+      var cv = $('aetherCanvas');
+      var ctx = cv.getContext('webgpu');
+      if (!ctx) throw new Error('brak kontekstu webgpu');
+      var format = navigator.gpu.getPreferredCanvasFormat();
+      ctx.configure({ device: device, format: format, alphaMode: 'premultiplied' });
+      var pBuf = device.createBuffer({ size: AETHER_MAX * 32, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
+      var uBuf = device.createBuffer({ size: 64, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+      var layout = device.createBindGroupLayout({ entries: [
+        { binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT | GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
+        { binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
+        { binding: 2, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' } }
+      ] });
+      var bind = device.createBindGroup({ layout: layout, entries: [
+        { binding: 0, resource: { buffer: uBuf } },
+        { binding: 1, resource: { buffer: pBuf } },
+        { binding: 2, resource: { buffer: pBuf } }
+      ] });
+      var pipeLayout = device.createPipelineLayout({ bindGroupLayouts: [layout] });
+      var cPipe = device.createComputePipeline({ layout: pipeLayout,
+        compute: { module: device.createShaderModule({ code: AETHER_COMPUTE_WGSL }), entryPoint: 'cs' } });
+      var rPipe = device.createRenderPipeline({ layout: pipeLayout,
+        vertex: { module: device.createShaderModule({ code: AETHER_RENDER_WGSL }), entryPoint: 'vs' },
+        fragment: { module: device.createShaderModule({ code: AETHER_RENDER_WGSL }), entryPoint: 'fs',
+          targets: [{ format: format, blend: {
+            color: { srcFactor: 'one', dstFactor: 'one', operation: 'add' },
+            alpha: { srcFactor: 'one', dstFactor: 'one', operation: 'add' } } }] },
+        primitive: { topology: 'triangle-list' } });
+      aetherGpu = { device: device, ctx: ctx, cPipe: cPipe, rPipe: rPipe, bind: bind, pBuf: pBuf, uBuf: uBuf };
+      aether.ready = true;
+      // Jeśli ceremonia startu zdążyła już pójść fallbackiem, nie
+      // powtarzamy jej; GPU dołączy przy pierwszej decyzji.
+    }).catch(function () { aether.failed = true; aether.ready = false; aetherGpu = null; });
+  } catch (e) { aether.failed = true; }
+})();
+// Boot: deck + ceremonia startu dla zalogowanej sesji.
+if (key()) {
+  refreshAetherDeck();
+  aetherMaybeStart();
+  setTimeout(refreshAetherDeck, 1600);
+}

@@ -3808,18 +3808,28 @@ describe('agent pyramid CF-7', () => {
     expect(findings3.some((f) => f['kind'] === 'model_blocked')).toBe(true);
   }, 120_000);
 
-  it('an exhausted tier neuron budget refuses the call honestly (blocked_budget, no call made)', async () => {
+  it('an exhausted tier neuron budget defers a non-critical mission to the queue (workflow wyczerpania 2026-12-16; previously the step completed with an honest blocked output)', async () => {
     const tinyPool = envCf7({ WORKERS_AI_NEURONS_DAILY_LIMIT: '100' }); // worker tier budget = 50 < 600 reservation
     const { mission } = await createMissionRecord(tinyPool, keyCtx, {
       templateDef: { intent: 'cf7-budget', steps: [localStep('analyze-budget', 'DATA', { use_model: true })] },
       goal: 'cf7 budget',
     });
-    expect(await driveMissionInProcess(tinyPool, mission.id)).toBe('done');
+    // The driver stops ('blocked' outcome) but the MISSION is not
+    // failed and not done: it waits in the queue for the neuron
+    // day reset, step back in queued with its attempt unburned,
+    // and the only model ledger row is the honest blocked_budget
+    // refusal (no call was made).
+    expect(await driveMissionInProcess(tinyPool, mission.id)).toBe('blocked');
     const calls = await modelCallsFor(mission.id);
     expect(calls).toHaveLength(1);
     expect(calls[0]!['status']).toBe('blocked_budget');
     const steps = await loadSteps(db, mission.id);
-    expect(String((JSON.parse(steps[0]!.output!) as Record<string, unknown>)['reason'])).toContain('blocked_budget');
+    expect(steps[0]!.status).toBe('queued');
+    expect(steps[0]!.attempts).toBe(0);
+    expect(steps[0]!.error).toContain('deferred_quota_exhausted');
+    const parked = await db.prepare('SELECT status, error FROM missions WHERE id = ?').bind(mission.id).first<{ status: string; error: string }>();
+    expect(parked!.status).toBe('queued');
+    expect(parked!.error).toContain('deferred_quota_exhausted');
   }, 60_000);
 
   it('policy gates: confidential data is refused for unapproved models; meta-muse is unconfigured without a key', async () => {
@@ -6207,7 +6217,7 @@ describe('CF-13 LUMEN (visual identity layer)', () => {
     const icon = await (await worker.fetch('http://radar.local/icon.svg')).text();
     expect(icon).toContain('polyline');
     const sw = await (await worker.fetch('http://radar.local/sw.js')).text();
-    expect(sw).toContain('core-shell-v21-uiunif'); // CF-22 bumped the shell cache for the FINALNE UI v2 build
+    expect(sw).toContain('core-shell-v22-aether'); // AETHER bumped the shell cache for the 0.32 frontend build
   }, 60_000);
 
   it('buildSignalShape: seeded Mission Control data draws a real deterministic line; no data stays flat', async () => {
@@ -7316,7 +7326,7 @@ describe('CORE CF-20 (single-cron DREAMS + ULTRA shell)', () => {
   it('the served shell is the CF-20 ULTRA build (cache name + help view present)', async () => {
     const worker = await mf.getWorker();
     const sw = await (await worker.fetch('http://radar.local/sw.js')).text();
-    expect(sw).toContain('core-shell-v21-uiunif');
+    expect(sw).toContain('core-shell-v22-aether');
     const html = await (await worker.fetch('http://radar.local/')).text();
     expect(html).toContain('id="view-help"');
     expect(html).toContain('data-view="help"');

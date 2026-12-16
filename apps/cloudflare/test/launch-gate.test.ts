@@ -59,4 +59,30 @@ describe('bramka uruchomienia CORE (lekcja LUMLIST 2026-12-16)', () => {
   ])('osadzony %s jest identyczny z public/%s (brak przestarzałej kopii)', (name, embedded) => {
     expect(embedded).toBe(readPublic(name));
   });
+
+  // AETHER (2026-12-16): deck centrum dowodzenia i ceremonia sygnatury
+  // muszą istnieć w serwowanych plikach, a ciągi WGSL — mieć komplet
+  // punktów wejścia i zbilansowane nawiasy klamrowe (zepsuty shader
+  // nie może po cichu zabić ceremonii przy zielonej reszcie suity).
+  it('AETHER: deck i ceremonia są w serwowanym HTML/JS', () => {
+    expect(PUBLIC_INDEX_HTML).toContain('id="aetherDeck"');
+    expect(PUBLIC_INDEX_HTML).toContain('id="aetherCeremony"');
+    expect(PUBLIC_INDEX_HTML).toContain('id="aetherCanvas"');
+    expect(PUBLIC_APP_JS).toContain('refreshAetherDeck');
+    expect(PUBLIC_STYLE_CSS).toContain('.aether-deck');
+  });
+
+  it('AETHER: WGSL ceremonii ma punkty wejścia cs/vs/fs i zbilansowane klamry', () => {
+    for (const name of ['AETHER_COMPUTE_WGSL', 'AETHER_RENDER_WGSL']) {
+      const start = PUBLIC_APP_JS.indexOf('var ' + name);
+      expect(start).toBeGreaterThan(-1);
+      const block = PUBLIC_APP_JS.slice(start, PUBLIC_APP_JS.indexOf("].join('\\n');", start));
+      const open = (block.match(/\{/g) || []).length;
+      const close = (block.match(/\}/g) || []).length;
+      expect(close).toBe(open);
+    }
+    expect(PUBLIC_APP_JS).toContain('fn cs(');
+    expect(PUBLIC_APP_JS).toContain('fn vs(');
+    expect(PUBLIC_APP_JS).toContain('fn fs(');
+  });
 });

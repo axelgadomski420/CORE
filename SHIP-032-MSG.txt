@@ -1,0 +1,42 @@
+CORE 0.32.0 — modele Muse w kolektywie, dzienny budżet darmowych limitów i workflow degradacji przy wyczerpaniu (HARD STOP)
+
+Zakres przyrostu (decyzje właściciela 2026-12-16 07:16 i 07:18; ship dokończony
+po zdjęciu ograniczenia „tylko UI" o 07:27):
+
+1. Rodzina Meta Muse w rejestrze kolektywu (przez OpenRouter):
+   - meta/muse-ember-1.1:free — wpis darmowy, aktywny jako ogon tabel
+     chat_fast/chat_quality (ostatnia instancja czatu, zgodnie z wcześniejszą
+     decyzją właściciela o roli Muse w kolektywie); przed wpisem zweryfikowany
+     na żywo przez sejf (poprawna odpowiedź po polsku, koszt 0).
+   - meta/muse-ember (płatny, $0,10/$0,50 za 1M tokenów) — wyłącznie jako
+     wyłączona ewidencja z ceną w notach: zasada free-only (0.29) wyłącza go
+     konstrukcyjnie, dopóki właściciel nie zdecyduje inaczej.
+   - Konektor custom.openrouter: dokumentacja + helper (wzorowany na
+     custom.groq/custom.nvidia), klucz wyłącznie z sejfu Muse.
+
+2. Dzienny budżet darmowych limitów (src/free-budget.ts + docs/FREE_BUDGET.md):
+   szacunkowa dzienna pula zapytań/tokenów całego kolektywu liczona z kapów
+   free-quota i jawnych założeń (scenariusze niski/średni), bez udawania
+   precyzji tam, gdzie dokumentacja dostawcy jej nie daje.
+
+3. Workflow wyczerpania darmowych opcji (src/quota-degradation.ts):
+   po wyczerpaniu darmowych limitów ruch degraduje się w kolejności —
+   podłoga Workers AI w granicach budżetu neuronów, tryb regułowy dla zadań,
+   które go obsługują, kolejka misji niekrytycznych do resetu okna —
+   a bramka w core-models.ts twardo zakazuje płatnego fallbacku
+   (HARD STOP: zero wywołań płatnych przy wyczerpaniu darmowych opcji).
+
+4. Panel admina: karta „Limity darmowych dostawców — HARD STOP i dzienny
+   budżet" (public/index.html + refreshFreeQuota() w public/app.js),
+   endpoint /v1/admin/free-quota rozszerzony o pola remaining_*/resets_at —
+   panel pokazuje wyłącznie realne dane z licznika D1.
+
+Weryfikacja: pełna suita vitest + typecheck przed shipem; po deployu
+weryfikacja na żywo: /healthz = 0.32.0, /v1/core/models z wpisami Muse,
+/v1/admin/free-quota odpowiada.
+
+Ograniczenia uczciwie: sekrety Workera GROQ_API_KEY, NVIDIA_API_KEY,
+GEMINI_API_KEY i OPENROUTER_API_KEY nadal czekają na wklejenie przez
+właściciela w panelu Cloudflare (sejf Muse jest jednokierunkowy) — wpisy
+rejestru ożywają po ich dodaniu bez redeployu. Polityka treningu OpenRouter
+pozostaje unknown, traktowana w routerze jak may_train.

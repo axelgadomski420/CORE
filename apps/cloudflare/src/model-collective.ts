@@ -38,6 +38,7 @@ export type ModelFamily =
   | 'deepseek'
   | 'glm'
   | 'kimi'
+  | 'muse'
   | 'nemotron'
   | 'gemini'
   | 'gemma'
@@ -329,6 +330,45 @@ export const MODEL_COLLECTIVE: readonly CollectiveModelEntry[] = [
     costUsdPer1M: { in: 0, out: 0 },
     notes:
       'Długie łańcuchy agentowe (1T, 32B aktywnych) — najmocniejsze sekwencje narzędziowe z kolektywu, ale jeden rozmiar i zmodyfikowana licencja: rola specjalistyczna. Dostępność :free rotuje.',
+  },
+  // ---- Meta Muse przez OpenRouter (przyrost właściciela
+  // 2026-12-16 07:16: „i Muse najtańsze dodajcie"). Żywy
+  // katalog OpenRouter (441 modeli, pobrany kluczem z sejfu
+  // 2026-12-16) niesie rodzinę: muse-ember-1.1:free ($0),
+  // muse-ember ($0.10/$0.50 za 1M — najtańszy płatny Muse),
+  // muse-glimmer-30b ($0.13/$0.90), muse-spark 1.1–1.3
+  // ($1.25/$4.25), muse-wonder ($4.00/$20.00). Do rejestru
+  // wchodzą tylko dwa najtańsze szczeble; reszta rodziny jest
+  // odnotowana w nocie wpisu płatnego, nie jako osobne wpisy.
+  {
+    key: 'muse-ember-1.1@openrouter',
+    family: 'muse',
+    provider: 'openrouter',
+    model: 'meta/muse-ember-1.1:free',
+    roles: ['chat_fast', 'chat_quality'],
+    license: 'Meta Muse Terms',
+    requiresSecret: 'OPENROUTER_API_KEY',
+    access: 'free',
+    contextTokens: 1_048_576,
+    costUsdPer1M: { in: 0, out: 0 },
+    notes:
+      'OSTATNIA INSTANCJA CZATU (decyzja właściciela 2026-12-15: OpenRouter wyłącznie :free, wyłącznie Muse Ember, na końcu łańcucha). Płaszczyzna czatu zna ten model od CF-26 (core-models.ts: główny identyfikator dostawcy openrouter; egress.ts: biała lista OPENROUTER_CHAT_MODELS) — ten wpis dopisuje go do rejestru kolektywu, żeby Router v2 widział go w tabelach czatu (ogon chat_fast i chat_quality), z polityką treningu dostawcy (unknown = traktowane jak may_train: bez danych klientów i osób). Zweryfikowany na żywo 2026-12-16 kluczem z sejfu Muse: HTTP 200, koszt $0, zadanie z monetami z benchmarku CORE rozwiązane poprawnie po polsku („maksymalnie dwóch ważeń", ~3,9 s). UWAGA TECHNICZNA: model jest ciężki rozumowaniem (659 z 715 tokenów wyjścia to reasoning) — przy małym budżecie wyjścia widoczna odpowiedź nie zdąży powstać; trasa czatu musi dawać mu hojny limit tokenów.',
+  },
+  {
+    key: 'muse-ember@openrouter',
+    family: 'muse',
+    provider: 'openrouter',
+    model: 'meta/muse-ember',
+    roles: ['chat_fast', 'chat_quality'],
+    license: 'Meta Muse Terms',
+    requiresSecret: 'OPENROUTER_API_KEY',
+    access: 'paid',
+    disabledReason:
+      'Najtańszy płatny Muse w katalogu OpenRouter ($0.10 wejście / $0.50 wyjście za 1M tokenów, katalog 2026-12-16) — stoi wyłączony zasadą darmowych API (właściciel 2026-12-16) do jego wyraźnej decyzji o odblokowaniu płatnych tras.',
+    contextTokens: 1_048_576,
+    costUsdPer1M: { in: 0.1, out: 0.5 },
+    notes:
+      'Wpis ewidencyjny najtańszego płatnego szczebla rodziny Muse (pozostałe szczeble z katalogu 2026-12-16, bez osobnych wpisów: Glimmer 30B $0.13/$0.90, Spark 1.1–1.3 $1.25/$4.25, Wonder $4.00/$20.00 za 1M). Nigdy nie konfiguruje się i nigdy nie serwuje: zasada free-only wyłącza go konstrukcyjnie w entryConfigured, a forteca egress i tak odrzuca każdy identyfikator OpenRouter bez końcówki :free — nawet błędna konfiguracja nie może go osiągnąć. Darmowy bliźniak (muse-ember-1.1:free) pokrywa tę samą rolę ostatniej instancji czatu.',
   },
   // ============================================================
   // PRZYROST POTWORA (właściciel 2026-12-16 05:41: „dodaj więcej
@@ -1072,6 +1112,7 @@ export function familyOfModel(provider: string, model: string): ModelFamily | nu
   if (id.includes('deepseek')) return 'deepseek';
   if (id.includes('glm')) return 'glm';
   if (id.includes('kimi')) return 'kimi';
+  if (id.includes('muse')) return 'muse';
   if (id.includes('nemotron')) return 'nemotron';
   if (id.includes('gemini')) return 'gemini';
   if (id.includes('gemma')) return 'gemma';
@@ -1106,8 +1147,8 @@ export const ROLE_TABLE: Record<ModelTaskType, readonly string[]> = {
   // wymusza to w planModelRoute; kolejność poniżej stawia
   // Nemotrona przed producentami Qwen/gpt-oss, a gpt-oss przed
   // producentami NVIDIA). Podłoga Workers AI zamyka każdą listę.
-  chat_fast: ['gpt-oss-120b@groq', 'qwen3.8-27b@groq', 'gpt-oss-20b@groq', 'gemini-3.8-flash@gemini', BASE_MODEL_KEY, 'gpt-oss-120b@workers-ai'],
-  chat_quality: ['qwen3.8-27b@groq', 'nemotron-3-ultra@nvidia', 'gpt-oss-120b@groq', 'gemini-3.8-flash@gemini', 'qwen3-32b@openrouter', 'gpt-oss-120b@workers-ai', BASE_MODEL_KEY],
+  chat_fast: ['gpt-oss-120b@groq', 'qwen3.8-27b@groq', 'gpt-oss-20b@groq', 'gemini-3.8-flash@gemini', BASE_MODEL_KEY, 'gpt-oss-120b@workers-ai', 'muse-ember-1.1@openrouter'],
+  chat_quality: ['qwen3.8-27b@groq', 'nemotron-3-ultra@nvidia', 'gpt-oss-120b@groq', 'gemini-3.8-flash@gemini', 'qwen3-32b@openrouter', 'gpt-oss-120b@workers-ai', BASE_MODEL_KEY, 'muse-ember-1.1@openrouter'],
   mission: ['qwen3.8-27b@groq', 'nemotron-3-ultra@nvidia', BASE_MODEL_KEY, 'gpt-oss-120b@groq', 'llama-3.3-70b@workers-ai', 'gpt-oss-120b@workers-ai', 'qwen3-235b@openrouter', 'deepseek-r1@openrouter', 'glm-4.5-air@openrouter'],
   verify: ['gemini-4-hydrogen@gemini', 'nemotron-3-ultra@nvidia', 'gpt-oss-120b@groq', 'gpt-oss-120b@workers-ai', 'qwen3-235b@openrouter', 'llama-3.3-70b@workers-ai', BASE_MODEL_KEY],
   forecast: ['gemini-4-hydrogen@gemini', 'nemotron-3-ultra@nvidia', 'qwen3.8-27b@groq', BASE_MODEL_KEY, 'llama-3.3-70b@workers-ai', 'qwen3-235b@openrouter', 'deepseek-r1@openrouter', 'qwen3-32b@openrouter', 'gpt-oss-120b@workers-ai'],

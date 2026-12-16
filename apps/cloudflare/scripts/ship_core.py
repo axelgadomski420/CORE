@@ -129,9 +129,12 @@ def deploy_bundle(bundle_path):
     b64 = base64.b64encode(data).decode()
     chunks = [b64[i:i + CHUNK] for i in range(0, len(b64), CHUNK)]
     cf_execute(f"""async () => {{
+      // staging-init v2 (2026-12-16): treść wywołania różni się
+      // komentarzem od v1 — konektor deduplikuje identyczne zapisy,
+      // a osierocony zapis v1 z przerwanego shipa blokował deploy.
       await cloudflare.request({{ method: "POST", path: `/accounts/${{accountId}}/d1/database/{DB}/query`, body: {{ sql: "CREATE TABLE IF NOT EXISTS deploy_chunks (idx INTEGER PRIMARY KEY, data TEXT NOT NULL)" }} }});
       await cloudflare.request({{ method: "POST", path: `/accounts/${{accountId}}/d1/database/{DB}/query`, body: {{ sql: "DELETE FROM deploy_chunks" }} }});
-      return {{ ok: true }};
+      return {{ ok: true, init: 2 }};
     }}""")
     log("deploy", f"staging {len(chunks)} chunks x {CHUNK} chars, parallel x{PARALLEL}")
     with concurrent.futures.ThreadPoolExecutor(PARALLEL) as ex:

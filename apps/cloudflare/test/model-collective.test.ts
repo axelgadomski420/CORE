@@ -14,6 +14,7 @@ import {
   collectiveEntry,
   entryConfigured,
   entryStatus,
+  firewallBlocks,
   listModelForecasts,
   modelCalibrationCapital,
   modelCollectiveStatus,
@@ -170,7 +171,7 @@ describe('CF-26 registry', () => {
 
   it('every entry carries a clean commercial license and every role-table key exists', () => {
     for (const e of MODEL_COLLECTIVE) {
-      expect(['Apache 2.0', 'MIT', 'Modified MIT', 'NVIDIA Open Model License', 'Llama Community License', 'Gemma Terms', 'Google Gemini API Terms (free tier)', 'MiniMax Terms', 'StepFun Terms', 'Poolside Terms', 'Thinking Machines Terms', 'Perplexity Terms', 'BigCode OpenRAIL-M', 'Fastino Terms']).toContain(e.license);
+      expect(['Apache 2.0', 'MIT', 'Modified MIT', 'NVIDIA Open Model License', 'Llama Community License', 'Gemma Terms', 'Google Gemini API Terms (free tier)', 'MiniMax Terms', 'StepFun Terms', 'Poolside Terms', 'Thinking Machines Terms', 'Perplexity Terms', 'BigCode OpenRAIL-M', 'Fastino Terms', 'Meta Muse Terms']).toContain(e.license);
       if (e.base) expect(e.model.toLowerCase()).not.toContain('llama');
     }
     for (const keys of Object.values(ROLE_TABLE)) {
@@ -232,19 +233,35 @@ describe('NVIDIA first free worker (właściciel 2026-12-16)', () => {
 });
 
 describe('CF-26 free-only rule (właściciel 2026-12-16)', () => {
-  it('every registry entry is a free route and carries no disabled reason', () => {
+  it('every serving registry entry is a free route; a paid entry may only stand disabled, with a reason', () => {
     for (const e of MODEL_COLLECTIVE) {
-      expect(e.access, e.key).toBe('free');
-      expect(e.disabledReason, e.key).toBeUndefined();
-      // OpenRouter routes stay :free by id — the egress fortress
-      // refuses paid ids, and the registry must never name one.
-      if (e.provider === 'openrouter') expect(e.model.endsWith(':free'), e.key).toBe(true);
+      if (e.access === 'free') {
+        expect(e.disabledReason, e.key).toBeUndefined();
+        // OpenRouter free routes stay :free by id — the egress
+        // fortress refuses paid ids on any live route.
+        if (e.provider === 'openrouter') expect(e.model.endsWith(':free'), e.key).toBe(true);
+      } else {
+        // A paid entry is evidence, never a route (owner
+        // decision 2026-12-16: the cheapest paid Muse stands
+        // in the registry disabled, priced, awaiting his word):
+        // it must carry its disabling reason and must never
+        // appear in a role table.
+        expect(e.access, e.key).toBe('paid');
+        expect(e.disabledReason, e.key).toBeTruthy();
+        for (const keys of Object.values(ROLE_TABLE)) {
+          expect(keys).not.toContain(e.key);
+        }
+      }
     }
     const status = modelCollectiveStatus(testEnv);
     for (const e of status.entries) {
-      expect(e.access, e.key).toBe('free');
-      expect(e.disabled_reason, e.key).toBeNull();
-      expect(e.status, e.key).not.toBe('disabled');
+      if (e.access === 'free') {
+        expect(e.disabled_reason, e.key).toBeNull();
+        expect(e.status, e.key).not.toBe('disabled');
+      } else {
+        expect(e.status, e.key).toBe('disabled');
+        expect(e.disabled_reason, e.key).toBeTruthy();
+      }
     }
   });
 
@@ -267,6 +284,43 @@ describe('CF-26 free-only rule (właściciel 2026-12-16)', () => {
     expect(entryConfigured(envWithSecret, paid)).toBe(false);
     expect(entryConfigured(testEnv, paid)).toBe(false);
     expect(entryStatus(envWithSecret, paid)).toBe('disabled');
+  });
+});
+
+describe('Meta Muse najtaniej przez OpenRouter (właściciel 2026-12-16 07:16)', () => {
+  it('the free Muse Ember 1.1 is the chat last resort: free, :free id, tail of both chat tables', () => {
+    const e = collectiveEntry('muse-ember-1.1@openrouter');
+    expect(e).not.toBeNull();
+    expect(e!.provider).toBe('openrouter');
+    expect(e!.family).toBe('muse');
+    expect(e!.model).toBe('meta/muse-ember-1.1:free');
+    expect(e!.access).toBe('free');
+    expect(e!.requiresSecret).toBe('OPENROUTER_API_KEY');
+    expect(e!.costUsdPer1M).toEqual({ in: 0, out: 0 });
+    // Last resort means LAST: nothing routes to it before the
+    // foundation and the platform reserve have had their turn.
+    expect(ROLE_TABLE.chat_fast[ROLE_TABLE.chat_fast.length - 1]).toBe('muse-ember-1.1@openrouter');
+    expect(ROLE_TABLE.chat_quality[ROLE_TABLE.chat_quality.length - 1]).toBe('muse-ember-1.1@openrouter');
+    // The provider's training policy stays unknown = may_train:
+    // the last resort never carries people data either.
+    expect(firewallBlocks(e!, 'people')).toBe(true);
+    expect(firewallBlocks(e!, 'public')).toBe(false);
+  });
+
+  it('the cheapest paid Muse stands disabled with its price, even with the secret present', () => {
+    const e = collectiveEntry('muse-ember@openrouter')!;
+    expect(e).not.toBeNull();
+    expect(e!.access).toBe('paid');
+    expect(e!.model).toBe('meta/muse-ember');
+    expect(e!.costUsdPer1M).toEqual({ in: 0.1, out: 0.5 });
+    expect(e!.disabledReason).toContain('darmowych API');
+    const envWithSecret = { OPENROUTER_API_KEY: 'present-but-must-not-matter' } as unknown as Env;
+    expect(entryConfigured(envWithSecret, e)).toBe(false);
+    expect(entryStatus(envWithSecret, e)).toBe('disabled');
+    // And the free twin reports unconfigured without the secret.
+    const free = collectiveEntry('muse-ember-1.1@openrouter')!;
+    expect(entryStatus({} as Env, free)).toBe('unconfigured');
+    expect(entryStatus(envWithSecret, free)).toBe('unverified_live');
   });
 });
 

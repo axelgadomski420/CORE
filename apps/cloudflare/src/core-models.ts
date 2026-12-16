@@ -25,6 +25,7 @@ import {
   type ChatRoutePlan,
 } from './llm-optimizer.js';
 import { forecastPoolSkips } from './forecast.js';
+import { quotaExhaustion, recordQuotaExhaustionIncident } from './quota-degradation.js';
 import {
   breakerFailure,
   breakerGate,
@@ -546,6 +547,11 @@ export interface ChatTurnResult {
   /** CF-27: when served_by is 'cache', when the cached answer was
    * originally produced. */
   cached_at?: string;
+  /** Workflow wyczerpania (2026-12-16): true when this turn was
+   * served under quota degradation — a guarded free provider was
+   * cut off, the paid fallback stood forbidden, and a lower rung
+   * (floor/cache/rules) answered. */
+  quota_degraded?: boolean;
 }
 
 /** CF-12: hard cap on model->tool->model iterations in one turn,
@@ -916,11 +922,33 @@ export async function runChatTurn(
       // the chain moves to the next provider (owner's CORE rule).
     }
   }
+  // WORKFLOW WYCZERPANIA (właściciel 2026-12-16, src/quota-
+  // degradation.ts): when ANY guarded free provider is currently
+  // cut off by the hard stop, the paid fallback below is
+  // FORBIDDEN for this turn — free-pool exhaustion must never be
+  // the event that spends the owner's money (free-only rule).
+  // The turn continues down the ladder (cache → rules) instead,
+  // and the exhaustion leaves its incident record (rung d,
+  // deduped per org/day/provider set).
+  let quotaDegraded = false;
+  {
+    const exhaustion = await quotaExhaustion(db).catch(() => null);
+    if (exhaustion?.any_exhausted) {
+      quotaDegraded = true;
+      await recordQuotaExhaustionIncident(db, {
+        organizationId: input.organizationId,
+        exhaustedProviders: exhaustion.exhausted.map((e) => e.provider),
+        detectedVia: 'chat_turn',
+      }).catch(() => undefined);
+    }
+  }
   // llmOptimizer paid fallback (owner spec §2/§6): the free chain
   // is exhausted; a configured paid candidate may answer when the
   // owner enabled paid fallback and both paid budgets have room.
   // Text-only on purpose — tool calling stays on the free chain.
-  if (routePlan.paid) {
+  // The quota gate above narrows this spec: never on a turn where
+  // a guarded provider stands quota-exhausted.
+  if (routePlan.paid && !quotaDegraded) {
     const paidEntry = routePlan.paid;
     const paidStart = Date.now();
     try {
@@ -1009,12 +1037,13 @@ export async function runChatTurn(
           served_by: 'cache',
           brain_mode: 'rules_only',
           cached_at: hit.created_at,
+          ...(quotaDegraded ? { quota_degraded: true } : {}),
         };
       }
     }
     const rules = rulesReply(lastUserMessage.content);
     await finishRun('completed');
-    return { status: 'completed', text: rules.text, attempts, served_by: 'rules', brain_mode: 'rules_only' };
+    return { status: 'completed', text: rules.text, attempts, served_by: 'rules', brain_mode: 'rules_only', ...(quotaDegraded ? { quota_degraded: true } : {}) };
   }
   await finishRun('failed');
   return {

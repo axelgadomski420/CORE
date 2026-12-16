@@ -2408,7 +2408,23 @@ async function handleFetch(req: Request, env: Env, ctx?: ExecutionContext): Prom
       const { key } = await requireBrain(env, req, 'core:read');
       requireAdmin(env, key);
       const { freeQuotaStatus } = await import('./free-quota.js');
-      return json({ providers: await freeQuotaStatus(env.DB) });
+      const { dailyFreeBudget } = await import('./free-budget.js');
+      const { quotaExhaustion, countDeferredMissions, DEGRADATION_LADDER } = await import('./quota-degradation.js');
+      // Rozszerzenie właściciela 2026-12-16 07:18: obok zużycia —
+      // rachunek dziennego budżetu kolektywu i stan workflow
+      // wyczerpania (drabina degradacji, wyczerpani dostawcy,
+      // najbliższy reset, misje czekające w kolejce na reset).
+      // Wszystko z tych samych liczników D1; zero fikcyjnych
+      // wskaźników.
+      return json({
+        providers: await freeQuotaStatus(env.DB),
+        daily_budget: await dailyFreeBudget(env.DB, env),
+        degradation: {
+          ladder: DEGRADATION_LADDER,
+          ...(await quotaExhaustion(env.DB)),
+          deferred_missions: await countDeferredMissions(env.DB, key.organizationId),
+        },
+      });
     }
     if (path === '/v1/admin/guardians/seed' && method === 'POST') {
       const { key } = await requireBrain(env, req, 'core:write');
