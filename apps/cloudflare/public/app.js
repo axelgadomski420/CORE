@@ -2241,6 +2241,9 @@ function intentShow(dto) {
   } else if (dto.status === 'ambiguous' && dto.plan && dto.plan.options) {
     html = '<div class="intent-effect"><b>' + esc(dto.question || 'Którą czynność masz na myśli?') + '</b></div>' +
       dto.plan.options.map(function (o) {
+        if (o.sentence) {
+          return '<div class="row"><button class="ghost intent-option" data-sentence="' + esc(o.sentence) + '">' + esc(o.title) + '</button></div>';
+        }
         return '<div class="row"><button class="ghost intent-option" data-cap="' + esc(o.capability_id) + '">' + esc(o.title) + '</button></div>';
       }).join('');
   } else if (dto.status === 'unrecognized') {
@@ -2260,8 +2263,20 @@ function intentShow(dto) {
   var undo = $('intentUndo');
   if (undo) undo.addEventListener('click', function () { intentAct('undo'); });
   document.querySelectorAll('.intent-option').forEach(function (b) {
-    b.addEventListener('click', function () { intentSubmit(b.getAttribute('data-cap')); });
+    b.addEventListener('click', function () {
+      var sentence = b.getAttribute('data-sentence');
+      if (sentence) {
+        var input = $('intentInput');
+        if (input) input.value = sentence;
+        intentSubmit(null);
+        return;
+      }
+      intentSubmit(b.getAttribute('data-cap'));
+    });
   });
+  if (dto.status === 'executed' && dto.proof && dto.proof.steps && dto.proof.steps.some(function (s) { return s.capability_id === 'core.theme.change'; })) {
+    loadTheme();
+  }
   intentRefreshBadge();
 }
 function intentAct(action) {
@@ -2293,3 +2308,43 @@ if ($('intentToggle')) $('intentToggle').addEventListener('click', function () {
 if ($('intentSend')) $('intentSend').addEventListener('click', function () { intentSubmit(null); });
 if ($('intentInput')) $('intentInput').addEventListener('keydown', function (e) { if (e.key === 'Enter') intentSubmit(null); });
 intentRefreshBadge();
+
+// ---------------------------------------------------------- UI-UNIF: silnik motywu Nakładki Jednego UI
+// Motyw mieszka w profilu CORE (GET/PUT /v1/theme, src/theme.ts), nie w
+// localStorage: te same tokeny obowiązują w całej rodzinie. Przełączniki
+// w Ustawieniach i intencja „zmień mi motyw" piszą do jednego rekordu.
+function applyThemeDto(dto) {
+  if (!dto || !dto.css_vars) return;
+  var root = document.documentElement;
+  Object.keys(dto.css_vars).forEach(function (k) { root.style.setProperty(k, dto.css_vars[k]); });
+  var attrs = dto.data_attrs || {};
+  document.body.setAttribute('data-font', attrs.font_scale === '1.25' ? 'large' : 'normal');
+  document.body.setAttribute('data-motion', attrs.motion === 'reduced' ? 'reduced' : 'full');
+  document.body.setAttribute('data-motion-mode', attrs.motion_mode ? 'on' : 'off');
+  document.body.classList.toggle('hc', attrs.contrast === 'high');
+  var p = dto.prefs || {};
+  if ($('themeVariantSel')) $('themeVariantSel').value = p.variant || 'domyslny';
+  if ($('themeFontChk')) $('themeFontChk').checked = p.font_scale === 1.25;
+  if ($('themeMotionChk')) $('themeMotionChk').checked = p.motion === 'reduced';
+  if ($('themeMotionModeChk')) $('themeMotionModeChk').checked = p.motion_mode === true;
+  if ($('hcChk')) $('hcChk').checked = attrs.contrast === 'high';
+}
+function loadTheme() {
+  if (!key()) return;
+  api('/v1/theme').then(function (r) { if (r.status === 200) applyThemeDto(r.body); });
+}
+function putTheme(patch, msg) {
+  api('/v1/theme', { method: 'PUT', body: JSON.stringify(patch) }).then(function (r) {
+    if (r.status === 200) {
+      applyThemeDto(r.body);
+      if ($('themeMsg')) $('themeMsg').textContent = msg || 'Motyw zapisany w profilu CORE — obowiązuje w całej rodzinie.';
+    } else if ($('themeMsg')) {
+      $('themeMsg').textContent = 'Nie udało się zapisać motywu (' + r.status + ').';
+    }
+  });
+}
+if ($('themeVariantSel')) $('themeVariantSel').addEventListener('change', function () { putTheme({ variant: $('themeVariantSel').value }); });
+if ($('themeFontChk')) $('themeFontChk').addEventListener('change', function () { putTheme({ font_scale: $('themeFontChk').checked ? 1.25 : 1 }); });
+if ($('themeMotionChk')) $('themeMotionChk').addEventListener('change', function () { putTheme({ motion: $('themeMotionChk').checked ? 'reduced' : 'full' }); });
+if ($('themeMotionModeChk')) $('themeMotionModeChk').addEventListener('change', function () { putTheme({ motion_mode: $('themeMotionModeChk').checked }); });
+loadTheme();

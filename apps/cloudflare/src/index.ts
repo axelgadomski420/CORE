@@ -167,6 +167,7 @@ import {
   submitIntent,
   undoIntent,
 } from './intent.js';
+import { themeDto, updateThemeFromSettings } from './theme.js';
 import { getMissionControl } from './missioncontrol.js';
 import {
   CONSENT_CATALOGUE,
@@ -2401,6 +2402,22 @@ async function handleFetch(req: Request, env: Env, ctx?: ExecutionContext): Prom
       if (action === 'undo') return json(await undoIntent(env, key, intentId));
       const body = (await req.json().catch(() => ({}))) as Record<string, unknown>;
       return json(await correctIntent(env, key, intentId, body));
+    }
+
+    // ---------------------------------------------------------- Motyw i Nakładka Jednego UI (UI-UNIF)
+    // Motyw użytkownika mieszka w profilu CORE (src/theme.ts): GET daje
+    // efektywne tokeny nakładki dla gospodarza CORE, PUT zapisuje
+    // preferencje z przełączników ustawień. Droga rozmową to intencja
+    // core.theme.change wyżej (podpytanie -> plan -> zatwierdzenie).
+    if (path === '/v1/theme' && method === 'GET') {
+      const key = await requireApiKey(env, req, 'core:read');
+      return json(await themeDto(env, key));
+    }
+    if (path === '/v1/theme' && method === 'PUT') {
+      const key = await requireApiKey(env, req, 'core:write');
+      const body = (await req.json().catch(() => null)) as Record<string, unknown> | null;
+      if (!body) throw new HttpError(400, 'invalid_body', 'JSON body required');
+      return json(await updateThemeFromSettings(env, key, body));
     }
 
     // ---------------------------------------------------------- push (CF-3 + CF-6)

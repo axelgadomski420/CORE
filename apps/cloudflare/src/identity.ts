@@ -36,6 +36,7 @@ export type IdentityId =
   | 'SALDO_FOUNDATION'
   | 'CORE'
   | 'HALO'
+  | 'LUMLIST'
   | 'RADAR'
   | 'MUSE';
 
@@ -95,6 +96,13 @@ export const IDENTITY_REGISTRY: Readonly<Record<IdentityId, AppIdentity>> = {
     familyPl: 'Różana aureola', familyEn: 'Rose halo', icon: '◠',
     accentLight: '#c2185b', accentDark: '#ff9eb5',
     softLight: 'rgba(194, 24, 91, 0.1)', softDark: 'rgba(255, 158, 181, 0.14)',
+  },
+  LUMLIST: {
+    id: 'LUMLIST', status: 'active',
+    namePl: 'LUMLIST — przeglądarka i poczta', nameEn: 'LUMLIST — browser and mail',
+    familyPl: 'Światło', familyEn: 'Light', icon: '☼',
+    accentLight: '#856800', accentDark: '#ffd166',
+    softLight: 'rgba(133, 104, 0, 0.1)', softDark: 'rgba(255, 209, 102, 0.14)',
   },
   RADAR: {
     id: 'RADAR', status: 'reserve',

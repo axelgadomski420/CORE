@@ -3523,7 +3523,7 @@ describe('CF audit (whole edition)', () => {
       const freshDb = await fresh.getD1Database('DB');
       const migrationsDir = join(appDir, 'migrations');
       const files = readdirSync(migrationsDir).filter((f) => f.endsWith('.sql')).sort();
-      expect(files.length).toBe(28); // CF-15 added 0015, CF-16 added 0016, CF-10 added 0017-0019, CF-17 added 0020, CF-18 added 0021, CF-19 added 0022, CF-20 added 0023 (stripe_events), CF-21 added 0024 (ecosystem), CF-23 added 0025 (test plan), CF-22 added 0026 (applink tokens), CF-24 added 0027 (strategies + forecasts + context cache), CF-25 added 0028 (intent_requests)
+      expect(files.length).toBe(30); // CF-15 added 0015, CF-16 added 0016, CF-10 added 0017-0019, CF-17 added 0020, CF-18 added 0021, CF-19 added 0022, CF-20 added 0023 (stripe_events), CF-21 added 0024 (ecosystem), CF-23 added 0025 (test plan), CF-22 added 0026 (applink tokens), CF-24 added 0027 (strategies + forecasts + context cache), CF-25 added 0028 (intent_requests), CF-26 added 0029 (model_forecasts), UI-UNIF added 0030 (user_theme_prefs)
       for (const file of files) {
         for (const statement of splitSqlStatements(readFileSync(join(migrationsDir, file), 'utf8'))) {
           await freshDb.prepare(statement).run();
@@ -3723,13 +3723,13 @@ describe('agent pyramid CF-7', () => {
     const steps = await loadSteps(db, mission.id);
     const research = steps.find((s) => s.step_key === 'research')!;
     const output = JSON.parse(research.output!) as Record<string, unknown>;
-    expect(output['model']).toBe('@cf/meta/llama-3.1-8b-instruct-fp8-fast');
+    expect(output['model']).toBe('@cf/qwen/qwen3-30b-a3b-fp8');
     expect(output['tier']).toBe('worker');
     const verification = output['verification'] as Record<string, unknown>;
     expect(verification['method']).toBe('model');
     expect(verification['verifier_tier']).toBe('supervisor'); // strictly above the worker producer
     expect(verification['verdict']).toBe('pass');
-    expect(research.model_id).toBe('@cf/meta/llama-3.1-8b-instruct-fp8-fast');
+    expect(research.model_id).toBe('@cf/qwen/qwen3-30b-a3b-fp8');
 
     const calls = await modelCallsFor(mission.id);
     expect(calls.filter((c) => c['status'] === 'ok')).toHaveLength(2); // producer + verifier
@@ -3766,7 +3766,7 @@ describe('agent pyramid CF-7', () => {
     expect((output['verification'] as Record<string, unknown>)['verdict']).toBe('fail');
     expect(output['escalated_after_rejection']).toBe(true);
     expect(output['tier']).toBe('supervisor');
-    expect(output['model']).toBe('@cf/meta/llama-3.1-8b-instruct-fp8');
+    expect(output['model']).toBe('@cf/qwen/qwq-32b');
     const failure = await db
       .prepare("SELECT id FROM failures WHERE org_id = 'org-a' AND error_class = 'validation_rejected' LIMIT 1")
       .first<{ id: string }>();
@@ -6206,7 +6206,7 @@ describe('CF-13 LUMEN (visual identity layer)', () => {
     const icon = await (await worker.fetch('http://radar.local/icon.svg')).text();
     expect(icon).toContain('polyline');
     const sw = await (await worker.fetch('http://radar.local/sw.js')).text();
-    expect(sw).toContain('core-shell-v20-cf24-strategie'); // CF-22 bumped the shell cache for the FINALNE UI v2 build
+    expect(sw).toContain('core-shell-v21-uiunif'); // CF-22 bumped the shell cache for the FINALNE UI v2 build
   }, 60_000);
 
   it('buildSignalShape: seeded Mission Control data draws a real deterministic line; no data stays flat', async () => {
@@ -7315,7 +7315,7 @@ describe('CORE CF-20 (single-cron DREAMS + ULTRA shell)', () => {
   it('the served shell is the CF-20 ULTRA build (cache name + help view present)', async () => {
     const worker = await mf.getWorker();
     const sw = await (await worker.fetch('http://radar.local/sw.js')).text();
-    expect(sw).toContain('core-shell-v20-cf24-strategie');
+    expect(sw).toContain('core-shell-v21-uiunif');
     const html = await (await worker.fetch('http://radar.local/')).text();
     expect(html).toContain('id="view-help"');
     expect(html).toContain('data-view="help"');
@@ -7981,9 +7981,12 @@ describe('CORE CF-22 (FINALNE UI v2: rejestr LUMEN X, AppLink na żywo, WOW, try
     return Math.hypot(x[0]! - y[0]!, x[1]! - y[1]!, x[2]! - y[2]!);
   };
 
-  it('identity registry: 8 identities, HALO active with its own rose family, CORE keeps the registered indigo', () => {
+  it('identity registry: 9 identities, HALO active with its own rose family, CORE keeps the registered indigo, LUMLIST owns its gold', () => {
     const ids = Object.keys(IDENTITY_REGISTRY);
-    expect(ids.length).toBe(8);
+    expect(ids.length).toBe(9);
+    expect(IDENTITY_REGISTRY.LUMLIST.status).toBe('active');
+    expect(IDENTITY_REGISTRY.LUMLIST.accentLight).toBe('#856800');
+    expect(IDENTITY_REGISTRY.LUMLIST.accentDark).toBe('#ffd166');
     expect(IDENTITY_REGISTRY.HALO.status).toBe('active');
     expect(IDENTITY_REGISTRY.HALO.accentLight).toBe('#c2185b');
     expect(IDENTITY_REGISTRY.HALO.accentDark).toBe('#ff9eb5');

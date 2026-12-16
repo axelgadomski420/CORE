@@ -13,6 +13,14 @@ import type { BrainApplicationRow } from './people.js';
 import { listPendingApprovals } from './approvals.js';
 import { rejectPlannedMission } from './missions.js';
 import { chatProviderStatus, runChatTurn } from './core-models.js';
+import {
+  THEME_CLARIFICATION_OPTIONS,
+  applyThemePrefs,
+  extractThemePreference,
+  prefsForVariant,
+  revertThemePrefs,
+  type ThemeVariant,
+} from './theme.js';
 
 /**
  * CF-25 — Język Intencji (docs/INTENT_LANGUAGE.md): sterowanie rodziną
@@ -132,6 +140,21 @@ export const CAPABILITIES: readonly Capability[] = [
     examples: ['Jaka jest trafność prognoz?', 'Pokaż kalibrację prognoz'],
   },
   {
+    id: 'core.theme.change',
+    app: 'core',
+    title: 'Zmiana motywu (Nakładka Jednego UI)',
+    description:
+      'Zmienia motyw użytkownika w całej rodzinie aplikacji: CORE podpytuje o kierunek, stosuje tokeny z pakietu UI na żywo i zapisuje preferencje w profilu CORE (per użytkownik). Odwracalne: Cofnij przywraca poprzedni motyw.',
+    level: 'reversible_write',
+    reversible: true,
+    availability: 'live',
+    params: [
+      { name: 'preference', type: 'string', required: false, hint: 'Kierunek zmiany: ciemniejszy, jaśniejszy, spokojniejszy, żywszy, wiekszy-druk, wysoki-kontrast, mniej-ruchu albo domyslny. Bez kierunku CORE podpytuje.' },
+      { name: 'note', type: 'string', required: false, hint: 'Własnymi słowami: co się nie podoba i co wolisz' },
+    ],
+    examples: ['Zmień mi motyw', 'Zmień motyw na ciemniejszy', 'Motyw: większy druk i wysoki kontrast'],
+  },
+  {
     id: 'halo.secretary.task',
     app: 'halo',
     title: 'Zadanie dla sekretarki HALO',
@@ -249,6 +272,14 @@ const RULES: { capabilityId: string; patterns: RegExp[]; extract?: (text: string
         .replace(/^(proszę\s+)?(zbadaj|przeanalizuj|sprawdź rynek|misja|zadanie badawcze|research)[:\s]+/i, '')
         .trim();
       return { goal: goal || t.trim(), template: 'market-scan' };
+    },
+  },
+  {
+    capabilityId: 'core.theme.change',
+    patterns: [/zmień (mi )?motyw/i, /zmien (mi )?motyw/i, /zmiana motywu/i, /motyw:/i, /\bchange (the |my )?theme\b/i, /\btheme:/i],
+    extract: (t) => {
+      const preference = extractThemePreference(t);
+      return preference ? { preference } : { note: t.trim() };
     },
   },
   {
@@ -426,7 +457,7 @@ export interface IntentPlan {
   mandate_level: MandateLevel;
   reversible: boolean;
   blocked_reason: string | null;
-  options?: { capability_id: string; title: string; app: string }[];
+  options?: { capability_id: string; title: string; app: string; sentence?: string }[];
 }
 
 const LEVEL_ORDER: Record<MandateLevel, number> = { read: 0, reversible_write: 1, critical_write: 2 };
@@ -453,6 +484,10 @@ function effectLine(cap: Capability, params: Record<string, unknown>): string {
       return 'CORE pokaże ostatnie wpisy pamięci (tylko odczyt).';
     case 'core.forecast.accuracy':
       return 'CORE pokaże trafność i kalibrację prognoz (tylko odczyt).';
+    case 'core.theme.change': {
+      const label = THEME_CLARIFICATION_OPTIONS.find((o) => o.preference === params['preference'])?.label ?? String(params['preference'] ?? '');
+      return `CORE zmieni Twój motyw w całej rodzinie aplikacji na: ${label}. Tokeny zastosują się na żywo, preferencja zapisze się w Twoim profilu CORE. Odwracalne — Cofnij przywróci poprzedni motyw.`;
+    }
     default:
       return `${cap.app.toUpperCase()}: ${cap.title}.`;
   }
@@ -673,6 +708,20 @@ async function executeStep(ctx: HandlerCtx, step: PlanStep): Promise<StepProof> 
         at,
       };
     }
+    case 'core.theme.change': {
+      const preference = String(step.params['preference'] ?? '') as ThemeVariant;
+      const next = prefsForVariant(preference);
+      const { before, after } = await applyThemePrefs(db, key, next, 'intent');
+      const label = THEME_CLARIFICATION_OPTIONS.find((o) => o.preference === preference)?.label ?? preference;
+      return {
+        capability_id: step.capability_id,
+        app: 'core',
+        ref_id: key.keyId,
+        summary: `Motyw zmieniony na: ${label}. Poprzedni wariant: ${before.variant} — Cofnij go przywróci.`,
+        data: { before, after },
+        at,
+      };
+    }
     default:
       throw new HttpError(409, 'capability_pending_deploy', `Zdolność ${step.capability_id} nie ma jeszcze żywego handlera.`);
   }
@@ -801,6 +850,50 @@ export async function submitIntent(
             ? 'Nie rozpoznałem tej intencji ani regułami, ani modelem. Wybierz zdolność z rejestru albo przeformułuj zdanie.'
             : 'Nie rozpoznałem tej intencji regułami, a żaden model nie jest skonfigurowany na tym Workerze (tryb regułowy). Wybierz zdolność z rejestru albo przeformułuj zdanie.',
         known_examples: CAPABILITIES.filter((c) => c.availability === 'live').flatMap((c) => c.examples),
+        model_parse: modelStatus,
+        input_channel: source === 'voice' ? 'voice_transcript' : 'text',
+      },
+    };
+  }
+
+  // UI-UNIF (D2): zmiana motywu bez kierunku nie jest błędem — CORE
+  // podpytuje właściciela, co mu się nie podoba i co woli. Odpowiedź
+  // wraca jako nowe zdanie z kierunkiem (opcje niosą gotowe zdania).
+  const themeStep = outcome.steps.find((s) => s.capability_id === 'core.theme.change');
+  if (themeStep && !themeStep.params['preference']) {
+    const plan: IntentPlan = {
+      steps: [],
+      mandate_level: 'read',
+      reversible: true,
+      blocked_reason: null,
+      options: THEME_CLARIFICATION_OPTIONS.map((o) => ({
+        capability_id: 'core.theme.change',
+        title: o.label,
+        app: 'core',
+        sentence: o.sentence,
+      })),
+    };
+    await db
+      .prepare(
+        `INSERT INTO intent_requests (id, organization_id, api_key_id, source, raw_text, parse_mode, status, plan_json, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, 'ambiguous', ?, ?, ?)`,
+      )
+      .bind(id, key.organizationId, key.keyId, source, text, parseMode, JSON.stringify(plan), now, now)
+      .run();
+    await appendAudit(db, {
+      organizationId: key.organizationId,
+      actorType: 'api_key',
+      action: 'intent.theme_clarification',
+      entityType: 'intent_request',
+      entityId: id,
+      metadata: { parse_mode: parseMode },
+    });
+    const row = await loadIntent(db, key.organizationId, id);
+    return {
+      status: 200,
+      dto: {
+        ...intentDto(row),
+        question: 'Jasne — zmienię motyw. Co Ci się w obecnym nie podoba i co wolisz? Wybierz kierunek albo dopisz własnymi słowami do zdania.',
         model_parse: modelStatus,
         input_channel: source === 'voice' ? 'voice_transcript' : 'text',
       },
@@ -984,6 +1077,17 @@ export async function undoIntent(env: Env, key: ApiKeyContext, id: string): Prom
           }
         }
         undoSteps.push({ capability_id: stepProof.capability_id, result: 'task_cancelled', note: missionNote });
+      }
+    } else if (stepProof.capability_id === 'core.theme.change') {
+      const reverted = await revertThemePrefs(db, key);
+      if (reverted) {
+        undoSteps.push({
+          capability_id: stepProof.capability_id,
+          result: 'theme_reverted',
+          note: `Przywrócono poprzedni motyw (wariant: ${reverted.restored.variant}).`,
+        });
+      } else {
+        undoSteps.push({ capability_id: stepProof.capability_id, result: 'nothing_to_undo', note: 'Brak zapisanego poprzedniego motywu do przywrócenia.' });
       }
     } else {
       undoSteps.push({ capability_id: stepProof.capability_id, result: 'nothing_to_undo', note: 'Krok był odczytem albo nie zostawił rekordu do cofnięcia.' });

@@ -10,7 +10,7 @@
  *    refresh in the background, so the cockpit opens offline and
  *    updates when the Worker ships a new version (cache name bump).
  */
-const CACHE = 'core-shell-v20-cf24-strategie';
+const CACHE = 'core-shell-v21-uiunif';
 const SHELL = ['/', '/index.html', '/app.js', '/legal.js', '/style.css', '/manifest.json', '/icon.svg'];
 
 self.addEventListener('install', (event) => {

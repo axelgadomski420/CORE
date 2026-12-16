@@ -764,3 +764,14 @@ button.ghost[aria-pressed="true"] { border-color: var(--acc); color: var(--acc);
 .intent-proof { border-left: 3px solid var(--acc); padding: 6px 10px; margin: 8px 0; }
 .intent-note { opacity: .8; font-size: 14px; margin-top: 6px; }
 @media (prefers-reduced-motion: reduce) { .intent-bar * { transition: none !important; animation: none !important; } }
+
+/* UI-UNIF: Nakładka Jednego UI — profile motywu z profilu CORE
+ * (src/theme.ts). Zmienne --* ustawia applyThemeDto() z GET /v1/theme;
+ * atrybuty body sterują profilami pakietu: duży druk (D5), statyka przy
+ * zredukowanym ruchu (D7) i tryb ruchu (D6: jedna sprawa, cele ≥ 72 px). */
+body[data-font="large"] { font-size: 20px; }
+body[data-font="large"] .view-title { font-size: 26px; }
+body[data-font="large"] input, body[data-font="large"] select, body[data-font="large"] button { font-size: 18px; }
+body[data-motion="reduced"] *, body[data-motion="reduced"] *::before, body[data-motion="reduced"] *::after { transition: none !important; animation: none !important; }
+body[data-motion-mode="on"] { font-size: 18px; }
+body[data-motion-mode="on"] button, body[data-motion-mode="on"] input, body[data-motion-mode="on"] select { min-height: 72px; }
