@@ -12,6 +12,7 @@ import { escalateTier, getContract, type PyramidTier } from './agents.js';
 import { checkModelAntiRepeat, recordModelFailure, type ModelErrorClass } from './learning.js';
 import { planModelRoute, type ModelRoutePlan, type ModelTaskType } from './model-collective.js';
 import { beginRun, guardRunStep, recordUsage, settleRunStep, MISSION_MAX_STEPS_PER_RUN } from './llm-optimizer.js';
+import { breakerFailure, breakerGate, breakerSuccess, failsafeEnabled } from './failsafe.js';
 
 /**
  * CF-7 model plane (design §4.4/§4.7).
@@ -645,6 +646,27 @@ export async function runModelStep(
     };
   }
 
+  // Gate 1c (CF-27) — the foundation circuit breaker. The Workers
+  // AI platform is the mission plane's foundation: after a streak
+  // of infrastructure failures its circuit opens and steps are
+  // refused BEFORE the call (the mission records a named block
+  // instead of burning its step budget on a dead platform); the
+  // first call after the window is the recovery probe. Test mode's
+  // deterministic fake is not a provider and bypasses the fuse.
+  if (track === 'workers-ai' && failsafeEnabled(env as { CF_TEST_MODE?: string })) {
+    const gate = await breakerGate(db, 'model:workers-ai');
+    if (!gate.allowed) {
+      await ledger({ status: 'blocked_policy' });
+      return {
+        status: 'blocked',
+        provider: adapter.provider,
+        model: modelId,
+        tier,
+        error: 'circuit_open: the Workers AI foundation circuit is open after repeated failures; the step was not attempted (CF-27 failsafe)',
+      };
+    }
+  }
+
   // Gate 2 — Failure Memory anti-repeat for this (provider, model).
   const anti = await checkModelAntiRepeat(db, {
     organizationId: input.organizationId,
@@ -757,6 +779,10 @@ export async function runModelStep(
       status: 'ok',
     });
     await settleRunStep(db, { organizationId: input.organizationId, runId: input.missionId });
+    // CF-27: a completed call closes the foundation circuit.
+    if (track === 'workers-ai' && failsafeEnabled(env as { CF_TEST_MODE?: string })) {
+      await breakerSuccess(db, 'model:workers-ai');
+    }
     await appendAudit(db, {
       organizationId: input.organizationId,
       actorType: 'system',
@@ -816,6 +842,10 @@ export async function runModelStep(
       status: 'error',
       errorMessage: `${errorClass}: ${message}`,
     });
+    // CF-27: a failed call feeds the foundation circuit breaker.
+    if (track === 'workers-ai' && failsafeEnabled(env as { CF_TEST_MODE?: string })) {
+      await breakerFailure(db, 'model:workers-ai', `${errorClass}: ${message}`);
+    }
     await settleRunStep(db, { organizationId: input.organizationId, runId: input.missionId });
     return {
       status: 'failed',

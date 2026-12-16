@@ -123,7 +123,20 @@ import { setZadarmaCredentials, clearZadarmaCredentials, zadarmaCredentialStatus
 import { optimizerAdminView } from './llm-optimizer.js';
 import { planMission, promoteVariant, strategiesAdminView, wakeDeferredMissions } from './strategies.js';
 import { refreshPoolForecasts } from './forecast.js';
-import { chatProviderStatus, runVisionTurn, visionConfigured, visionProviderStatus } from './core-models.js';
+import { CHAT_CHAIN, chatProviderStatus, runVisionTurn, visionConfigured, visionProviderStatus } from './core-models.js';
+import {
+  computeBrainMode,
+  listBrainModeEvents,
+  listCircuits,
+  recordBrainModeIfChanged,
+  runFailsafeWatchdog,
+  setCircuitManual,
+  storeOutboxEntries,
+  updateOutboxDispatch,
+  OUTBOX_MAX_BATCH,
+  OUTBOX_MAX_PAYLOAD_CHARS,
+  type BrainModeInfo,
+} from './failsafe.js';
 import { listModelForecasts, modelCalibrationCapital, modelCollectiveStatus, recordModelForecast, settleModelForecast } from './model-collective.js';
 import { applinkLinks, exchangeApplinkToken, issueApplinkToken, renderApplinkPage } from './applink.js';
 import { resolveSessionAccount } from './accounts.js';
@@ -235,6 +248,38 @@ function json(body: unknown, status = 200, headers: Record<string, string> = {})
     status,
     headers: { 'content-type': 'application/json; charset=utf-8', ...headers },
   });
+}
+
+/**
+ * CF-27 failsafe helpers. currentBrainMode computes the org's rung
+ * on the brain ladder and records the transition if it changed
+ * (whoever observes a change first writes it). brainOffResponse is
+ * the kill-switch CONTRACT: a 503 that tells the calling app, in
+ * body and header, that the brain is off and it should switch to
+ * its local/manual mode and queue intended actions in its outbox
+ * for replay — never block the user on a dead brain.
+ */
+async function currentBrainMode(db: D1Database, env: Env, orgId: string, actor: string): Promise<BrainModeInfo> {
+  const info = await computeBrainMode(db, orgId, chatProviderStatus(env), CHAT_CHAIN);
+  await recordBrainModeIfChanged(db, orgId, info, actor).catch(() => undefined);
+  return info;
+}
+
+function brainOffResponse(): Response {
+  return json(
+    {
+      error: {
+        code: 'brain_off',
+        message:
+          'CORE brain is OFF (owner kill switch). The application must switch to local/manual mode: work on local data, queue intended actions in the app outbox and replay them via POST /v1/brain/outbox/replay when CORE returns.',
+      },
+      brain_mode: 'off',
+      manual_mode: true,
+      outbox_replay: '/v1/brain/outbox/replay',
+    },
+    503,
+    { 'x-core-brain-mode': 'off' },
+  );
 }
 
 function errorResponse(e: unknown): Response {
@@ -1107,8 +1152,13 @@ async function handleFetch(req: Request, env: Env, ctx?: ExecutionContext): Prom
       const { key, app } = await requireBrain(env, req, 'brain:tasks:write');
       const body = (await req.json().catch(() => null)) as Record<string, unknown> | null;
       if (!body) throw new HttpError(400, 'invalid_body', 'JSON body required');
+      // CF-27: the kill-switch contract — with the brain OFF, task
+      // creation is refused with the explicit off contract so the
+      // app queues the action in its outbox instead of losing it.
+      const modeInfo = await currentBrainMode(db, env, key.organizationId, 'brain_tasks');
+      if (modeInfo.mode === 'off') return brainOffResponse();
       const result = await createBrainTask(env, key, app, body, req.headers.get('idempotency-key') ?? '', ctx ? (p) => ctx.waitUntil(p) : undefined);
-      return json(brainEnvelope(result.dto, brainCtx(key, app), { verification: result.verification }), result.status);
+      return json(brainEnvelope(result.dto, brainCtx(key, app), { verification: result.verification }), result.status, { 'x-core-brain-mode': modeInfo.mode });
     }
     if (path === '/v1/brain/tasks' && method === 'GET') {
       const { key, app } = await requireBrain(env, req, 'brain:tasks:read');
@@ -1154,8 +1204,78 @@ async function handleFetch(req: Request, env: Env, ctx?: ExecutionContext): Prom
       const { key, app } = await requireBrain(env, req, 'brain:decide:write');
       const body = (await req.json().catch(() => null)) as Record<string, unknown> | null;
       if (!body) throw new HttpError(400, 'invalid_body', 'JSON body required');
+      // CF-27: decide is deterministic rules — it keeps working in
+      // degraded and rules_only modes; only OFF refuses it.
+      const modeInfo = await currentBrainMode(db, env, key.organizationId, 'brain_decide');
+      if (modeInfo.mode === 'off') return brainOffResponse();
       const result = await decide(env, key, app, body);
-      return json(brainEnvelope(result, brainCtx(key, app)), 201);
+      return json(brainEnvelope(result, brainCtx(key, app)), 201, { 'x-core-brain-mode': modeInfo.mode });
+    }
+    // ---------------------------------------------------------- CF-27 app outbox replay
+    // The return path of the degradation contract: while the brain
+    // was off or unreachable, the app queued intended actions
+    // locally; now it replays them in ONE batch. Entries are
+    // deduplicated by (org, application, client_id) — a repeated
+    // replay is safe and reports 'duplicate' without re-executing.
+    // Known actions dispatch to the real Brain surfaces (task /
+    // feedback / memory, with the outbox client_id as the
+    // idempotency key where the surface takes one); unknown
+    // actions stay 'stored' — recorded, never silently dropped.
+    if (path === '/v1/brain/outbox/replay' && method === 'POST') {
+      const { key, app } = await requireBrain(env, req, 'brain:tasks:write');
+      const body = (await req.json().catch(() => null)) as Record<string, unknown> | null;
+      if (!body || !Array.isArray(body['entries'])) throw new HttpError(400, 'invalid_body', 'JSON body with an entries array is required');
+      const rawEntries = body['entries'] as unknown[];
+      if (rawEntries.length > OUTBOX_MAX_BATCH) {
+        throw new HttpError(400, 'outbox_batch_too_large', `at most ${OUTBOX_MAX_BATCH} entries per replay call`);
+      }
+      const entries: { client_id: string; action: string; payload: Record<string, unknown> }[] = [];
+      for (const raw of rawEntries) {
+        const e = (raw ?? {}) as Record<string, unknown>;
+        const clientId = typeof e['client_id'] === 'string' ? e['client_id'] : '';
+        const action = typeof e['action'] === 'string' ? e['action'] : '';
+        const payload = (e['payload'] ?? {}) as Record<string, unknown>;
+        if (!clientId || clientId.length > 128 || !action || typeof payload !== 'object' || Array.isArray(payload)) {
+          throw new HttpError(400, 'invalid_outbox_entry', 'each entry needs client_id (<=128 chars), action and a payload object');
+        }
+        if (JSON.stringify(payload).length > OUTBOX_MAX_PAYLOAD_CHARS) {
+          throw new HttpError(400, 'invalid_outbox_entry', `payload exceeds ${OUTBOX_MAX_PAYLOAD_CHARS} chars`);
+        }
+        entries.push({ client_id: clientId, action, payload });
+      }
+      const stored = await storeOutboxEntries(db, { orgId: key.organizationId, applicationId: app.id, appName: app.name, entries });
+      const results: Record<string, unknown>[] = [];
+      for (const s of stored) {
+        if (s.duplicate) {
+          results.push({ client_id: s.client_id, action: s.action, status: 'duplicate', outbox_id: s.id });
+          continue;
+        }
+        try {
+          if (s.action === 'task') {
+            const r = await createBrainTask(env, key, app, s.payload, `outbox:${s.client_id}`.slice(0, 128), ctx ? (p) => ctx.waitUntil(p) : undefined);
+            const ref = typeof r.dto['id'] === 'string' ? r.dto['id'] : '';
+            await updateOutboxDispatch(db, s.id, 'dispatched', ref);
+            results.push({ client_id: s.client_id, action: s.action, status: 'dispatched', outbox_id: s.id, ref });
+          } else if (s.action === 'feedback') {
+            const r = await submitFeedback(env, key, app, s.payload);
+            const ref = typeof r['feedback_id'] === 'string' ? r['feedback_id'] : '';
+            await updateOutboxDispatch(db, s.id, 'dispatched', ref);
+            results.push({ client_id: s.client_id, action: s.action, status: 'dispatched', outbox_id: s.id, ref });
+          } else if (s.action === 'memory') {
+            const row = await proposeMemory(env, key, app, s.payload);
+            await updateOutboxDispatch(db, s.id, 'dispatched', row.id);
+            results.push({ client_id: s.client_id, action: s.action, status: 'dispatched', outbox_id: s.id, ref: row.id });
+          } else {
+            results.push({ client_id: s.client_id, action: s.action, status: 'stored', outbox_id: s.id });
+          }
+        } catch (e) {
+          const message = e instanceof Error ? e.message : String(e);
+          await updateOutboxDispatch(db, s.id, 'error', undefined, message);
+          results.push({ client_id: s.client_id, action: s.action, status: 'error', outbox_id: s.id, error: message });
+        }
+      }
+      const modeInfo = await currentBrainMode(db, env, key.organizationId, 'outbox_replay');
+      return json(brainEnvelope({ results, brain_mode: modeInfo.mode }, brainCtx(key, app)), 200, { 'x-core-brain-mode': modeInfo.mode });
     }
     // ---------------------------------------------------------- CF-8 people
     if (path === '/v1/brain/people' && method === 'POST') {
@@ -1307,12 +1427,24 @@ async function handleFetch(req: Request, env: Env, ctx?: ExecutionContext): Prom
     };
     if (path === '/v1/core/status' && method === 'GET') {
       const { key } = await requireBrain(env, req, 'core:read');
+      // CF-27: the failsafe block — the org's rung on the brain
+      // ladder, every circuit's state and the recent mode
+      // transitions. This is the surface apps poll to decide
+      // between full work, degraded work and local/manual mode.
+      const modeInfo = await currentBrainMode(db, env, key.organizationId, 'status');
       return json({
         product: 'CORE',
         contract: CORE_CONTRACT,
         version: env.APP_VERSION ?? 'unknown',
         session_engine: coreEngine(),
         providers: chatProviderStatus(env),
+        failsafe: {
+          brain_mode: modeInfo.mode,
+          brain: modeInfo,
+          circuits: await listCircuits(db),
+          recent_mode_events: await listBrainModeEvents(db, key.organizationId),
+          outbox_replay: '/v1/brain/outbox/replay',
+        },
         // CF-26: the model collective — Qwen3 foundation, the
         // emergency-floor flag and every collective entry's
         // configuration state (docs/MODEL_COLLECTIVE.md §4.1).
@@ -1328,7 +1460,7 @@ async function handleFetch(req: Request, env: Env, ctx?: ExecutionContext): Prom
         // key); payments report their honest configuration state.
         admin: isAdminKey(env, key),
         payments: { provider: 'stripe', configured: stripeConfigured(env) },
-      });
+      }, 200, { 'x-core-brain-mode': modeInfo.mode });
     }
     // ---------------------------------------------------------- CF-26 model collective
     // The collective registry + calibration capital, and the
@@ -1636,6 +1768,14 @@ async function handleFetch(req: Request, env: Env, ctx?: ExecutionContext): Prom
         const body = (await req.json().catch(() => null)) as Record<string, unknown> | null;
         const text = typeof body?.['text'] === 'string' ? body['text'] : '';
         if (!text.trim()) throw new HttpError(400, 'invalid_body', 'text is required');
+        // CF-27: the kill-switch contract at the conversation's
+        // front door — with the brain OFF the turn is refused with
+        // the explicit off contract (the PWA/app switches to manual
+        // mode) instead of a model call or a hang. In degraded /
+        // rules_only modes the turn proceeds: runChatTurn's ladder
+        // serves a fallback or the rules responder and names it.
+        const turnMode = await currentBrainMode(db, env, key.organizationId, 'core_turn');
+        if (turnMode.mode === 'off') return brainOffResponse();
         const stub = coreStub(sessionId);
         if (stub) {
           const res = await stub.fetch('https://core.internal/turn', {
@@ -1652,7 +1792,7 @@ async function handleFetch(req: Request, env: Env, ctx?: ExecutionContext): Prom
             const err = (payload['error'] ?? {}) as { code?: string; message?: string };
             if (err.code) throw new HttpError(res.status, err.code, err.message ?? 'CORE turn failed');
           }
-          return json({ ...payload, session_engine: 'durable_object' }, res.status);
+          return json({ ...payload, session_engine: 'durable_object', brain_mode: turnMode.mode }, res.status, { 'x-core-brain-mode': turnMode.mode });
         }
         const { result, generation, fillerPhrase, toolResult, balance } = await runCoreTurnD1(env, {
           key,
@@ -1663,10 +1803,10 @@ async function handleFetch(req: Request, env: Env, ctx?: ExecutionContext): Prom
           ...(typeof body?.['provider'] === 'string' ? { preferredProvider: body['provider'] } : {}),
         });
         if (result.status === 'failed') {
-          return json({ session_id: sessionId, generation, status: 'failed', error: result.error, attempts: result.attempts, filler_phrase: fillerPhrase, tool_result: toolResult, tools_used: result.toolsUsed ?? [], session_engine: 'd1_fallback' }, 502);
+          return json({ session_id: sessionId, generation, status: 'failed', error: result.error, attempts: result.attempts, filler_phrase: fillerPhrase, tool_result: toolResult, tools_used: result.toolsUsed ?? [], session_engine: 'd1_fallback', brain_mode: turnMode.mode }, 502, { 'x-core-brain-mode': turnMode.mode });
         }
         if (result.status === 'interrupted') {
-          return json({ session_id: sessionId, generation, status: 'interrupted', attempts: result.attempts, filler_phrase: fillerPhrase, tool_result: toolResult, tools_used: result.toolsUsed ?? [], session_engine: 'd1_fallback' });
+          return json({ session_id: sessionId, generation, status: 'interrupted', attempts: result.attempts, filler_phrase: fillerPhrase, tool_result: toolResult, tools_used: result.toolsUsed ?? [], session_engine: 'd1_fallback', brain_mode: turnMode.mode }, 200, { 'x-core-brain-mode': turnMode.mode });
         }
         return json({
           session_id: sessionId,
@@ -1682,7 +1822,10 @@ async function handleFetch(req: Request, env: Env, ctx?: ExecutionContext): Prom
           function_calling: result.functionCalling ?? 'not_offered',
           minutes_remaining: balance.minutes_remaining,
           session_engine: 'd1_fallback',
-        });
+          brain_mode: result.brain_mode ?? turnMode.mode,
+          served_by: result.served_by ?? 'model',
+          ...(result.cached_at ? { cached_at: result.cached_at } : {}),
+        }, 200, { 'x-core-brain-mode': result.brain_mode ?? turnMode.mode });
       }
       if (method === 'POST' && action === 'barge-in') {
         const { key } = await requireBrain(env, req, 'core:write');
@@ -1973,7 +2116,43 @@ async function handleFetch(req: Request, env: Env, ctx?: ExecutionContext): Prom
         by: key.keyId,
         ...(typeof body['reason'] === 'string' ? { reason: body['reason'] } : {}),
       });
-      return json({ ok: true, kill_switch: await killSwitchEngaged(db, key.organizationId, typeof body['agent_id'] === 'string' ? body['agent_id'] : undefined) });
+      // CF-27: a global kill-switch flip IS a brain-mode switch —
+      // record it on the ladder's history (agent-scoped switches do
+      // not change the org's mode and are skipped by the recorder's
+      // own change check).
+      const modeAfter = await currentBrainMode(db, env, key.organizationId, `kill_switch:${key.keyId}`);
+      return json({
+        ok: true,
+        kill_switch: await killSwitchEngaged(db, key.organizationId, typeof body['agent_id'] === 'string' ? body['agent_id'] : undefined),
+        brain_mode: modeAfter.mode,
+      }, 200, { 'x-core-brain-mode': modeAfter.mode });
+    }
+    // CF-27: the circuit breakers' operator surface — list every
+    // circuit with its state, and the manual fuse (force open /
+    // force closed). Admin-gated like the kill switch; every manual
+    // action is audited in src/failsafe.ts.
+    if (path === '/v1/reliability/circuits' && method === 'GET') {
+      const { key } = await requireBrain(env, req, 'core:read');
+      requireAdmin(env, key);
+      return json({ circuits: await listCircuits(db) });
+    }
+    if (path === '/v1/reliability/circuits/control' && method === 'POST') {
+      const { key } = await requireBrain(env, req, 'core:write');
+      requireAdmin(env, key);
+      const body = (await req.json().catch(() => ({}))) as Record<string, unknown>;
+      const circuitKey = typeof body['circuit_key'] === 'string' ? body['circuit_key'] : '';
+      const action = body['action'] === 'close' ? 'close' : body['action'] === 'open' ? 'open' : '';
+      if (!/^(provider|model|integration):[A-Za-z0-9:_-]{1,120}$/.test(circuitKey) || !action) {
+        throw new HttpError(400, 'validation_error', "circuit_key ('provider:<id>' | 'model:workers-ai' | 'integration:<id>') and action ('open' | 'close') are required");
+      }
+      const circuit = await setCircuitManual(db, {
+        circuitKey,
+        action,
+        by: key.keyId,
+        ...(typeof body['reason'] === 'string' ? { reason: body['reason'] } : {}),
+      });
+      const modeAfter = await currentBrainMode(db, env, key.organizationId, `circuit_control:${key.keyId}`);
+      return json({ ok: true, circuit, brain_mode: modeAfter.mode }, 200, { 'x-core-brain-mode': modeAfter.mode });
     }
     if (path === '/v1/reliability/resolutions' && method === 'POST') {
       const { key } = await requireBrain(env, req, 'core:write');
@@ -2369,6 +2548,10 @@ async function handleFetch(req: Request, env: Env, ctx?: ExecutionContext): Prom
       const key = await requireApiKey(env, req, 'core:write');
       const body = (await req.json().catch(() => null)) as Record<string, unknown> | null;
       if (!body) throw new HttpError(400, 'invalid_body', 'JSON body required');
+      // CF-27: intents steer the whole ecosystem — with the brain
+      // OFF they are refused with the off contract, never executed.
+      const intentMode = await currentBrainMode(db, env, key.organizationId, 'intent');
+      if (intentMode.mode === 'off') return brainOffResponse();
       const result = await submitIntent(
         env,
         key,
@@ -2727,6 +2910,23 @@ export default {
         for (const org of activeOrgs) {
           await refreshPoolForecasts(env.DB, org.organization_id).catch((e: unknown) =>
             console.error('core pool forecast refresh failed:', e instanceof Error ? e.message : String(e)),
+          );
+        }
+        // CF-27 FAILSAFE WATCHDOG: recompute every organization's
+        // brain mode and record transitions (whoever observes a
+        // change first writes it — the watchdog guarantees the
+        // record even when nobody calls the status endpoint), and
+        // raise one audit alert per episode for circuits stuck
+        // open. Recovery itself is probe-driven by real traffic;
+        // the watchdog never silently repairs. Best-effort, like
+        // the rest of the cron path.
+        const watchdog = await runFailsafeWatchdog(env.DB, chatProviderStatus(env), CHAT_CHAIN).catch((e: unknown) => {
+          console.error('core failsafe watchdog failed:', e instanceof Error ? e.message : String(e));
+          return null;
+        });
+        if (watchdog && (watchdog.transitions > 0 || watchdog.stuck_alerts > 0)) {
+          console.log(
+            `core failsafe watchdog: orgs=${watchdog.organizations} transitions=${watchdog.transitions} stuck_alerts=${watchdog.stuck_alerts}`,
           );
         }
         // CF-20: DREAMS on the single cron. The account's Free-plan

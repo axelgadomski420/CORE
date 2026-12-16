@@ -125,6 +125,14 @@ Pakiet wdrożeniowy po stronie CORE: `apps/cloudflare/src/theme.ts` —
   PWA (wariant + duży druk + mniej ruchu + tryb ruchu ≥72 px), cache
   powłoki `core-shell-v21-uiunif`. Testy 270/270, w tym 7 nowych motywu
   na prawdziwym D1 (podpytanie → plan → zatwierdzenie → dowód → Cofnij).
+  **Na żywo od 2026-12-16 ~02:14** (wdrożenie aa093332, wersja 32e9dbe9,
+  100%): pełny przepływ motywu zweryfikowany na produkcji (podpytanie →
+  plan → executed → tokeny ciemniejszego → Cofnij → domyślny), migracja
+  0030 nałożona na żywe D1, push GitHub jednym commitem delty
+  `2119cedf`. Znany brak kosmetyczny: binding APP_VERSION żywego Workera
+  nadal brzmi 0.27.0-cf26-kolektyw (status tak raportuje; kod jest 0.28) —
+  poprawka przez PATCH ustawień czeka na ponowne połączenie konektora
+  Cloudflare przez właściciela.
 - **LUMLIST** — korekta założenia roboczego: przebieg 3 budowy LUMLIST
   sam zamienił indygo na złoto ciepłej głębi (korekta właściciela
   2026-12-16 00:25), więc ten przyrost dodał wpis `LUMLIST_REGISTRY`

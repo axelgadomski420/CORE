@@ -25,6 +25,17 @@ import {
   type ChatRoutePlan,
 } from './llm-optimizer.js';
 import { forecastPoolSkips } from './forecast.js';
+import {
+  breakerFailure,
+  breakerGate,
+  breakerSuccess,
+  cacheKeyFor,
+  cacheLookup,
+  cacheStore,
+  failsafeEnabled,
+  rulesReply,
+  type BrainMode,
+} from './failsafe.js';
 
 interface PolicyRowLike {
   org_id: string;
@@ -510,6 +521,16 @@ export interface ChatTurnResult {
    * definitions, 'provider_unsupported' when it could not (the
    * named degradation: the turn then behaves like CF-11). */
   functionCalling?: 'model_driven' | 'provider_unsupported' | 'not_offered';
+  /** CF-27: which rung of the brain ladder served this turn —
+   * 'model' (the chain), 'cache' (a previous model answer to the
+   * exact same question) or 'rules' (the deterministic rules
+   * responder). Absent = 'model'. */
+  served_by?: 'model' | 'cache' | 'rules';
+  /** CF-27: the brain mode the ladder computed for this turn. */
+  brain_mode?: BrainMode;
+  /** CF-27: when served_by is 'cache', when the cached answer was
+   * originally produced. */
+  cached_at?: string;
 }
 
 /** CF-12: hard cap on model->tool->model iterations in one turn,
@@ -604,6 +625,14 @@ export async function runChatTurn(
   let hadProviderFailure = false;
   let attemptStart = 0;
   const promptHash = await sha256Hex(input.messages.map((m) => `${m.role}:${m.content}`).join('\n'));
+  // CF-27: the failsafe ladder's cache key — the last user message,
+  // normalized. Successful model answers are stored under it; when
+  // no model can serve, the cache rung and then the rules rung
+  // answer from it (src/failsafe.ts). Fuses guard real providers
+  // only: deterministic test fakes (CF_TEST_MODE=1) bypass them.
+  const fusesOn = failsafeEnabled(env as { CF_TEST_MODE?: string });
+  const lastUserMessage = [...input.messages].reverse().find((m) => m.role === 'user');
+  const cacheHash = lastUserMessage ? await cacheKeyFor(lastUserMessage.content).catch(() => null) : null;
   const ledger = async (
     attempt: ChatAttempt,
     usage?: { inputTokens?: number; outputTokens?: number; latencyMs?: number; errorMessage?: string },
@@ -683,6 +712,19 @@ export async function runChatTurn(
       attempts.push(attempt);
       await ledger(attempt);
       continue;
+    }
+    // CF-27 circuit breaker: an open circuit refuses the attempt
+    // BEFORE any connection (no timeout cascade); a half-open
+    // circuit lets this call through as the recovery probe, and
+    // its outcome is recorded below like every other attempt's.
+    if (fusesOn) {
+      const gate = await breakerGate(db, `provider:${providerId}`);
+      if (!gate.allowed) {
+        const attempt: ChatAttempt = { provider: providerId, model: adapter.model, status: 'blocked_policy', error_code: 'circuit_open' };
+        attempts.push(attempt);
+        await ledger(attempt);
+        continue;
+      }
     }
     const policy = await loadPolicy(db, input.organizationId, providerId, adapter.model, 'public');
     const verdict = policyVerdict(policy, 'public');
@@ -800,6 +842,13 @@ export async function runChatTurn(
           : completion.toolCalls && completion.toolCalls.length > 0
             ? `Wykonałem ${toolsUsed.length} wywołań narzędzi, ale model nie sformułował końcowej odpowiedzi w limicie ${MAX_TOOL_ITERATIONS} iteracji.`
             : completion.text;
+      // CF-27: a served turn closes the provider's circuit (a
+      // half-open probe that succeeds IS the recovery) and feeds
+      // the ladder's cache rung with the answer.
+      if (fusesOn) {
+        await breakerSuccess(db, `provider:${providerId}`);
+        if (cacheHash && finalText) await cacheStore(db, input.organizationId, cacheHash, finalText, providerId, adapter.model);
+      }
       await finishRun('completed');
       return {
         status: 'completed',
@@ -810,6 +859,7 @@ export async function runChatTurn(
         toolsUsed,
         toolTurns,
         functionCalling: !offerTools ? 'not_offered' : adapter.supportsTools ? 'model_driven' : 'provider_unsupported',
+        served_by: 'model',
       };
     } catch (e) {
       const err = e instanceof ChatProviderError ? e : new ChatProviderError('provider_error', e instanceof Error ? e.message : String(e), null, true);
@@ -827,6 +877,21 @@ export async function runChatTurn(
       };
       attempts.push(attempt);
       await ledger(attempt, { latencyMs: Date.now() - attemptStart, errorMessage: `${err.code}: ${err.message}` });
+      // CF-27: INFRASTRUCTURE failures feed the circuit breaker —
+      // 5xx, timeouts, network errors. A 429 is rate-limit weather
+      // (the optimizer's pool margins and cooldowns handle it) and
+      // a 4xx is our request's fault; neither is an outage, and
+      // counting them would fuse healthy providers (the
+      // llm-optimizer draws exactly this line). A streak of
+      // BREAKER_FAILURE_THRESHOLD (or one failed probe) opens the
+      // circuit until the probe window.
+      if (fusesOn && attempt.status === 'failed') {
+        const http = err.httpStatus ?? null;
+        const infrastructure = http === null ? err.code === 'timeout' || err.code === 'network_error' || err.code === 'provider_error' : http >= 500;
+        if (infrastructure) {
+          await breakerFailure(db, `provider:${providerId}`, `${err.code}: ${err.message}`);
+        }
+      }
       await settleRunStep(db, { organizationId: input.organizationId, runId });
       if (!err.failover) {
         await finishRun('failed');
@@ -907,6 +972,34 @@ export async function runChatTurn(
         errorMessage: e instanceof Error ? e.message : String(e),
       });
     }
+  }
+  // CF-27 — the ladder's lower rungs. No model could serve this
+  // turn (unconfigured, policy-blocked, circuit-open or failing):
+  // before declaring failure, serve (1) the cached model answer to
+  // the exact same question, marked served_by='cache', or (2) the
+  // deterministic rules responder, which names the mode in every
+  // reply and never pretends to understand. Only when there is no
+  // user message to answer does the turn fail as before.
+  if (lastUserMessage) {
+    if (cacheHash) {
+      const hit = await cacheLookup(db, input.organizationId, cacheHash).catch(() => null);
+      if (hit) {
+        await finishRun('completed');
+        return {
+          status: 'completed',
+          text: hit.answer_text,
+          provider: hit.provider as ChatProviderId,
+          model: hit.model,
+          attempts,
+          served_by: 'cache',
+          brain_mode: 'rules_only',
+          cached_at: hit.created_at,
+        };
+      }
+    }
+    const rules = rulesReply(lastUserMessage.content);
+    await finishRun('completed');
+    return { status: 'completed', text: rules.text, attempts, served_by: 'rules', brain_mode: 'rules_only' };
   }
   await finishRun('failed');
   return {

@@ -3,6 +3,7 @@ import { canonicalJson, sha256Hex } from './util.js';
 import { buildZadarmaQuery, zadarmaSignature } from './zadarma.js'
 import { resolveZadarmaCredentials } from './vault.js';;
 import { assertPublicUrl, ChatProviderError, ProviderError, type Env } from './providers.js';
+import { breakerFailure, breakerGate, breakerSuccess, failsafeEnabled } from './failsafe.js';
 
 export { ChatProviderError };
 
@@ -1706,6 +1707,19 @@ export async function callIntegration(
   if (row.status !== 'active') {
     return fail('egress_destination_denied', `Integration '${row.tool_name}' is disabled — no endpoint was contacted`);
   }
+  // CF-27 circuit breaker per integration: a streak of transport
+  // or 5xx failures opens the circuit and later calls are refused
+  // before any connection (the caller degrades instead of waiting
+  // out a dead endpoint on every call). Any HTTP answer below 500
+  // — even a 4xx — proves the service is alive and closes it.
+  const fusesOn = failsafeEnabled(env as { CF_TEST_MODE?: string });
+  const circuitKey = `integration:${row.id}`;
+  if (fusesOn) {
+    const gate = await breakerGate(env.DB, circuitKey);
+    if (!gate.allowed) {
+      return fail('circuit_open', `Integration '${row.tool_name}' circuit is open after repeated failures; the endpoint was not contacted (CF-27 failsafe)`);
+    }
+  }
   let endpoint: URL;
   try {
     endpoint = new URL(row.endpoint_url);
@@ -1751,11 +1765,16 @@ export async function callIntegration(
     const { text, bytes } = await readBodyCapped(res, MAX_MODEL_BYTES);
     const latencyMs = Date.now() - started;
     await settleEgress(env, handle, 'completed', { httpStatus: res.status, responseBytes: bytes, latencyMs });
+    if (fusesOn) {
+      if (res.status >= 500) await breakerFailure(env.DB, circuitKey, `HTTP ${res.status} from integration '${row.tool_name}'`);
+      else await breakerSuccess(env.DB, circuitKey);
+    }
     return { httpStatus: res.status, text, latencyMs };
   } catch (e) {
     const isTimeout = e instanceof Error && (e.name === 'TimeoutError' || e.name === 'AbortError');
     const code = isTimeout ? 'timeout' : e instanceof ProviderError ? e.code : 'network_error';
     await settleEgress(env, handle, 'failed', { errorCode: code, latencyMs: Date.now() - started });
+    if (fusesOn) await breakerFailure(env.DB, circuitKey, `${code}: integration '${row.tool_name}' call failed`);
     if (e instanceof ProviderError) throw e;
     throw new ProviderError(code, isTimeout ? `Integration '${row.tool_name}' timed out after ${timeoutMs} ms` : `Integration '${row.tool_name}' request failed: ${e instanceof Error ? e.message : String(e)}`);
   }
