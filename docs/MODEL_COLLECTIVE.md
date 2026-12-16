@@ -699,3 +699,37 @@ Trzy domknięcia wokół HARD STOPU z §12.4:
   Test: test/quota-degradation.test.ts (symulowane wyczerpanie
   wszystkich dostawców → czat w trybie regułowym, misja w
   kolejce, zero wywołań płatnych).
+
+## Wiertło kalibracyjne (0.34.0-arcydzielo) — pętla uczenia na żywych próbkach
+
+Do 0.34 mechanizm kalibracji (prognoza → wykonanie → rozliczenie → kapitał
+Brier) był kompletny w kodzie, ale na produkcji `model_forecasts` miał **0
+rekordów** — pętla nigdy nie ruszyła, kapitał kalibracji był pusty. Wiertło
+kalibracyjne (`src/calibration-drill.ts`) domyka pętlę na podłodze Workers AI,
+bez sekretów i bez kosztów:
+
+- **Zadania deterministyczne** w trzech domenach (`arytmetyka`, `daty`,
+  `porzadkowanie`): treść i klucz odpowiedzi powstają z tego samego ziarna
+  (mulberry32 z hasha domeny i indeksu), więc rozliczenie nie zależy od
+  sędziego ani od człowieka. Generator produkuje treść zadania z gotowej
+  odpowiedzi — klucz jest prawdziwy z konstrukcji, a testy weryfikują go
+  niezależnie (ewaluacja wyrażenia, przeliczenie daty UTC, sortowanie listy).
+- **Prognoza przed wykonaniem**: prawdopodobieństwo sukcesu modelu w domenie
+  z jego rozliczonych prognoz (estymator Laplace'a, prior 0,5, clamp
+  0,05–0,95), aktualizowane sekwencyjnie w obrębie przebiegu — kapitał rośnie
+  wraz z próbkami, a prognoza uczy się na bieżąco.
+- **Wykonanie**: krok modelu dokładnie z podanego tieru (`runModelStep` bez
+  taskType), `dataClass: public` — zadania są syntetyczne, zapora treningu
+  nie ma tu czego chronić, a dostawcy zewnętrzni nie są potrzebni.
+- **Rozliczenie**: odpowiedź wyciągana tolerancyjnie (data RRRR-MM-DD, liczby
+  całkowite) i porównywana z kluczem; `outcome` 1/0. Awaria platformy
+  (status kroku inny niż `completed`) rozlicza prognozę jako `null` —
+  niedostępność dostawcy nie psuje kapitału modelu.
+- **Trasa**: `POST /v1/admin/calibration/drill` (klucz Brain + admin),
+  body `{tier?, domain?, count?, start_index?}`; limit 12 zadań na wywołanie
+  chroni pulę neuronów Workers AI (10 000/dobę). Przebieg startowy 0.34:
+  worker × 3 domeny × 8 zadań — powyżej progu kapitału (5 próbek) dla modelu
+  podstawowego we wszystkich domenach wiertła.
+- Testy: `test/calibration-drill.test.ts` (klucze weryfikowane niezależnie
+  od generatora; sekwencja prognoz i kapitał Brier pod adapterem testowym
+  są dokładnie przewidywalne).

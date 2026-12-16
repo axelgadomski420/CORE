@@ -231,6 +231,12 @@ const zadarmaConnectedNumbers: string[] = [];
 let hooksEchoCount = 0;
 let hooksLastAuthorization: string | undefined;
 let hooksLastBody = '';
+// ARCYDZIEŁO 0.34 fixture: the ecosystem app's intent-handler
+// endpoint. Calls are captured (signature header + raw body) and
+// answered per intentHookMode, so tests can verify the signed
+// dispatch and the failure path end to end.
+let intentHookMode: 'ok' | 'fail' = 'ok';
+const intentHookCalls: { url: string; signature: string | null; capability: string | null; body: string }[] = [];
 
 // CF-5 fixture state (Wikidata / Wikipedia / EUR-Lex). Shapes mirror
 // the live APIs verified 2026-12-14: wbgetentities entities/claims,
@@ -482,7 +488,7 @@ beforeAll(async () => {
         res.writeHead(pushStatusByPath.get(req.url ?? '') ?? pushResponseStatus);
         res.end();
       });
-    } else if (req.url?.startsWith('/groq/') || req.url?.startsWith('/mistral/') || req.url?.startsWith('/openrouter/') || req.url?.startsWith('/nvidia/') || req.url?.startsWith('/nvcf-stt/') || req.url?.startsWith('/nvcf-tts/') || req.url?.startsWith('/googleai/') || req.url?.startsWith('/google-stt/') || req.url?.startsWith('/google-tts/') || req.url?.startsWith('/hooks/') || req.url?.startsWith('/zadarma/') || req.url?.startsWith('/stripe/') || req.url?.startsWith('/gusbir') || req.url?.startsWith('/vatlist/')) {
+    } else if (req.url?.startsWith('/groq/') || req.url?.startsWith('/mistral/') || req.url?.startsWith('/openrouter/') || req.url?.startsWith('/nvidia/') || req.url?.startsWith('/nvcf-stt/') || req.url?.startsWith('/nvcf-tts/') || req.url?.startsWith('/googleai/') || req.url?.startsWith('/google-stt/') || req.url?.startsWith('/google-tts/') || req.url?.startsWith('/hooks/') || req.url?.startsWith('/inthandler/') || req.url?.startsWith('/zadarma/') || req.url?.startsWith('/stripe/') || req.url?.startsWith('/gusbir') || req.url?.startsWith('/vatlist/')) {
       // CF-11 fixture: Groq/Mistral chat completions, Groq Whisper
       // transcriptions and generic integration hooks. These routes
       // need the request body, so they collect it first.
@@ -801,6 +807,20 @@ beforeAll(async () => {
               /* client already aborted (executor timeout) */
             }
           }, 1500);
+        } else if (req.url?.startsWith('/inthandler/')) {
+          intentHookCalls.push({
+            url: req.url ?? '',
+            signature: typeof req.headers['x-core-signature'] === 'string' ? req.headers['x-core-signature'] : null,
+            capability: typeof req.headers['x-core-capability'] === 'string' ? req.headers['x-core-capability'] : null,
+            body: bodyText,
+          });
+          if (intentHookMode === 'fail') {
+            res.writeHead(500, { 'content-type': 'application/json' });
+            res.end(JSON.stringify({ error: 'app exploded (fixture)' }));
+          } else {
+            res.writeHead(200, { 'content-type': 'application/json' });
+            res.end(JSON.stringify({ summary: 'Aplikacja fixture potwierdziła wykonanie kroku.', ref_id: 'fixture-ref-1', data: { fixture: true } }));
+          }
         } else if (req.url?.startsWith('/hooks/')) {
           hooksEchoCount++;
           hooksLastAuthorization = req.headers.authorization;
@@ -3523,7 +3543,7 @@ describe('CF audit (whole edition)', () => {
       const freshDb = await fresh.getD1Database('DB');
       const migrationsDir = join(appDir, 'migrations');
       const files = readdirSync(migrationsDir).filter((f) => f.endsWith('.sql')).sort();
-      expect(files.length).toBe(33); // CF-15 added 0015, CF-16 added 0016, CF-10 added 0017-0019, CF-17 added 0020, CF-18 added 0021, CF-19 added 0022, CF-20 added 0023 (stripe_events), CF-21 added 0024 (ecosystem), CF-23 added 0025 (test plan), CF-22 added 0026 (applink tokens), CF-24 added 0027 (strategies + forecasts + context cache), CF-25 added 0028 (intent_requests), CF-26 added 0029 (model_forecasts), UI-UNIF added 0030 (user_theme_prefs), CF-27 added 0031 (failsafe: circuit_breakers, brain_mode_events, app_outbox, chat_response_cache), PIRAMIDA added 0032 (error_guardians), POTWÓR added 0033 (free_quota windows+state)
+      expect(files.length).toBe(34); // CF-15 added 0015, CF-16 added 0016, CF-10 added 0017-0019, CF-17 added 0020, CF-18 added 0021, CF-19 added 0022, CF-20 added 0023 (stripe_events), CF-21 added 0024 (ecosystem), CF-23 added 0025 (test plan), CF-22 added 0026 (applink tokens), CF-24 added 0027 (strategies + forecasts + context cache), CF-25 added 0028 (intent_requests), CF-26 added 0029 (model_forecasts), UI-UNIF added 0030 (user_theme_prefs), CF-27 added 0031 (failsafe: circuit_breakers, brain_mode_events, app_outbox, chat_response_cache), PIRAMIDA added 0032 (error_guardians), POTWÓR added 0033 (free_quota windows+state), ARCYDZIEŁO added 0034 (intent_app_handlers)
       for (const file of files) {
         for (const statement of splitSqlStatements(readFileSync(join(migrationsDir, file), 'utf8'))) {
           await freshDb.prepare(statement).run();
@@ -8729,6 +8749,202 @@ describe('CF-25 intent language', () => {
       body: JSON.stringify({ text: 'Co czeka na zatwierdzenie?' }),
     });
     const foreign = await api(`/v1/intents/${String(planned.body['id'])}`, KEY_INTENT_OTHER);
+    expect(foreign.status).toBe(404);
+  });
+});
+
+describe('ARCYDZIEŁO 0.34 — intent app handlers (kontrakty aplikacji) + mission close', () => {
+  const KEY_H_ADMIN = 'rdr_aaaa0034.hadmin-0123456789abcdef0123456789';
+  const KEY_H_USER = 'rdr_bbbb0034.huser-0123456789abcdef0123456789';
+  const KEY_H_FOREIGN = 'rdr_cccc0034.hforeign-0123456789abcdef0123456';
+  const ORG_H = 'org-handlers';
+  const APPLINK_TEST_SECRET = 'test-applink-secret-cf22-0123456789abcdef';
+
+  beforeAll(async () => {
+    await seedKey(KEY_H_ADMIN, ORG_H, ['core:read', 'core:write', 'admin', 'missions:read', 'missions:write']);
+    await seedKey(KEY_H_USER, ORG_H, ['core:read', 'core:write', 'missions:read', 'missions:write']);
+    await seedKey(KEY_H_FOREIGN, 'org-handlers-foreign', ['core:read', 'core:write', 'missions:read', 'missions:write']);
+  });
+
+  it('handler registration validates admin, capability and endpoint', async () => {
+    const forbidden = await api('/v1/core/intents/handlers', KEY_H_USER, {
+      method: 'PUT',
+      body: JSON.stringify({ capability_id: 'saldo.finance.summary', endpoint_url: `${fixtureBase}/inthandler/saldo` }),
+    });
+    expect(forbidden.status).toBe(403);
+    const unknown = await api('/v1/core/intents/handlers', KEY_H_ADMIN, {
+      method: 'PUT',
+      body: JSON.stringify({ capability_id: 'saldo.nope', endpoint_url: `${fixtureBase}/inthandler/saldo` }),
+    });
+    expect(unknown.status).toBe(400);
+    expect((unknown.body['error'] as Record<string, unknown>)['code']).toBe('unknown_capability');
+    const coreCap = await api('/v1/core/intents/handlers', KEY_H_ADMIN, {
+      method: 'PUT',
+      body: JSON.stringify({ capability_id: 'core.status', endpoint_url: `${fixtureBase}/inthandler/core` }),
+    });
+    expect(coreCap.status).toBe(400);
+    expect((coreCap.body['error'] as Record<string, unknown>)['code']).toBe('handler_not_for_core');
+    const plainHttp = await api('/v1/core/intents/handlers', KEY_H_ADMIN, {
+      method: 'PUT',
+      body: JSON.stringify({ capability_id: 'saldo.finance.summary', endpoint_url: 'http://example.com/hook' }),
+    });
+    expect(plainHttp.status).toBe(400);
+    expect((plainHttp.body['error'] as Record<string, unknown>)['code']).toBe('invalid_handler_endpoint');
+    const withCreds = await api('/v1/core/intents/handlers', KEY_H_ADMIN, {
+      method: 'PUT',
+      body: JSON.stringify({ capability_id: 'saldo.finance.summary', endpoint_url: 'https://user:pass@example.com/hook' }),
+    });
+    expect(withCreds.status).toBe(400);
+  });
+
+  it('registers, lists and removes a handler; the catalogue shows effective availability', async () => {
+    const put = await api('/v1/core/intents/handlers', KEY_H_ADMIN, {
+      method: 'PUT',
+      body: JSON.stringify({ capability_id: 'saldo.finance.summary', endpoint_url: `${fixtureBase}/inthandler/saldo` }),
+    });
+    expect(put.status).toBe(200);
+    expect((put.body['handler'] as Record<string, unknown>)['app']).toBe('saldo');
+    const list = await api('/v1/core/intents/handlers', KEY_H_ADMIN);
+    expect((list.body['items'] as Record<string, unknown>[]).map((h) => h['capability_id'])).toContain('saldo.finance.summary');
+    const caps = await api('/v1/intents/capabilities', KEY_H_USER);
+    const saldo = (caps.body['items'] as Record<string, unknown>[]).find((i) => i['id'] === 'saldo.finance.summary');
+    expect(saldo?.['availability']).toBe('pending_deploy');
+    expect(saldo?.['handler_registered']).toBe(true);
+    expect(saldo?.['effective_availability']).toBe('live');
+    const del = await api('/v1/core/intents/handlers/saldo.finance.summary', KEY_H_ADMIN, { method: 'DELETE' });
+    expect(del.status).toBe(200);
+    const caps2 = await api('/v1/intents/capabilities', KEY_H_USER);
+    const saldo2 = (caps2.body['items'] as Record<string, unknown>[]).find((i) => i['id'] === 'saldo.finance.summary');
+    expect(saldo2?.['effective_availability']).toBe('pending_deploy');
+    const delAgain = await api('/v1/core/intents/handlers/saldo.finance.summary', KEY_H_ADMIN, { method: 'DELETE' });
+    expect(delAgain.status).toBe(404);
+  });
+
+  it('read intent dispatches to the registered handler with a verifiable HMAC signature', async () => {
+    await api('/v1/core/intents/handlers', KEY_H_ADMIN, {
+      method: 'PUT',
+      body: JSON.stringify({ capability_id: 'saldo.finance.summary', endpoint_url: `${fixtureBase}/inthandler/saldo` }),
+    });
+    const before = intentHookCalls.length;
+    const res = await api('/v1/intents', KEY_H_USER, {
+      method: 'POST',
+      body: JSON.stringify({ text: 'Pokaż podsumowanie finansów w SALDO' }),
+    });
+    expect(res.status).toBe(201);
+    expect(res.body['status']).toBe('executed');
+    const proof = res.body['proof'] as { steps: Record<string, unknown>[] };
+    expect(proof.steps[0]?.['via']).toBe('app_handler');
+    expect(proof.steps[0]?.['ref_id']).toBe('fixture-ref-1');
+    expect(String(proof.steps[0]?.['summary'])).toContain('fixture');
+    expect(intentHookCalls.length).toBe(before + 1);
+    const call = intentHookCalls[intentHookCalls.length - 1]!;
+    expect(call.capability).toBe('saldo.finance.summary');
+    const expected = `sha256=${createHmac('sha256', APPLINK_TEST_SECRET).update(call.body).digest('hex')}`;
+    expect(call.signature).toBe(expected);
+    const payload = JSON.parse(call.body) as Record<string, unknown>;
+    expect(payload['capability_id']).toBe('saldo.finance.summary');
+    expect(payload['organization_id']).toBe(ORG_H);
+  });
+
+  it('dispatch failure marks the intent failed with intent_dispatch_failed — never a fake proof', async () => {
+    intentHookMode = 'fail';
+    try {
+      const res = await api('/v1/intents', KEY_H_USER, {
+        method: 'POST',
+        body: JSON.stringify({ text: 'Pokaż podsumowanie finansów w SALDO' }),
+      });
+      expect(res.body['status']).toBe('failed');
+      expect(res.body['error_code']).toBe('intent_dispatch_failed');
+      expect(res.body['proof']).toBeNull();
+    } finally {
+      intentHookMode = 'ok';
+    }
+  });
+
+  it('HALO write intent: plan via handler, approve executes through the app, undo names the missing app undo', async () => {
+    await api('/v1/core/intents/handlers', KEY_H_ADMIN, {
+      method: 'PUT',
+      body: JSON.stringify({ capability_id: 'halo.secretary.task', endpoint_url: `${fixtureBase}/inthandler/halo` }),
+    });
+    const planned = await api('/v1/intents', KEY_H_USER, {
+      method: 'POST',
+      body: JSON.stringify({ text: 'Sekretarka: zadzwoń jutro do klienta z przypomnieniem' }),
+    });
+    expect(planned.body['status']).toBe('awaiting_approval');
+    const plan = planned.body['plan'] as { blocked_reason: string | null; steps: Record<string, unknown>[] };
+    expect(plan.blocked_reason).toBeNull();
+    expect(plan.steps[0]?.['via_handler']).toBe(true);
+    const id = String(planned.body['id']);
+    const approved = await api(`/v1/intents/${id}/approve`, KEY_H_USER, { method: 'POST', body: '{}' });
+    expect(approved.status).toBe(200);
+    expect(approved.body['status']).toBe('executed');
+    const undone = await api(`/v1/intents/${id}/undo`, KEY_H_USER, { method: 'POST', body: '{}' });
+    expect(undone.status).toBe(200);
+    const undo = undone.body['undo'] as { steps: Record<string, unknown>[] };
+    expect(undo.steps[0]?.['result']).toBe('app_undo_not_supported');
+  });
+
+  it('a plan blocked for a missing handler unblocks at approve time once the handler registers', async () => {
+    const planned = await api('/v1/intents', KEY_H_USER, {
+      method: 'POST',
+      body: JSON.stringify({ text: 'Wystaw fakturę dla klienta za konsultacje' }),
+    });
+    expect(planned.body['status']).toBe('awaiting_approval');
+    const plan = planned.body['plan'] as { blocked_reason: string | null };
+    expect(String(plan.blocked_reason)).toContain('nie zarejestrowała w CORE handlera');
+    const id = String(planned.body['id']);
+    const early = await api(`/v1/intents/${id}/approve`, KEY_H_USER, { method: 'POST', body: '{}' });
+    expect(early.status).toBe(409);
+    await api('/v1/core/intents/handlers', KEY_H_ADMIN, {
+      method: 'PUT',
+      body: JSON.stringify({ capability_id: 'saldo.invoice.issue', endpoint_url: `${fixtureBase}/inthandler/saldo` }),
+    });
+    const approved = await api(`/v1/intents/${id}/approve`, KEY_H_USER, { method: 'POST', body: '{}' });
+    expect(approved.status).toBe(200);
+    expect(approved.body['status']).toBe('executed');
+    const proof = approved.body['proof'] as { steps: Record<string, unknown>[] };
+    expect(proof.steps[0]?.['via']).toBe('app_handler');
+  });
+
+  it('mission close: a queued mission closes with a reason in the registry; a started one refuses', async () => {
+    const missionId = crypto.randomUUID();
+    const stepId = crypto.randomUUID();
+    const now = '2026-12-16T08:00:00.000Z';
+    await db
+      .prepare(
+        `INSERT INTO missions (id, organization_id, template_key, template_version, title, goal, input, status, steps_total, steps_reserved, steps_consumed, budget_day, created_at, updated_at)
+         VALUES (?, ?, 'market-scan', 1, 'CF-22 smoke (fixture)', 'test', '{}', 'queued', 1, 0, 0, '2026-12-16', ?, ?)`,
+      )
+      .bind(missionId, ORG_H, now, now)
+      .run();
+    await db
+      .prepare(
+        `INSERT INTO mission_steps (id, mission_id, organization_id, seq, step_key, agent_id, kind, title, status, input, created_at, updated_at)
+         VALUES (?, ?, ?, 1, 'scan', 'SEARCH', 'local', 'Krok testowy', 'queued', '{}', ?, ?)`,
+      )
+      .bind(stepId, missionId, ORG_H, now, now)
+      .run();
+    const noReason = await api(`/v1/missions/${missionId}/close`, KEY_H_USER, { method: 'POST', body: '{}' });
+    expect(noReason.status).toBe(400);
+    const closed = await api(`/v1/missions/${missionId}/close`, KEY_H_USER, {
+      method: 'POST',
+      body: JSON.stringify({ reason: 'Zadanie testowe CF-22 — wykonawca nigdy nie wystartował; zamykane decyzją operatora.' }),
+    });
+    expect(closed.status).toBe(200);
+    expect(closed.body['status']).toBe('failed');
+    expect(String(closed.body['error'])).toContain('closed_by_operator:');
+    const step = await db.prepare('SELECT status, error FROM mission_steps WHERE id = ?').bind(stepId).first<{ status: string; error: string }>();
+    expect(step?.status).toBe('blocked');
+    expect(step?.error).toBe('mission_closed');
+    const again = await api(`/v1/missions/${missionId}/close`, KEY_H_USER, {
+      method: 'POST',
+      body: JSON.stringify({ reason: 'drugi raz' }),
+    });
+    expect(again.status).toBe(409);
+    const foreign = await api(`/v1/missions/${missionId}/close`, KEY_H_FOREIGN, {
+      method: 'POST',
+      body: JSON.stringify({ reason: 'nie moja organizacja' }),
+    });
     expect(foreign.status).toBe(404);
   });
 });

@@ -254,3 +254,58 @@ kanał wejścia wprost.
 - Język Intencji nie omija bramki mandatów misji ani PCAFE: intencja
   tworząca misję tworzy zadanie Brain w stanie początkowym, a własne
   bramki misji działają jak dotąd.
+
+## Kontrakty handlerów aplikacji (0.34.0-arcydzielo) — koniec martwego 409
+
+Do 0.34 cztery zdolności aplikacyjne (`halo.secretary.task`,
+`saldo.finance.summary`, `saldo.invoice.issue`, `lumen.search`) miały status
+`pending_deploy`, a ich wykonanie kończyło się twardym 409 — po stronie CORE
+nie istniał żaden mechanizm, do którego aplikacja mogłaby się podpiąć.
+0.34 wprowadza **kontrakt handlera v1** po stronie CORE (migracja 0034,
+tabela `intent_app_handlers`, zakres: organizacja):
+
+- **Rejestracja** (admin organizacji): `PUT /v1/core/intents/handlers`
+  `{capability_id, endpoint_url}`; odczyt: `GET /v1/core/intents/handlers`;
+  usunięcie: `DELETE /v1/core/intents/handlers/:capabilityId`. Zdolności
+  własne CORE nie przyjmują handlerów (`handler_not_for_core`). Endpoint:
+  https wszędzie; http wyłącznie na loopbacku (dev); poświadczenia w URL
+  zabronione — sekretem jest podpis, nie adres.
+- **Planowanie**: katalog `GET /v1/intents/capabilities` zwraca dla każdej
+  zdolności `handler_registered` i `effective_availability`. Plan intencji
+  przelicza handlery na żywo: zdolność z handlerem planuje się jako `live`
+  (krok z `via_handler`), bez handlera plan nazywa brak wprost
+  („aplikacja X nie zarejestrowała w CORE handlera tej zdolności…") i blokuje
+  zatwierdzenie — a zatwierdzenie przelicza plan jeszcze raz, więc
+  rejestracja handlera między planem a akceptacją odblokowuje intencję.
+- **Wykonanie**: połączenie wychodzi wyłącznie przez twierdzę egress
+  (`callIntentHandler` w `src/egress.ts` — endpoint ładowany z
+  zarejestrowanego rekordu, audyt egress przed połączeniem, ochrona
+  SSRF, wyłącznik CF-27; `intent.ts` nie woła sieci bezpośrednio,
+  zgodnie ze skanem CF-8). CORE wysyła na endpoint aplikacji `POST` z JSON
+  `{v:1, intent_id, capability_id, app, organization_id, params, issued_at}`
+  i nagłówkami `x-core-capability`, `x-core-intent` oraz
+  `x-core-signature: sha256=<HMAC-SHA256(APPLINK_SECRET, body)>` — ten sam
+  sekret i schemat podpisu co AppLink, więc aplikacja weryfikuje nadawcę
+  posiadaną już parą. Odpowiedź aplikacji `{summary, ref_id?, data?}` staje
+  się dowodem kroku (`via: app_handler`). Błąd sieci albo HTTP ≠ 2xx =
+  intencja `failed` z kodem `intent_dispatch_failed` — nigdy fałszywy dowód.
+  Timeout wywołania: 10 s. Bez `APPLINK_SECRET` w CORE: 503
+  `applink_unconfigured` (nazwany brak konfiguracji, nie cicha awaria).
+- **Cofanie**: kontrakt v1 nie ma operacji cofania po stronie aplikacji —
+  `undo` intencji wykonanej przez handler zwraca uczciwy wynik
+  `app_undo_not_supported` z notą dla użytkownika, zamiast udawać cofnięcie.
+- Noty `pending_deploy` w rejestrze zdolności zaktualizowano do stanu
+  2026-12-16 (SALDO i LUMLIST żyją w produkcji; wcześniejsze noty o błędach
+  500/404 były nieaktualne). Zdolności pozostają `pending_deploy` do chwili
+  rejestracji handlera przez daną aplikację — to jest teraz jedyny brakujący
+  krok i leży po stronie aplikacji, nie CORE.
+
+## Zamykanie misji queued (0.34.0-arcydzielo)
+
+`POST /v1/missions/:id/close` (scope `missions:write`, body `{reason}`)
+zamyka misję, która nigdy nie wystartowała: kroki `queued`/`waiting_approval`
+przechodzą w `blocked` z błędem `mission_closed`, misja finalizuje się jako
+`failed` z błędem `closed_by_operator: <powód>`, a powód trafia do audytu
+(`mission.closed`). Misja w innym stanie niż `queued` odmawia (409) — żywych
+misji nie da się „zamknąć" tą trasą. Powód jest wymagany: zamknięcie jest
+decyzją w rejestrze, nie cichym kasowaniem.

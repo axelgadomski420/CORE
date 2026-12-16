@@ -1082,6 +1082,52 @@ export async function rejectPlannedMission(env: Env, missionId: string): Promise
   await finalizeMission(env, mission, 'failed', 'plan_rejected');
 }
 
+/** ARCYDZIEŁO 0.34 (2026-12-16): operator close for a mission that
+ * never started. The audit found missions sitting in 'queued'
+ * forever (CF-22 smoke-test tasks whose executor never ran) with
+ * NO honest way out: reconcile only serves needs_reconciliation,
+ * and silently deleting queue rows would falsify the registry.
+ * Closing is a terminal decision WITH a reason in the record:
+ * the mission's open steps are blocked as 'mission_closed', the
+ * mission finalizes through the same path as any failure
+ * (reservation released, experience + strategy outcome recorded)
+ * with error 'closed_by_operator: <reason>', and the audit gets
+ * a dedicated mission.closed entry carrying the reason. Only
+ * 'queued' missions can be closed — anything already moving or
+ * terminal is refused with 409, never rewritten. */
+export async function closeQueuedMission(
+  env: Env,
+  input: { organizationId: string; missionId: string; reason: string },
+): Promise<{ mission_id: string; status: string; error: string }> {
+  const db = env.DB;
+  const reason = (input.reason ?? '').trim();
+  if (!reason) throw new HttpError(400, 'close_reason_required', 'Zamknięcie misji wymaga powodu — rejestr nie zna cichych zamknięć.');
+  const mission = await db
+    .prepare('SELECT * FROM missions WHERE id = ? AND organization_id = ?')
+    .bind(input.missionId, input.organizationId)
+    .first<MissionRow>();
+  if (!mission) throw new HttpError(404, 'mission_not_found', 'Misja nie istnieje w Twojej organizacji.');
+  if (mission.status !== 'queued') {
+    throw new HttpError(409, 'mission_not_queued', `Misja ma status ${mission.status} — zamknąć można tylko misję, która nigdy nie wystartowała (queued).`);
+  }
+  const error = `closed_by_operator: ${reason}`.slice(0, 500);
+  const at = nowIso();
+  await db
+    .prepare("UPDATE mission_steps SET status = 'blocked', error = 'mission_closed', updated_at = ? WHERE mission_id = ? AND status IN ('queued', 'waiting_approval')")
+    .bind(at, mission.id)
+    .run();
+  await appendAudit(db, {
+    organizationId: mission.organization_id,
+    actorType: 'api_key',
+    action: 'mission.closed',
+    entityType: 'mission',
+    entityId: mission.id,
+    metadata: { reason, template_key: mission.template_key },
+  });
+  await finalizeMission(env, mission, 'failed', error);
+  return { mission_id: mission.id, status: 'failed', error };
+}
+
 async function blockMission(db: D1Database, mission: MissionRow, error: string): Promise<AdvanceOutcome> {
   const fresh = await db.prepare('SELECT * FROM missions WHERE id = ?').bind(mission.id).first<MissionRow>();
   if (fresh) await releaseReservation(db, fresh);

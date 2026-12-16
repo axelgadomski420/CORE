@@ -1,6 +1,7 @@
 import { HttpError, type ApiKeyContext } from './auth.js';
 import { appendAudit, newId, nowIso } from './db.js';
 import type { Env } from './providers.js';
+import { callIntentHandler } from './egress.js';
 import {
   createBrainTask,
   ensureApplication,
@@ -163,7 +164,7 @@ export const CAPABILITIES: readonly Capability[] = [
     reversible: true,
     availability: 'pending_deploy',
     pendingNote:
-      'HALO żyje (0.7.1), ale kontrakt zadań sekretarki nie jest jeszcze zarejestrowany jako integracja CORE — plan powstaje, wykonanie czeka na rejestrację kontraktu.',
+      'HALO żyje na produkcji (halo.axelgadomski.workers.dev, 0.7.2). CORE umie już wykonać ten krok, ale dopiero gdy HALO zarejestruje w CORE handler tej zdolności (kontrakt aplikacji, admin API CORE); do tego czasu wykonanie zwraca 409 intent_handler_not_registered.',
     params: [{ name: 'task', type: 'string', required: true, hint: 'Zadanie dla sekretarki' }],
     examples: ['Sekretarka: zadzwoń jutro do klienta z przypomnieniem'],
   },
@@ -175,7 +176,8 @@ export const CAPABILITIES: readonly Capability[] = [
     level: 'read',
     reversible: false,
     availability: 'pending_deploy',
-    pendingNote: 'SALDO na produkcji zwraca HTTP 500 (audyt rodziny 2026-12-15) — zdolność ruszy po naprawie deployu SALDO.',
+    pendingNote:
+      'SALDO żyje na produkcji (saldo.axelgadomski.workers.dev). CORE umie już wykonać ten krok, ale dopiero gdy SALDO zarejestruje w CORE handler tej zdolności (kontrakt aplikacji, admin API CORE); do tego czasu wykonanie zwraca 409 intent_handler_not_registered. (Wcześniejsza nota o HTTP 500 była nieaktualna — deploy SALDO naprawiono 2026-12-16.)',
     params: [],
     examples: ['Pokaż podsumowanie finansów w SALDO'],
   },
@@ -187,7 +189,8 @@ export const CAPABILITIES: readonly Capability[] = [
     level: 'critical_write',
     reversible: false,
     availability: 'pending_deploy',
-    pendingNote: 'SALDO na produkcji zwraca HTTP 500 (audyt rodziny 2026-12-15) — zdolność ruszy po naprawie deployu SALDO.',
+    pendingNote:
+      'SALDO żyje na produkcji (saldo.axelgadomski.workers.dev). CORE umie już wykonać ten krok, ale dopiero gdy SALDO zarejestruje w CORE handler tej zdolności (kontrakt aplikacji, admin API CORE); do tego czasu wykonanie zwraca 409 intent_handler_not_registered. (Wcześniejsza nota o HTTP 500 była nieaktualna — deploy SALDO naprawiono 2026-12-16.)',
     params: [{ name: 'note', type: 'string', required: true, hint: 'Opis faktury (kontrahent, przedmiot, kwota — ze zdania)' }],
     examples: ['Wystaw fakturę dla klienta za konsultacje'],
   },
@@ -199,7 +202,8 @@ export const CAPABILITIES: readonly Capability[] = [
     level: 'read',
     reversible: false,
     availability: 'pending_deploy',
-    pendingNote: 'LUMEN nie jest jeszcze wdrożony (adres zwraca 404) — zdolność ruszy po deployu LUMEN.',
+    pendingNote:
+      'LUMLIST żyje na produkcji (lumen.axelgadomski.workers.dev). CORE umie już wykonać ten krok, ale dopiero gdy LUMLIST zarejestruje w CORE handler tej zdolności (kontrakt aplikacji, admin API CORE); do tego czasu wykonanie zwraca 409 intent_handler_not_registered. (Wcześniejsza nota o 404 była nieaktualna.)',
     params: [{ name: 'query', type: 'string', required: true, hint: 'Zapytanie wyszukiwania' }],
     examples: ['Szukaj w internecie: nowe przepisy o KSeF'],
   },
@@ -448,6 +452,11 @@ export interface PlanStep {
   reversible: boolean;
   availability: CapabilityAvailability;
   pending_note: string | null;
+  /** ARCYDZIEŁO 0.34: ten krok był pending_deploy w rejestrze,
+   * ale aplikacja zarejestrowała dla niego handler w CORE —
+   * dostępność efektywna to live, a wykonanie idzie dyspozycją
+   * do aplikacji (dispatchAppStep). */
+  via_handler?: boolean;
   params: Record<string, unknown>;
   effect: string;
 }
@@ -598,7 +607,273 @@ export interface StepProof {
   ref_id: string | null;
   summary: string;
   data?: unknown;
+  /** ARCYDZIEŁO 0.34: 'app_handler' = dowód wystawiła aplikacja
+   * ekosystemu przez swój zarejestrowany kontrakt (dispatch). */
+  via?: string;
   at: string;
+}
+
+// ---------------------------------------------------------------- app handler contracts (ARCYDZIEŁO 0.34)
+/**
+ * Kontrakty aplikacji ekosystemu. Do 0.34 zdolności aplikacyjne
+ * były pending_deploy bez mechanizmu: executeStep nie umiał
+ * wysłać kroku do aplikacji, więc 409 nie zależał od niczego po
+ * stronie CORE. Teraz aplikacja rejestruje (admin API) endpoint
+ * swojego kontraktu dla zdolności, a CORE:
+ *  - traktuje zdolność jako efektywnie live dla organizacji,
+ *    która ma zarejestrowany handler (plan się nie blokuje);
+ *  - przy wykonaniu wysyła na endpoint podpisany HMAC-SHA256
+ *    (APPLINK_SECRET, wzór src/applink.ts) dispatch JSON
+ *    {v, intent_id, capability_id, app, organization_id, params,
+ *    issued_at} z nagłówkiem x-core-signature: sha256=<hex>;
+ *  - przyjmuje odpowiedź aplikacji {summary?, ref_id?, data?}
+ *    jako dowód kroku — dowód wystawia aplikacja, nie CORE;
+ *  - bez handlera zwraca uczciwe 409 intent_handler_not_registered
+ *    (nigdy fikcyjnego wykonania), bez sekretu AppLink 503,
+ *    przy błędzie aplikacji 502 intent_dispatch_failed.
+ * Kontrakt v1 nie ma operacji Cofnij — undoIntent mówi to wprost.
+ */
+export interface IntentAppHandlerRow {
+  id: string;
+  org_id: string;
+  app: string;
+  capability_id: string;
+  endpoint_url: string;
+  created_by: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export function appHandlerDto(r: IntentAppHandlerRow): Record<string, unknown> {
+  return {
+    id: r.id,
+    app: r.app,
+    capability_id: r.capability_id,
+    endpoint_url: r.endpoint_url,
+    created_by: r.created_by,
+    created_at: r.created_at,
+    updated_at: r.updated_at,
+  };
+}
+
+export async function listAppHandlers(db: D1Database, organizationId: string): Promise<IntentAppHandlerRow[]> {
+  const { results } = await db
+    .prepare('SELECT * FROM intent_app_handlers WHERE org_id = ? ORDER BY capability_id ASC')
+    .bind(organizationId)
+    .all<IntentAppHandlerRow>();
+  return results;
+}
+
+export async function getAppHandler(
+  db: D1Database,
+  organizationId: string,
+  capabilityId: string,
+): Promise<IntentAppHandlerRow | null> {
+  return db
+    .prepare('SELECT * FROM intent_app_handlers WHERE org_id = ? AND capability_id = ?')
+    .bind(organizationId, capabilityId)
+    .first<IntentAppHandlerRow>();
+}
+
+/** Endpoint kontraktu: HTTPS wszędzie; HTTP tylko na pętli
+ * zwrotnej (lokalny rozwój i testy) — żaden zewnętrzny ruch nie
+ * idzie otwartym tekstem, a w URL nie wolno osadzać poświadczeń. */
+export function validateHandlerEndpoint(raw: string): string {
+  const url = (raw ?? '').trim();
+  if (!url || url.length > 500) throw new HttpError(400, 'invalid_handler_endpoint', 'endpoint_url jest wymagany (maks. 500 znaków).');
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    throw new HttpError(400, 'invalid_handler_endpoint', `endpoint_url nie jest poprawnym URL: ${url}`);
+  }
+  if (parsed.username || parsed.password) {
+    throw new HttpError(400, 'invalid_handler_endpoint', 'endpoint_url nie może zawierać poświadczeń — podpis HMAC jest jedynym poświadczeniem dispatcha.');
+  }
+  const loopback = parsed.hostname === '127.0.0.1' || parsed.hostname === 'localhost' || parsed.hostname === '[::1]';
+  if (parsed.protocol !== 'https:' && !(parsed.protocol === 'http:' && loopback)) {
+    throw new HttpError(400, 'invalid_handler_endpoint', 'endpoint_url musi być https (http dopuszczalny tylko na 127.0.0.1/localhost).');
+  }
+  return url;
+}
+
+export async function upsertAppHandler(
+  db: D1Database,
+  input: { organizationId: string; capabilityId: string; endpointUrl: string; actorKeyId: string | null },
+): Promise<IntentAppHandlerRow> {
+  const cap = getCapability(input.capabilityId);
+  if (!cap) throw new HttpError(400, 'unknown_capability', `Zdolność ${input.capabilityId} nie istnieje w rejestrze.`);
+  if (cap.app === 'core') {
+    throw new HttpError(400, 'handler_not_for_core', `Zdolność ${cap.id} wykonuje samo CORE — handler aplikacji nie ma zastosowania.`);
+  }
+  const endpointUrl = validateHandlerEndpoint(input.endpointUrl);
+  const now = nowIso();
+  const existing = await getAppHandler(db, input.organizationId, cap.id);
+  if (existing) {
+    await db
+      .prepare('UPDATE intent_app_handlers SET endpoint_url = ?, updated_at = ? WHERE id = ?')
+      .bind(endpointUrl, now, existing.id)
+      .run();
+  } else {
+    await db
+      .prepare(
+        `INSERT INTO intent_app_handlers (id, org_id, app, capability_id, endpoint_url, created_by, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .bind(newId(), input.organizationId, cap.app, cap.id, endpointUrl, input.actorKeyId, now, now)
+      .run();
+  }
+  await appendAudit(db, {
+    organizationId: input.organizationId,
+    actorType: 'api_key',
+    action: 'intent.handler_registered',
+    entityType: 'intent_app_handler',
+    entityId: cap.id,
+    metadata: { app: cap.app, endpoint_url: endpointUrl },
+  }).catch(() => undefined);
+  return (await getAppHandler(db, input.organizationId, cap.id))!;
+}
+
+export async function deleteAppHandler(
+  db: D1Database,
+  input: { organizationId: string; capabilityId: string },
+): Promise<boolean> {
+  const existing = await getAppHandler(db, input.organizationId, input.capabilityId);
+  if (!existing) return false;
+  await db.prepare('DELETE FROM intent_app_handlers WHERE id = ?').bind(existing.id).run();
+  await appendAudit(db, {
+    organizationId: input.organizationId,
+    actorType: 'api_key',
+    action: 'intent.handler_removed',
+    entityType: 'intent_app_handler',
+    entityId: input.capabilityId,
+    metadata: { app: existing.app, endpoint_url: existing.endpoint_url },
+  }).catch(() => undefined);
+  return true;
+}
+
+/** Efektywna dostępność planu: krok pending_deploy z
+ * zarejestrowanym handlerem staje się live (via_handler), a
+ * blocked_reason znika, gdy żaden krok nie zostaje zablokowany.
+ * Blokada bez handlera nazywa brakującą rejestrację wprost. */
+export async function resolvePlanHandlers(db: D1Database, organizationId: string, plan: IntentPlan): Promise<IntentPlan> {
+  const pendingSteps = plan.steps.filter((s) => s.availability !== 'live');
+  if (pendingSteps.length === 0) return plan;
+  const handlers = await listAppHandlers(db, organizationId);
+  const byCapability = new Map(handlers.map((h) => [h.capability_id, h]));
+  const steps = plan.steps.map((s) => {
+    if (s.availability === 'live') return s;
+    const handler = byCapability.get(s.capability_id);
+    if (!handler) return s;
+    return { ...s, availability: 'live' as CapabilityAvailability, pending_note: null, via_handler: true };
+  });
+  const blocked = steps.find((s) => s.availability !== 'live');
+  return {
+    ...plan,
+    steps,
+    blocked_reason: blocked
+      ? `capability_pending_deploy: ${blocked.capability_id} — aplikacja ${blocked.app.toUpperCase()} nie zarejestrowała w CORE handlera tej zdolności (kontrakt aplikacji, admin API CORE), więc kroku nie ma jak wykonać.`
+      : null,
+  };
+}
+
+async function hmacSha256Hex(secret: string, payload: string): Promise<string> {
+  const key = await crypto.subtle.importKey('raw', new TextEncoder().encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  const sig = await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(payload));
+  return [...new Uint8Array(sig)].map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+async function dispatchAppStep(ctx: HandlerCtx, step: PlanStep): Promise<StepProof> {
+  const { env, key } = ctx;
+  const db = env.DB;
+  const at = nowIso();
+  const cap = getCapability(step.capability_id);
+  const handler = await getAppHandler(db, key.organizationId, step.capability_id);
+  if (!handler) {
+    throw new HttpError(
+      409,
+      'intent_handler_not_registered',
+      `Zdolność ${step.capability_id}: aplikacja ${step.app.toUpperCase()} nie zarejestrowała w CORE handlera tej zdolności (kontrakt aplikacji, admin API CORE) — kroku nie ma jak wykonać i CORE nie udaje wykonania.`,
+    );
+  }
+  const secret = (env as { APPLINK_SECRET?: string }).APPLINK_SECRET;
+  if (!secret) {
+    throw new HttpError(
+      503,
+      'applink_unconfigured',
+      'Dispatch do aplikacji wymaga podpisu HMAC wspólnym sekretem ekosystemu (APPLINK_SECRET), którego ten Worker nie ma — podpisany ruch między aplikacjami jest wyłączony.',
+    );
+  }
+  const payload = JSON.stringify({
+    v: 1,
+    intent_id: ctx.intentId,
+    capability_id: step.capability_id,
+    app: step.app,
+    organization_id: key.organizationId,
+    params: step.params,
+    issued_at: at,
+  });
+  const signature = await hmacSha256Hex(secret, payload);
+  // The connection itself goes through the egress fortress
+  // (callIntentHandler in egress.ts): the endpoint is re-loaded from
+  // the registered row, audited before connecting, SSRF-guarded and
+  // circuit-broken — intent.ts never fetches directly (CF-8 scan).
+  let result: { httpStatus: number; text: string };
+  try {
+    result = await callIntentHandler(
+      env,
+      {
+        organizationId: key.organizationId,
+        actorType: 'api_key',
+        actorId: key.keyId,
+        applicationId: key.applicationId,
+        purpose: 'intent_app_dispatch',
+      },
+      {
+        organizationId: key.organizationId,
+        capabilityId: step.capability_id,
+        bodyText: payload,
+        headers: {
+          'x-core-signature': `sha256=${signature}`,
+          'x-core-capability': step.capability_id,
+          'x-core-intent': ctx.intentId,
+        },
+      },
+    );
+  } catch (e) {
+    throw new HttpError(502, 'intent_dispatch_failed', `Dispatch do ${step.app.toUpperCase()} (${handler.endpoint_url}) nie doszedł: ${e instanceof Error ? e.message : String(e)}`);
+  }
+  const raw = result.text.slice(0, 20_000);
+  let body: Record<string, unknown> = {};
+  try {
+    body = JSON.parse(raw) as Record<string, unknown>;
+  } catch {
+    body = {};
+  }
+  await appendAudit(db, {
+    organizationId: key.organizationId,
+    actorType: 'system',
+    action: 'intent.app_dispatch',
+    entityType: 'intent_request',
+    entityId: ctx.intentId,
+    metadata: { capability_id: step.capability_id, app: step.app, endpoint_url: handler.endpoint_url, http_status: result.httpStatus },
+  }).catch(() => undefined);
+  if (result.httpStatus < 200 || result.httpStatus >= 300) {
+    const appError = typeof body['error'] === 'string' ? body['error'] : raw.slice(0, 200);
+    throw new HttpError(502, 'intent_dispatch_failed', `Aplikacja ${step.app.toUpperCase()} odrzuciła dispatch (HTTP ${result.httpStatus})${appError ? `: ${appError}` : ''}.`);
+  }
+  return {
+    capability_id: step.capability_id,
+    app: step.app,
+    ref_id: typeof body['ref_id'] === 'string' ? body['ref_id'] : null,
+    summary:
+      typeof body['summary'] === 'string' && body['summary']
+        ? body['summary']
+        : `${cap?.title ?? step.capability_id} — aplikacja ${step.app.toUpperCase()} potwierdziła wykonanie kroku (HTTP ${result.httpStatus}).`,
+    data: body['data'] ?? body,
+    via: 'app_handler',
+    at,
+  };
 }
 
 interface HandlerCtx {
@@ -723,7 +998,11 @@ async function executeStep(ctx: HandlerCtx, step: PlanStep): Promise<StepProof> 
       };
     }
     default:
-      throw new HttpError(409, 'capability_pending_deploy', `Zdolność ${step.capability_id} nie ma jeszcze żywego handlera.`);
+      // ARCYDZIEŁO 0.34: zdolności aplikacyjne nie mają już
+      // martwego 409 — krok idzie podpisaną dyspozycją do
+      // handlera zarejestrowanego przez aplikację, a 409 wraca
+      // tylko z nazwaną przyczyną (brak rejestracji handlera).
+      return dispatchAppStep(ctx, step);
   }
 }
 
@@ -900,7 +1179,7 @@ export async function submitIntent(
     };
   }
 
-  const plan = buildPlan(outcome.steps);
+  const plan = await resolvePlanHandlers(db, key.organizationId, buildPlan(outcome.steps));
   const allRead = plan.mandate_level === 'read';
   const initialStatus = allRead && !plan.blocked_reason ? 'executed' : 'awaiting_approval';
   await db
@@ -965,7 +1244,19 @@ export async function approveIntent(
   if (row.status !== 'awaiting_approval') {
     throw new HttpError(409, 'intent_not_awaiting_approval', `Intencja ma status ${row.status} — zatwierdzić można tylko plan oczekujący.`);
   }
-  const plan = JSON.parse(row.plan_json ?? '{"steps":[]}') as IntentPlan;
+  let plan = JSON.parse(row.plan_json ?? '{"steps":[]}') as IntentPlan;
+  if (plan.blocked_reason) {
+    // ARCYDZIEŁO 0.34: handler mógł zostać zarejestrowany PO
+    // utworzeniu planu — przelicz blokady na żywo, zanim odmówisz.
+    const resolved = await resolvePlanHandlers(db, key.organizationId, plan);
+    if (resolved.blocked_reason !== plan.blocked_reason || JSON.stringify(resolved.steps) !== JSON.stringify(plan.steps)) {
+      plan = resolved;
+      await db
+        .prepare('UPDATE intent_requests SET plan_json = ?, updated_at = ? WHERE id = ?')
+        .bind(JSON.stringify(plan), nowIso(), id)
+        .run();
+    }
+  }
   if (plan.blocked_reason) {
     throw new HttpError(409, 'capability_pending_deploy', plan.blocked_reason);
   }
@@ -1089,6 +1380,12 @@ export async function undoIntent(env: Env, key: ApiKeyContext, id: string): Prom
       } else {
         undoSteps.push({ capability_id: stepProof.capability_id, result: 'nothing_to_undo', note: 'Brak zapisanego poprzedniego motywu do przywrócenia.' });
       }
+    } else if (stepProof.via === 'app_handler') {
+      undoSteps.push({
+        capability_id: stepProof.capability_id,
+        result: 'app_undo_not_supported',
+        note: 'Krok wykonała aplikacja ekosystemu przez swój kontrakt (v1), który nie ma operacji cofania — skutek zostaje po stronie aplikacji, a CORE nie udaje wycofania, którego nie było.',
+      });
     } else {
       undoSteps.push({ capability_id: stepProof.capability_id, result: 'nothing_to_undo', note: 'Krok był odczytem albo nie zostawił rekordu do cofnięcia.' });
     }

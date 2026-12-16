@@ -171,15 +171,19 @@ import {
 import { listPendingApprovals, resolveApproval } from './approvals.js';
 import {
   CAPABILITIES,
+  appHandlerDto,
   approveIntent,
   capabilityDto,
   correctIntent,
+  deleteAppHandler,
   getIntent,
+  listAppHandlers,
   listIntents,
   modelParseStatus,
   rejectIntent,
   submitIntent,
   undoIntent,
+  upsertAppHandler,
 } from './intent.js';
 import { themeDto, updateThemeFromSettings } from './theme.js';
 import { getMissionControl } from './missioncontrol.js';
@@ -882,7 +886,7 @@ async function handleFetch(req: Request, env: Env, ctx?: ExecutionContext): Prom
       }
       return json(created, 201);
     }
-    const missionMatch = /^\/v1\/missions\/([0-9a-f-]{36})(?:\/(approve|reject|reconcile))?$/.exec(path);
+    const missionMatch = /^\/v1\/missions\/([0-9a-f-]{36})(?:\/(approve|reject|reconcile|close))?$/.exec(path);
     if (missionMatch) {
       const missionId = missionMatch[1]!;
       const action = missionMatch[2];
@@ -951,6 +955,24 @@ async function handleFetch(req: Request, env: Env, ctx?: ExecutionContext): Prom
           return json(dto);
         }
         return json(missionDto(result.mission, result.steps));
+      }
+      if (method === 'POST' && action === 'close') {
+        // ARCYDZIEŁO 0.34: zamknięcie operatorskie misji, która
+        // nigdy nie wystartowała — z powodem w rejestrze, bez
+        // cichego kasowania kolejki (src/missions.ts).
+        const key = await requireApiKey(env, req, 'missions:write');
+        const body = (await req.json().catch(() => ({}))) as Record<string, unknown>;
+        const { closeQueuedMission } = await import('./missions.js');
+        const result = await closeQueuedMission(env, {
+          organizationId: key.organizationId,
+          missionId,
+          reason: typeof body['reason'] === 'string' ? body['reason'] : '',
+        });
+        const mission = await loadMission(db, key.organizationId, missionId);
+        const steps = await loadSteps(db, missionId);
+        const dto = missionDto(mission, steps) as Record<string, unknown>;
+        dto['closed'] = result;
+        return json(dto);
       }
     }
 
@@ -2400,6 +2422,35 @@ async function handleFetch(req: Request, env: Env, ctx?: ExecutionContext): Prom
       const guardians = await listGuardians(env.DB, key.organizationId, statusParam === 'active' || statusParam === 'retired' ? statusParam : undefined);
       return json({ guardians });
     }
+    // WIERTŁO KALIBRACYJNE (przyrost ARCYDZIEŁO 0.34, 2026-12-16,
+    // src/calibration-drill.ts): domyka pętlę kalibracji CF-26 na
+    // żywych próbkach z podłogi Workers AI — deterministyczne
+    // zadania z kluczem w generatorze, prognoza PRZED wywołaniem
+    // (z własnego rozliczonego dorobku modelu w domenie),
+    // rozliczenie po kluczu. Jedno wywołanie = jeden tier i jedna
+    // domena, maks. 12 zadań (granica czasu żądania platformy).
+    if (path === '/v1/admin/calibration/drill' && method === 'POST') {
+      const { key } = await requireBrain(env, req, 'core:write');
+      requireAdmin(env, key);
+      const body = (await req.json().catch(() => ({}))) as Record<string, unknown>;
+      const { runCalibrationDrill, DRILL_DOMAINS } = await import('./calibration-drill.js');
+      const tierRaw = typeof body['tier'] === 'string' ? body['tier'] : 'worker';
+      const tier = (['worker', 'supervisor', 'coordinator'].includes(tierRaw) ? tierRaw : 'worker') as 'worker' | 'supervisor' | 'coordinator';
+      const domainRaw = typeof body['domain'] === 'string' ? body['domain'] : 'arytmetyka';
+      if (!(DRILL_DOMAINS as readonly string[]).includes(domainRaw)) {
+        throw new HttpError(400, 'invalid_domain', `unknown calibration drill domain: ${domainRaw}`);
+      }
+      const count = typeof body['count'] === 'number' ? body['count'] : 8;
+      const startIndex = typeof body['start_index'] === 'number' ? body['start_index'] : 0;
+      const result = await runCalibrationDrill(env.DB, env, {
+        organizationId: key.organizationId,
+        tier,
+        domain: domainRaw as (typeof DRILL_DOMAINS)[number],
+        count,
+        startIndex,
+      });
+      return json(result);
+    }
     // HARD STOP (przyrost POTWORA 2026-12-16, src/free-quota.ts):
     // the free-quota guard's state — per-provider consumption in
     // the current windows and any active quota_free_exhausted
@@ -2604,8 +2655,47 @@ async function handleFetch(req: Request, env: Env, ctx?: ExecutionContext): Prom
     // Odczyty wykonują się od razu z dowodem; zapisy idą przez plan
     // i zatwierdzenie; zdolności pending_deploy nigdy nie udają wykonania.
     if (path === '/v1/intents/capabilities' && method === 'GET') {
-      await requireApiKey(env, req, 'core:read');
-      return json({ items: CAPABILITIES.map(capabilityDto), model_parse: modelParseStatus(env) });
+      const capKey = await requireApiKey(env, req, 'core:read');
+      // ARCYDZIEŁO 0.34: obok statycznej dostępności z rejestru —
+      // efektywna dla TEJ organizacji: zdolność pending_deploy z
+      // zarejestrowanym handlerem aplikacji jest live.
+      const handlers = await listAppHandlers(env.DB, capKey.organizationId).catch(() => []);
+      const handled = new Set(handlers.map((h) => h.capability_id));
+      const items = CAPABILITIES.map((c) => ({
+        ...capabilityDto(c),
+        handler_registered: handled.has(c.id),
+        effective_availability: c.availability === 'live' || handled.has(c.id) ? 'live' : c.availability,
+      }));
+      return json({ items, model_parse: modelParseStatus(env) });
+    }
+    // ARCYDZIEŁO 0.34: kontrakty aplikacji dla Języka Intencji —
+    // rejestracja handlerów zdolności HALO/SALDO/LUMLIST (admin).
+    if (path === '/v1/core/intents/handlers' && method === 'GET') {
+      const { key } = await requireBrain(env, req, 'core:read');
+      requireAdmin(env, key);
+      const handlers = await listAppHandlers(env.DB, key.organizationId);
+      return json({ items: handlers.map(appHandlerDto) });
+    }
+    if (path === '/v1/core/intents/handlers' && method === 'PUT') {
+      const { key } = await requireBrain(env, req, 'core:write');
+      requireAdmin(env, key);
+      const body = (await req.json().catch(() => null)) as Record<string, unknown> | null;
+      if (!body) throw new HttpError(400, 'invalid_body', 'JSON body required');
+      const handler = await upsertAppHandler(env.DB, {
+        organizationId: key.organizationId,
+        capabilityId: typeof body['capability_id'] === 'string' ? body['capability_id'] : '',
+        endpointUrl: typeof body['endpoint_url'] === 'string' ? body['endpoint_url'] : '',
+        actorKeyId: key.keyId ?? null,
+      });
+      return json({ handler: appHandlerDto(handler) });
+    }
+    const intentHandlerMatch = /^\/v1\/core\/intents\/handlers\/([a-z0-9._-]+)$/.exec(path);
+    if (intentHandlerMatch && method === 'DELETE') {
+      const { key } = await requireBrain(env, req, 'core:write');
+      requireAdmin(env, key);
+      const removed = await deleteAppHandler(env.DB, { organizationId: key.organizationId, capabilityId: intentHandlerMatch[1]! });
+      if (!removed) throw new HttpError(404, 'handler_not_found', 'Ta organizacja nie ma zarejestrowanego handlera dla tej zdolności.');
+      return json({ removed: true, capability_id: intentHandlerMatch[1] });
     }
     if (path === '/v1/intents' && method === 'POST') {
       const key = await requireApiKey(env, req, 'core:write');

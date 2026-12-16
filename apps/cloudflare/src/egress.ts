@@ -1849,6 +1849,114 @@ export async function callIntegration(
   }
 }
 
+export interface IntentHandlerCallResult {
+  httpStatus: number;
+  text: string;
+  latencyMs: number;
+}
+
+interface IntentHandlerRowLike {
+  id: string;
+  endpoint_url: string;
+}
+
+/**
+ * The intent app-handler dispatch (0.34) — the ONE network call of the
+ * intent language's application contracts. Like callIntegration, the
+ * destination is never caller-supplied: the endpoint is loaded from
+ * the registered row in intent_app_handlers for (organization,
+ * capability), the egress audit entry is written before connecting
+ * (fail closed), private targets are refused unless the operator
+ * explicitly allows them (dev loopback), and the CF-27 circuit
+ * breaker guards a dead application endpoint. The request body and
+ * the HMAC signature headers are prepared by the caller (intent.ts)
+ * because the signature covers the exact body bytes; this function
+ * owns the connection, the timeout (10 s contract) and the audit.
+ * HTTP answers — even errors — are returned, not thrown; transport
+ * failures throw ProviderError, mirroring callIntegration.
+ */
+export async function callIntentHandler(
+  env: Env,
+  ctx: EgressContext,
+  request: { organizationId: string; capabilityId: string; bodyText: string; headers: Record<string, string> },
+): Promise<IntentHandlerCallResult> {
+  const beginBase: BeginEgressInput = {
+    egressClass: 'integration_call',
+    destinationId: `intent-handler:${request.capabilityId}`,
+    destinationHost: 'unknown',
+    method: 'POST',
+    requestBytes: new TextEncoder().encode(request.bodyText).byteLength,
+  };
+  const fail = async (code: string, message: string): Promise<never> => blockEgress(env, ctx, beginBase, code, message);
+  if (!env.DB) {
+    throw new ProviderError('no_provider', 'callIntentHandler requires the D1 binding to load the registered handler endpoint');
+  }
+  const row = await env.DB
+    .prepare('SELECT id, endpoint_url FROM intent_app_handlers WHERE org_id = ? AND capability_id = ?')
+    .bind(request.organizationId, request.capabilityId)
+    .first<IntentHandlerRowLike>();
+  if (!row) {
+    return fail('egress_destination_denied', 'Intent handler not registered in this organization — no endpoint was contacted');
+  }
+  const fusesOn = failsafeEnabled(env as { CF_TEST_MODE?: string });
+  const circuitKey = `intent-handler:${row.id}`;
+  if (fusesOn) {
+    const gate = await breakerGate(env.DB, circuitKey);
+    if (!gate.allowed) {
+      return fail('circuit_open', `Intent handler '${request.capabilityId}' circuit is open after repeated failures; the endpoint was not contacted (CF-27 failsafe)`);
+    }
+  }
+  let endpoint: URL;
+  try {
+    endpoint = new URL(row.endpoint_url);
+  } catch {
+    return fail('invalid_url', 'Registered intent handler endpoint is not a valid URL');
+  }
+  beginBase.destinationHost = endpoint.host;
+  if (env.ALLOW_PRIVATE_TARGETS !== 'true') {
+    try {
+      assertPublicUrl(row.endpoint_url, env);
+    } catch (e) {
+      if (e instanceof ProviderError) return fail(e.code, e.message);
+      throw e;
+    }
+  } else if (endpoint.protocol !== 'http:' && endpoint.protocol !== 'https:') {
+    return fail('blocked_scheme', `Blocked intent handler endpoint scheme: ${endpoint.protocol}`);
+  }
+  const headers: Record<string, string> = {
+    'user-agent': DEFAULT_USER_AGENT,
+    'content-type': 'application/json',
+    ...request.headers,
+  };
+  const handle = await beginEgress(env, ctx, beginBase);
+  const started = Date.now();
+  const timeoutMs = 10_000;
+  try {
+    const res = await fetch(endpoint.toString(), {
+      method: 'POST',
+      headers,
+      body: request.bodyText,
+      redirect: 'manual',
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    const { text, bytes } = await readBodyCapped(res, MAX_MODEL_BYTES);
+    const latencyMs = Date.now() - started;
+    await settleEgress(env, handle, 'completed', { httpStatus: res.status, responseBytes: bytes, latencyMs });
+    if (fusesOn) {
+      if (res.status >= 500) await breakerFailure(env.DB, circuitKey, `HTTP ${res.status} from intent handler '${request.capabilityId}'`);
+      else await breakerSuccess(env.DB, circuitKey);
+    }
+    return { httpStatus: res.status, text, latencyMs };
+  } catch (e) {
+    const isTimeout = e instanceof Error && (e.name === 'TimeoutError' || e.name === 'AbortError');
+    const code = isTimeout ? 'timeout' : e instanceof ProviderError ? e.code : 'network_error';
+    await settleEgress(env, handle, 'failed', { errorCode: code, latencyMs: Date.now() - started });
+    if (fusesOn) await breakerFailure(env.DB, circuitKey, `${code}: intent handler '${request.capabilityId}' call failed`);
+    if (e instanceof ProviderError) throw e;
+    throw new ProviderError(code, isTimeout ? `Intent handler '${request.capabilityId}' timed out after ${timeoutMs} ms` : `Intent handler '${request.capabilityId}' request failed: ${e instanceof Error ? e.message : String(e)}`);
+  }
+}
+
 // ------------------------------------------------------------ CF-15 provider_api (Zadarma)
 export interface ZadarmaApiResult {
   httpStatus: number;
