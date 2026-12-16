@@ -154,8 +154,22 @@ export function extractAnswer(domain: DrillDomain, text: string): string | null 
     if (!found || found.length < 4) return null;
     return found.slice(0, 4).join(',');
   }
-  const m = /-?\d+/.exec(text.replace(/\s/g, ''));
-  return m ? String(parseInt(m[0], 10)) : null;
+  // Arithmetic answers arrive in two honest shapes: a bare number
+  // (Qwen: "38") and a worked equation (Llama: "162 + 120 = 282").
+  // The graded value is the number after the last '=' when the
+  // model shows its work, otherwise the LAST integer in the text —
+  // the final-answer position. Taking the first integer graded the
+  // equation's operand instead of its result (0.34.1 live run:
+  // supervisor scored 0/4 on equations it computed correctly).
+  const compact = text.replace(/\s/g, '');
+  const eq = compact.lastIndexOf('=');
+  if (eq >= 0) {
+    const m = /-?\d+/.exec(compact.slice(eq + 1));
+    return m ? String(parseInt(m[0], 10)) : null;
+  }
+  const found = compact.match(/-?\d+/g);
+  if (!found || found.length === 0) return null;
+  return String(parseInt(found[found.length - 1]!, 10));
 }
 
 // ------------------------------------------------------------ the drill run

@@ -184,10 +184,15 @@ describe('answer extraction', () => {
     expect(extractAnswer('daty', 'Odpowiedź to 2026-03-05, pozdrawiam')).toBe('2026-03-05');
     expect(extractAnswer('daty', 'nie wiem')).toBeNull();
   });
-  it('takes the first integer for arithmetic, sign included', () => {
+  it('takes the final-answer integer for arithmetic, sign included', () => {
     expect(extractAnswer('arytmetyka', 'Wynik: -12')).toBe('-12');
     expect(extractAnswer('arytmetyka', 'to będzie 42.')).toBe('42');
     expect(extractAnswer('arytmetyka', 'brak liczby')).toBeNull();
+  });
+  it('grades the result of a worked equation, not its first operand', () => {
+    expect(extractAnswer('arytmetyka', '162 + 120 = 282')).toBe('282');
+    expect(extractAnswer('arytmetyka', '17 * 3 = 51, czyli 51')).toBe('51');
+    expect(extractAnswer('arytmetyka', '\n\n38')).toBe('38');
   });
   it('takes the first four integers for ordering', () => {
     expect(extractAnswer('porzadkowanie', 'Rosnąco: 3, 7, 15, 21')).toBe('3,7,15,21');
