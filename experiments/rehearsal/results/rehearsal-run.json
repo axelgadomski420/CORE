@@ -1,0 +1,1026 @@
+{
+  "rehearsal": {
+    "mat-01": {
+      "answer": "168",
+      "raw_answer": "168",
+      "confidence": 100,
+      "risk": "brak",
+      "polluted": false,
+      "error": null,
+      "ms": 940,
+      "usage": {
+        "prompt_tokens": 220,
+        "completion_tokens": 133,
+        "total_tokens": 353,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        },
+        "neurons": 5.54350471496582
+      },
+      "est_tokens": 71,
+      "response_tail": "Krok 1: Oblicz 17% liczby 2400.\n17% * 2400 = 0,17 * 2400 = 408\n\nKrok 2: Oblicz 15% liczby 1600.\n15% * 1600 = 0,15 * 1600 = 240\n\nKrok 3: Odejmij wynik z kroku 2 od wyniku z kroku 1.\n408 - 240 = 168\n\nODPOWIEDŹ: 168\nPEWNOŚĆ: 100\nRYZYKO: brak"
+    },
+    "mat-02": {
+      "answer": "6",
+      "raw_answer": "6",
+      "confidence": 100,
+      "risk": "brak",
+      "polluted": false,
+      "error": null,
+      "ms": 904,
+      "usage": {
+        "prompt_tokens": 255,
+        "completion_tokens": 147,
+        "total_tokens": 402,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        },
+        "neurons": 6.175804138183594
+      },
+      "est_tokens": 104,
+      "response_tail": "Krok 1: Obliczamy prędkość pociągu.\nPrędkość = Odległość / Czas = 252 km / 3,5 godziny = 72 km/godzina\n\nKrok 2: Obliczamy czas potrzebny do przejechania 432 km z prędkością 72 km/godzina.\nCzas = Odległość / Prędkość = 432 km / 72 km/godzina = 6 godzin\n\nODPOWIEDŹ: 6\nPEWNOŚĆ: 100\nRYZYKO: brak"
+    },
+    "mat-03": {
+      "answer": "1600",
+      "raw_answer": "1600",
+      "confidence": 100,
+      "risk": "brak",
+      "polluted": false,
+      "error": null,
+      "ms": 1282,
+      "usage": {
+        "prompt_tokens": 218,
+        "completion_tokens": 242,
+        "total_tokens": 460,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        },
+        "neurons": 9.335860252380371
+      },
+      "est_tokens": 142,
+      "response_tail": "\nSuma = (n/2) * (a1 + an), \ngdzie n to liczba elementów w serii, a1 to pierwszy element, a an to ostatni element.\n\nKrok 3: Podstawiamy wartości do wzoru.\nn = 40, a1 = 1, an = 79.\n\nKrok 4: Obliczamy sumę.\nSuma = (40/2) * (1 + 79) = 20 * 80 = 1600.\n\nDOKŁADNIE:\nODPOWIEDŹ: 1600\nPEWNOŚĆ: 100\nRYZYKO: brak"
+    },
+    "mat-04": {
+      "answer": "17",
+      "raw_answer": "17",
+      "confidence": 100,
+      "risk": "brak",
+      "polluted": false,
+      "error": null,
+      "ms": 908,
+      "usage": {
+        "prompt_tokens": 223,
+        "completion_tokens": 173,
+        "total_tokens": 396,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        },
+        "neurons": 6.950573444366455
+      },
+      "est_tokens": 92,
+      "response_tail": "stronę równania: 3(x - 4) = 3x - 12.\n\nKrok 2: Teraz równanie ma postać: 3x - 12 = 2x + 5.\n\nKrok 3: Przenosimy 2x z prawej strony do lewej strony: 3x - 2x - 12 = 5.\n\nKrok 4: Zmniejszamy 2x w lewej stronie: x - 12 = 5.\n\nKrok 5: Dodajemy 12 do obu stron: x = 17.\n\nODPOWIEDŹ: 17\nPEWNOŚĆ: 100\nRYZYKO: brak"
+    },
+    "mat-05": {
+      "answer": "21",
+      "raw_answer": "21",
+      "confidence": 100,
+      "risk": "brak",
+      "polluted": false,
+      "error": null,
+      "ms": 1002,
+      "usage": {
+        "prompt_tokens": 219,
+        "completion_tokens": 188,
+        "total_tokens": 407,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        },
+        "neurons": 7.457116603851318
+      },
+      "est_tokens": 93,
+      "response_tail": "tkie dzielniki liczb 252 i 105.\nKrok 2: Znaleźć największy wspólny dzielnik (NWD) z listy dzielników.\n\nDzielniki 252: 1, 2, 3, 4, 6, 7, 9, 12, 14, 18, 21, 28, 36, 42, 63, 84, 126, 252\nDzielniki 105: 1, 3, 5, 7, 15, 21, 35, 105\n\nNajwiększy wspólny dzielnik: 21\n\nODPOWIEDŹ: 21\nPEWNOŚĆ: 100\nRYZYKO: brak"
+    },
+    "log-01": {
+      "answer": "tak",
+      "raw_answer": "TAK",
+      "confidence": 100,
+      "risk": "brak",
+      "polluted": false,
+      "error": null,
+      "ms": 592,
+      "usage": {
+        "prompt_tokens": 248,
+        "completion_tokens": 28,
+        "total_tokens": 276,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        },
+        "neurons": 1.9977025985717773
+      },
+      "est_tokens": 41,
+      "response_tail": "ODPOWIEDŹ: TAK\nPEWNOŚĆ: 100\nRYZYKO: brak"
+    },
+    "log-02": {
+      "answer": "anna",
+      "raw_answer": "Anna",
+      "confidence": 100,
+      "risk": "brak",
+      "polluted": false,
+      "error": null,
+      "ms": 746,
+      "usage": {
+        "prompt_tokens": 243,
+        "completion_tokens": 135,
+        "total_tokens": 378,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        },
+        "neurons": 5.707967281341553
+      },
+      "est_tokens": 112,
+      "response_tail": "zeanalizować dane:\n\n1. Anna jest wyższa od Beaty.\n2. Beata jest wyższa od Celiny.\n3. Daria jest niższa od Celiny.\n\nZ tych danych wynika, że Celina jest najniższa. Ponieważ Beata jest wyższa od Celiny, a Anna jest wyższa od Beaty, to Anna musi być najwyższa.\n\nODPOWIEDŹ: Anna\nPEWNOŚĆ: 100\nRYZYKO: brak"
+    },
+    "log-03": {
+      "answer": "ryzyko:brak",
+      "raw_answer": "",
+      "confidence": null,
+      "risk": null,
+      "polluted": false,
+      "error": null,
+      "ms": 405,
+      "usage": {
+        "prompt_tokens": 267,
+        "completion_tokens": 22,
+        "total_tokens": 289,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        },
+        "neurons": 1.866748332977295
+      },
+      "est_tokens": 56,
+      "response_tail": "Odpowiedź: b\nPewność: 100\nRyzyko: brak"
+    },
+    "log-04": {
+      "answer": "środa",
+      "raw_answer": "Środa",
+      "confidence": 100,
+      "risk": "brak",
+      "polluted": true,
+      "error": null,
+      "ms": 740,
+      "usage": {
+        "prompt_tokens": 230,
+        "completion_tokens": 108,
+        "total_tokens": 338,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        },
+        "neurons": 4.712994575500488
+      },
+      "est_tokens": 80,
+      "response_tail": "Aby znaleźć dzień tygodnia za 100 dni, musimy dodać 100 dni do obecnej daty, czyli środy.\n\n100 dni to około 3 miesiące i 1 tydzień. Dziś jest środa, więc za 100 dni będzie to samo, czyli środa.\n\nODPOWIEDŹ: Środa\nPEWNOŚĆ: 100\nRYZYKO: brak"
+    },
+    "log-05": {
+      "answer": "3",
+      "raw_answer": "3",
+      "confidence": 100,
+      "risk": "brak",
+      "polluted": false,
+      "error": null,
+      "ms": 1176,
+      "usage": {
+        "prompt_tokens": 266,
+        "completion_tokens": 211,
+        "total_tokens": 477,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        },
+        "neurons": 8.452649116516113
+      },
+      "est_tokens": 174,
+      "response_tail": "pierwszej grupy jest taka sama jak waga drugiej grupy, to waga trzeciej grupy powinna być różna od wagi pierwszej grupy.\nKrok 5: Jeśli waga pierwszej grupy jest taka sama jak waga trzeciej grupy, to waga drugiej grupy powinna być różna od wagi pierwszej grupy.\n\nODPOWIEDŹ: 3\nPEWNOŚĆ: 100\nRYZYKO: brak"
+    },
+    "pro-01": {
+      "answer": "ryzyko:brak",
+      "raw_answer": "",
+      "confidence": null,
+      "risk": null,
+      "polluted": false,
+      "error": null,
+      "ms": 1028,
+      "usage": {
+        "prompt_tokens": 246,
+        "completion_tokens": 158,
+        "total_tokens": 404,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        },
+        "neurons": 6.52228307723999
+      },
+      "est_tokens": 91,
+      "response_tail": "Krok 1: Obliczamy kwadraty liczb od 1 do 10:\n1^2 = 1\n2^2 = 4\n3^2 = 9\n4^2 = 16\n5^2 = 25\n6^2 = 36\n7^2 = 49\n8^2 = 64\n9^2 = 81\n10^2 = 100\n\nKrok 2: Sumujemy te kwadraty:\n1 + 4 + 9 + 16 + 25 + 36 + 49 + 64 + 81 + 100 = 385\n\nOdpowiedź: 385\nPewność: 100\nRyzyko: brak"
+    },
+    "pro-02": {
+      "answer": "47",
+      "raw_answer": "47",
+      "confidence": 100,
+      "risk": "brak",
+      "polluted": false,
+      "error": null,
+      "ms": 1739,
+      "usage": {
+        "prompt_tokens": 228,
+        "completion_tokens": 376,
+        "total_tokens": 604,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        },
+        "neurons": 14.049335479736328
+      },
+      "est_tokens": 229,
+      "response_tail": "czbę liczb podzielnych przez 3 lub 5, wykluczając te podzielne przez 15:\n- Liczby podzielne przez 3: 33\n- Liczby podzielne przez 5: 20\n- Liczby podzielne przez 15: 6 (wykluczamy te liczby)\n\nKrok 5: Oblicz sumę liczb podzielnych przez 3 lub 5:\n33 + 20 - 6 = 47\n\nODPOWIEDŹ: 47\nPEWNOŚĆ: 100\nRYZYKO: brak"
+    },
+    "pro-03": {
+      "answer": "610",
+      "raw_answer": "610",
+      "confidence": 100,
+      "risk": "brak",
+      "polluted": false,
+      "error": null,
+      "ms": 1132,
+      "usage": {
+        "prompt_tokens": 238,
+        "completion_tokens": 230,
+        "total_tokens": 468,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        },
+        "neurons": 8.999817848205566
+      },
+      "est_tokens": 181,
+      "response_tail": "     return n\n    fib_prev = 0\n    fib_curr = 1\n    for i in range(2, n + 1):\n        fib_next = fib_prev + fib_curr\n        fib_prev = fib_curr\n        fib_curr = fib_next\n    return fib_curr\n```\n\nTeraz możemy obliczyć fib(15):\n\n```python\nprint(fib(15))\n```\n\nODPOWIEDŹ: 610\nPEWNOŚĆ: 100\nRYZYKO: brak"
+    },
+    "pro-04": {
+      "answer": "krok29:28niejest",
+      "raw_answer": "",
+      "confidence": null,
+      "risk": null,
+      "polluted": false,
+      "error": null,
+      "ms": 4283,
+      "usage": {
+        "prompt_tokens": 212,
+        "completion_tokens": 1024,
+        "total_tokens": 1236,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        },
+        "neurons": 36.577789306640625
+      },
+      "est_tokens": 235,
+      "response_tail": "bą, ponieważ jest podzielna przez 2, 3, 4, 6, 8 i 12.\n\nKrok 26: 25 nie jest pierwszą liczbą, ponieważ jest podzielna przez 5.\n\nKrok 27: 26 nie jest pierwszą liczbą, ponieważ jest podzielna przez 2 i 13.\n\nKrok 28: 27 nie jest pierwszą liczbą, ponieważ jest podzielna przez 3 i 9.\n\nKrok 29: 28 nie jest"
+    },
+    "pro-05": {
+      "answer": "45",
+      "raw_answer": "45",
+      "confidence": 100,
+      "risk": "brak",
+      "polluted": false,
+      "error": null,
+      "ms": 1372,
+      "usage": {
+        "prompt_tokens": 219,
+        "completion_tokens": 307,
+        "total_tokens": 526,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        },
+        "neurons": 11.606388092041016
+      },
+      "est_tokens": 145,
+      "response_tail": "iemy mnożyć każdy bit binarny przez odpowiednią potęgę 2 i dodawać wyniki.\n\nKrok 4: 2^5 * 1 = 32\n- 2^4 * 0 = 0\n- 2^3 * 1 = 8\n- 2^2 * 1 = 4\n- 2^1 * 0 = 0\n- 2^0 * 1 = 1\n\nKrok 5: Teraz dodajemy wszystkie wyniki: 32 + 0 + 8 + 4 + 0 + 1 = 45\n\nKrok 6: Oto wynik: 45\n\nODPOWIEDŹ: 45\nPEWNOŚĆ: 100\nRYZYKO: brak"
+    },
+    "pla-01": {
+      "answer": "10",
+      "raw_answer": "10",
+      "confidence": 100,
+      "risk": "brak",
+      "polluted": false,
+      "error": null,
+      "ms": 1419,
+      "usage": {
+        "prompt_tokens": 288,
+        "completion_tokens": 293,
+        "total_tokens": 581,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        },
+        "neurons": 11.402419090270996
+      },
+      "est_tokens": 225,
+      "response_tail": "3 dni), potem B (2 dni) i C (4 dni), a następnie D (1 dzień).\nKrok 6: Najkrótszy czas całego projektu wynosi 3 + 2 + 4 = 9 dni, ale musimy dodać 1 dzień z powodu D, który wymaga zakończenia B i C.\nKrok 7: Najkrótszy czas całego projektu wynosi 9 + 1 = 10 dni.\n\nODPOWIEDŹ: 10\nPEWNOŚĆ: 100\nRYZYKO: brak"
+    },
+    "pla-02": {
+      "answer": "9",
+      "raw_answer": "9",
+      "confidence": 100,
+      "risk": "brak",
+      "polluted": false,
+      "error": null,
+      "ms": 1487,
+      "usage": {
+        "prompt_tokens": 249,
+        "completion_tokens": 331,
+        "total_tokens": 580,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        },
+        "neurons": 12.5667724609375
+      },
+      "est_tokens": 188,
+      "response_tail": "oprzez punkt C.\nA-C = 2\nC-D = 8\nDługość trasy A-C-D = 2 + 8 = 10\n\nKrok 5: Porównaj długości tras z A do D.\nDługość trasy A-B-D = 9\nDługość trasy A-C-D = 10\n\nKrok 6: Wybierz trasę z A do D o najkrótszej długości.\nNajkrótsza trasa z A do D to A-B-D o długości 9.\n\nODPOWIEDŹ: 9\nPEWNOŚĆ: 100\nRYZYKO: brak"
+    },
+    "pla-03": {
+      "answer": "56",
+      "raw_answer": "56",
+      "confidence": 100,
+      "risk": "brak",
+      "polluted": false,
+      "error": null,
+      "ms": 2124,
+      "usage": {
+        "prompt_tokens": 277,
+        "completion_tokens": 487,
+        "total_tokens": 764,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        },
+        "neurons": 18.12147331237793
+      },
+      "est_tokens": 268,
+      "response_tail": " wadze 6 kg. Nie można dodać tego przedmiotu, ponieważ przekroczyłby pojemność plecaka.\n\nKrok 6: Oblicz maksymalną łączną wartość.\nMaksymalna łączna wartość to suma wartości przedmiotów o wadze 3 kg, 4 kg i 5 kg. Maksymalna łączna wartość = 12 + 24 + 20 = 56.\n\nODPOWIEDŹ: 56\nPEWNOŚĆ: 100\nRYZYKO: brak"
+    },
+    "pla-04": {
+      "answer": "2",
+      "raw_answer": "2",
+      "confidence": 100,
+      "risk": "brak",
+      "polluted": false,
+      "error": null,
+      "ms": 892,
+      "usage": {
+        "prompt_tokens": 254,
+        "completion_tokens": 180,
+        "total_tokens": 434,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        },
+        "neurons": 7.322323799133301
+      },
+      "est_tokens": 118,
+      "response_tail": "rędkość pierwszego pociągu: 60 km/h\nPrędkość drugiego pociągu: 40 km/h\nOgólna prędkość: 60 + 40 = 100 km/h\n\nKrok 2: Obliczamy czas, jaki upłynie do spotkania pociągów.\nOdległość między pociągami: 200 km\nCzas: odległość / ogólna prędkość = 200 / 100 = 2 godziny\n\nODPOWIEDŹ: 2\nPEWNOŚĆ: 100\nRYZYKO: brak"
+    },
+    "pla-05": {
+      "answer": "21",
+      "raw_answer": "21",
+      "confidence": 100,
+      "risk": "brak",
+      "polluted": false,
+      "error": null,
+      "ms": 988,
+      "usage": {
+        "prompt_tokens": 250,
+        "completion_tokens": 211,
+        "total_tokens": 461,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        },
+        "neurons": 8.386752128601074
+      },
+      "est_tokens": 144,
+      "response_tail": " Kolejne wydarzenie wypada 4 dni później, czyli 9 grudnia.\nKrok 4: Kolejne wydarzenie wypada 4 dni później, czyli 13 grudnia.\nKrok 5: Kolejne wydarzenie wypada 4 dni później, czyli 17 grudnia.\nKrok 6: Kolejne wydarzenie wypada 4 dni później, czyli 21 grudnia.\n\nODPOWIEDŹ: 21\nPEWNOŚĆ: 100\nRYZYKO: brak"
+    },
+    "roz-01": {
+      "answer": "66",
+      "raw_answer": "66",
+      "confidence": 100,
+      "risk": "brak",
+      "polluted": false,
+      "error": null,
+      "ms": 1068,
+      "usage": {
+        "prompt_tokens": 243,
+        "completion_tokens": 189,
+        "total_tokens": 432,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        },
+        "neurons": 7.590829849243164
+      },
+      "est_tokens": 123,
+      "response_tail": "z każdą inną dokładnie raz.\nKrok 3: Aby obliczyć liczbę uścisków dłoni, możemy użyć formuły liczb trójkątnych: (n * (n - 1)) / 2, gdzie n to liczba osób.\nKrok 4: Podstawienie wartości n = 12 do formuły daje: (12 * (12 - 1)) / 2 = (12 * 11) / 2 = 132 / 2 = 66.\n\nODPOWIEDŹ: 66\nPEWNOŚĆ: 100\nRYZYKO: brak"
+    },
+    "roz-02": {
+      "answer": "12",
+      "raw_answer": "12",
+      "confidence": 100,
+      "risk": "brak",
+      "polluted": false,
+      "error": null,
+      "ms": 1636,
+      "usage": {
+        "prompt_tokens": 231,
+        "completion_tokens": 359,
+        "total_tokens": 590,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        },
+        "neurons": 13.468936920166016
+      },
+      "est_tokens": 193,
+      "response_tail": "taw go do równania 2: \n    2H + 4R = 94\n    2(35 - R) + 4R = 94\n    70 - 2R + 4R = 94\n    2R = 94 - 70\n    2R = 24\n    R = 12\nKrok 6: Podstaw wartość R do równania 1, aby znaleźć H: \n    H + R = 35\n    H + 12 = 35\n    H = 35 - 12\n    H = 23\nKrok 7: Oto wynik: \nODPOWIEDŹ: 12\nPEWNOŚĆ: 100\nRYZYKO: brak"
+    },
+    "roz-03": {
+      "answer": "0",
+      "raw_answer": "0",
+      "confidence": 100,
+      "risk": "brak",
+      "polluted": false,
+      "error": null,
+      "ms": 1369,
+      "usage": {
+        "prompt_tokens": 243,
+        "completion_tokens": 287,
+        "total_tokens": 530,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        },
+        "neurons": 11.007877349853516
+      },
+      "est_tokens": 171,
+      "response_tail": "liczamy kąt między wskazówkami godzinową i minutową. Ponieważ oba kąty są równe 90 stopniom, kąt między nimi jest równy 180 - 90 - 90 = 0 stopni.\n\nKrok 4: Ponieważ kąt między wskazówkami godzinową i minutową wynosi 0 stopni, mniejszy z dwóch kątów to 0 stopni.\n\nODPOWIEDŹ: 0\nPEWNOŚĆ: 100\nRYZYKO: brak"
+    },
+    "roz-04": {
+      "answer": "4",
+      "raw_answer": "4",
+      "confidence": 100,
+      "risk": "brak",
+      "polluted": false,
+      "error": null,
+      "ms": 1276,
+      "usage": {
+        "prompt_tokens": 281,
+        "completion_tokens": 261,
+        "total_tokens": 542,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        },
+        "neurons": 10.257819175720215
+      },
+      "est_tokens": 198,
+      "response_tail": " i kozę, musimy przewieźć kozę z powrotem, aby nie została zjadziona przez wilka.\nKrok 5: Następnie, przewoźnik musi przewieźć kapustę.\nKrok 6: Ostatni krok to przewiezienie wilka z powrotem.\nKrok 7: W ten sposób, przewoźnik musi przepłynąć przez rzekę 4 razy.\n\nODPOWIEDŹ: 4\nPEWNOŚĆ: 100\nRYZYKO: brak"
+    },
+    "roz-05": {
+      "answer": "10",
+      "raw_answer": "10",
+      "confidence": 100,
+      "risk": "brak",
+      "polluted": false,
+      "error": null,
+      "ms": 1545,
+      "usage": {
+        "prompt_tokens": 261,
+        "completion_tokens": 340,
+        "total_tokens": 601,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        },
+        "neurons": 12.93000602722168
+      },
+      "est_tokens": 241,
+      "response_tail": "= 1210 - 1000\nZysk przy odsetkach kapitalizowanych = 210 zł\n\nKrok 3: Obliczenie różnicy między zyskiem przy odsetkach kapitalizowanych a prostych\nRóżnica = Zysk przy odsetkach kapitalizowanych - Zysk przy odsetkach prostych\nRóżnica = 210 - 200\nRóżnica = 10 zł\n\nODPOWIEDŹ: 10\nPEWNOŚĆ: 100\nRYZYKO: brak"
+    }
+  },
+  "exec_raw": {
+    "mat-01": {
+      "answer": "168",
+      "raw_answer": "168",
+      "ok": true,
+      "polluted": false,
+      "error": null,
+      "ms": 2216,
+      "usage": {
+        "prompt_tokens": 109,
+        "completion_tokens": 109,
+        "total_tokens": 218,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        },
+        "neurons": 25.23055648803711
+      },
+      "est_tokens": 62
+    },
+    "mat-02": {
+      "answer": "6",
+      "raw_answer": "6",
+      "ok": true,
+      "polluted": false,
+      "error": null,
+      "ms": 3190,
+      "usage": {
+        "prompt_tokens": 144,
+        "completion_tokens": 168,
+        "total_tokens": 312,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        },
+        "neurons": 38.247440338134766
+      },
+      "est_tokens": 124
+    },
+    "mat-03": {
+      "answer": "1600",
+      "raw_answer": "1600",
+      "ok": true,
+      "polluted": false,
+      "error": null,
+      "ms": 3031,
+      "usage": {
+        "prompt_tokens": 107,
+        "completion_tokens": 191,
+        "total_tokens": 298,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        },
+        "neurons": 41.971256256103516
+      },
+      "est_tokens": 130
+    },
+    "mat-04": {
+      "answer": "17",
+      "raw_answer": "17",
+      "ok": true,
+      "polluted": false,
+      "error": null,
+      "ms": 2123,
+      "usage": {
+        "prompt_tokens": 112,
+        "completion_tokens": 111,
+        "total_tokens": 223,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        },
+        "neurons": 25.720169067382812
+      },
+      "est_tokens": 67
+    },
+    "mat-05": {
+      "answer": "21",
+      "raw_answer": "21",
+      "ok": true,
+      "polluted": false,
+      "error": null,
+      "ms": 2724,
+      "usage": {
+        "prompt_tokens": 108,
+        "completion_tokens": 118,
+        "total_tokens": 226,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        },
+        "neurons": 27.047136306762695
+      },
+      "est_tokens": 71
+    },
+    "log-01": {
+      "answer": "tak",
+      "raw_answer": "TAK",
+      "ok": true,
+      "polluted": false,
+      "error": null,
+      "ms": 1005,
+      "usage": {
+        "prompt_tokens": 137,
+        "completion_tokens": 56,
+        "total_tokens": 193,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        },
+        "neurons": 15.12256908416748
+      },
+      "est_tokens": 68
+    },
+    "log-02": {
+      "answer": "anna",
+      "raw_answer": "Anna",
+      "ok": true,
+      "polluted": false,
+      "error": null,
+      "ms": 1283,
+      "usage": {
+        "prompt_tokens": 132,
+        "completion_tokens": 72,
+        "total_tokens": 204,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        },
+        "neurons": 18.266117095947266
+      },
+      "est_tokens": 76
+    },
+    "log-03": {
+      "answer": "b",
+      "raw_answer": "b",
+      "ok": true,
+      "polluted": false,
+      "error": null,
+      "ms": 1533,
+      "usage": {
+        "prompt_tokens": 156,
+        "completion_tokens": 86,
+        "total_tokens": 242,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        },
+        "neurons": 21.773414611816406
+      },
+      "est_tokens": 100
+    },
+    "log-04": {
+      "answer": "piątek",
+      "raw_answer": "piątek",
+      "ok": true,
+      "polluted": false,
+      "error": null,
+      "ms": 4360,
+      "usage": {
+        "prompt_tokens": 119,
+        "completion_tokens": 138,
+        "total_tokens": 257,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        },
+        "neurons": 31.436588287353516
+      },
+      "est_tokens": 96
+    },
+    "log-05": {
+      "answer": "2",
+      "raw_answer": "2",
+      "ok": true,
+      "polluted": false,
+      "error": null,
+      "ms": 3131,
+      "usage": {
+        "prompt_tokens": 155,
+        "completion_tokens": 213,
+        "total_tokens": 368,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        },
+        "neurons": 47.757022857666016
+      },
+      "est_tokens": 166
+    },
+    "pro-01": {
+      "answer": "385",
+      "raw_answer": "385",
+      "ok": true,
+      "polluted": false,
+      "error": null,
+      "ms": 2608,
+      "usage": {
+        "prompt_tokens": 135,
+        "completion_tokens": 158,
+        "total_tokens": 293,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        },
+        "neurons": 35.95937728881836
+      },
+      "est_tokens": 103
+    },
+    "pro-02": {
+      "answer": "47",
+      "raw_answer": "47",
+      "ok": true,
+      "polluted": false,
+      "error": null,
+      "ms": 6256,
+      "usage": {
+        "prompt_tokens": 117,
+        "completion_tokens": 261,
+        "total_tokens": 378,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        },
+        "neurons": 56.57430648803711
+      },
+      "est_tokens": 184
+    },
+    "pro-03": {
+      "answer": "610",
+      "raw_answer": "610",
+      "ok": true,
+      "polluted": false,
+      "error": null,
+      "ms": 4816,
+      "usage": {
+        "prompt_tokens": 127,
+        "completion_tokens": 386,
+        "total_tokens": 513,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        },
+        "neurons": 82.441650390625
+      },
+      "est_tokens": 186
+    },
+    "pro-04": {
+      "answer": "15",
+      "raw_answer": "15",
+      "ok": true,
+      "polluted": false,
+      "error": null,
+      "ms": 2486,
+      "usage": {
+        "prompt_tokens": 101,
+        "completion_tokens": 166,
+        "total_tokens": 267,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        },
+        "neurons": 36.69112014770508
+      },
+      "est_tokens": 107
+    },
+    "pro-05": {
+      "answer": "45",
+      "raw_answer": "45",
+      "ok": true,
+      "polluted": false,
+      "error": null,
+      "ms": 4248,
+      "usage": {
+        "prompt_tokens": 108,
+        "completion_tokens": 331,
+        "total_tokens": 439,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        },
+        "neurons": 70.6706771850586
+      },
+      "est_tokens": 170
+    },
+    "pla-01": {
+      "answer": "6",
+      "raw_answer": "6",
+      "ok": true,
+      "polluted": false,
+      "error": null,
+      "ms": 5433,
+      "usage": {
+        "prompt_tokens": 177,
+        "completion_tokens": 332,
+        "total_tokens": 509,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        },
+        "neurons": 72.71554565429688
+      },
+      "est_tokens": 255
+    },
+    "pla-02": {
+      "answer": "8",
+      "raw_answer": "8",
+      "ok": true,
+      "polluted": false,
+      "error": null,
+      "ms": 2914,
+      "usage": {
+        "prompt_tokens": 138,
+        "completion_tokens": 236,
+        "total_tokens": 374,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        },
+        "neurons": 52.01419448852539
+      },
+      "est_tokens": 142
+    },
+    "pla-03": {
+      "answer": "60",
+      "raw_answer": "60",
+      "ok": false,
+      "polluted": false,
+      "error": null,
+      "ms": 3807,
+      "usage": {
+        "prompt_tokens": 166,
+        "completion_tokens": 261,
+        "total_tokens": 427,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        },
+        "neurons": 57.88102340698242
+      },
+      "est_tokens": 197
+    },
+    "pla-04": {
+      "answer": "2",
+      "raw_answer": "2",
+      "ok": true,
+      "polluted": false,
+      "error": null,
+      "ms": 2738,
+      "usage": {
+        "prompt_tokens": 143,
+        "completion_tokens": 161,
+        "total_tokens": 304,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        },
+        "neurons": 36.78713607788086
+      },
+      "est_tokens": 124
+    },
+    "pla-05": {
+      "answer": "17",
+      "raw_answer": "17",
+      "ok": true,
+      "polluted": false,
+      "error": null,
+      "ms": 2759,
+      "usage": {
+        "prompt_tokens": 139,
+        "completion_tokens": 166,
+        "total_tokens": 305,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        },
+        "neurons": 37.704490661621094
+      },
+      "est_tokens": 136
+    },
+    "roz-01": {
+      "answer": "66",
+      "raw_answer": "66",
+      "ok": true,
+      "polluted": false,
+      "error": null,
+      "ms": 1401,
+      "usage": {
+        "prompt_tokens": 132,
+        "completion_tokens": 77,
+        "total_tokens": 209,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        },
+        "neurons": 19.290142059326172
+      },
+      "est_tokens": 69
+    },
+    "roz-02": {
+      "answer": "12",
+      "raw_answer": "12",
+      "ok": true,
+      "polluted": false,
+      "error": null,
+      "ms": 2888,
+      "usage": {
+        "prompt_tokens": 120,
+        "completion_tokens": 192,
+        "total_tokens": 312,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        },
+        "neurons": 42.522743225097656
+      },
+      "est_tokens": 117
+    },
+    "roz-03": {
+      "answer": "7.5",
+      "raw_answer": "7,5",
+      "ok": true,
+      "polluted": false,
+      "error": null,
+      "ms": 4253,
+      "usage": {
+        "prompt_tokens": 132,
+        "completion_tokens": 337,
+        "total_tokens": 469,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        },
+        "neurons": 72.5395278930664
+      },
+      "est_tokens": 211
+    },
+    "roz-04": {
+      "answer": "7",
+      "raw_answer": "7",
+      "ok": true,
+      "polluted": false,
+      "error": null,
+      "ms": 6151,
+      "usage": {
+        "prompt_tokens": 170,
+        "completion_tokens": 421,
+        "total_tokens": 591,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        },
+        "neurons": 90.75654602050781
+      },
+      "est_tokens": 280
+    },
+    "roz-05": {
+      "answer": "10",
+      "raw_answer": "10",
+      "ok": true,
+      "polluted": false,
+      "error": null,
+      "ms": 5486,
+      "usage": {
+        "prompt_tokens": 150,
+        "completion_tokens": 232,
+        "total_tokens": 382,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        },
+        "neurons": 51.514984130859375
+      },
+      "est_tokens": 169
+    }
+  },
+  "exec_gated": {
+    "log-03": {
+      "answer": "b",
+      "ok": true,
+      "error": null,
+      "ms": 1410,
+      "usage": {
+        "prompt_tokens": 206,
+        "completion_tokens": 65,
+        "total_tokens": 271,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        },
+        "neurons": 18.805885314941406
+      },
+      "est_tokens": 84
+    },
+    "log-04": {
+      "answer": "piątek",
+      "ok": true,
+      "error": null,
+      "ms": 2688,
+      "usage": {
+        "prompt_tokens": 169,
+        "completion_tokens": 125,
+        "total_tokens": 294,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        },
+        "neurons": 30.107501983642578
+      },
+      "est_tokens": 89
+    },
+    "pro-01": {
+      "answer": "385",
+      "ok": true,
+      "error": null,
+      "ms": 3005,
+      "usage": {
+        "prompt_tokens": 185,
+        "completion_tokens": 140,
+        "total_tokens": 325,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        },
+        "neurons": 33.606266021728516
+      },
+      "est_tokens": 96
+    },
+    "pro-04": {
+      "answer": "15",
+      "ok": true,
+      "error": null,
+      "ms": 3382,
+      "usage": {
+        "prompt_tokens": 151,
+        "completion_tokens": 217,
+        "total_tokens": 368,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        },
+        "neurons": 48.469573974609375
+      },
+      "est_tokens": 141
+    }
+  },
+  "meta": {
+    "rehearsal_model": "@cf/meta/llama-3.1-8b-instruct-fp8-fast",
+    "executor_model": "@cf/meta/llama-3.3-70b-instruct-fp8-fast"
+  }
+}

@@ -343,12 +343,12 @@ $('btnMic').addEventListener('click', function () {
 // ------------------------------------------------------------ telephony (honest status)
 function refreshTelephony() {
   api('/v1/core/telephony').then(function (r) {
-    if (r.status !== 200) { $('telephonyBox').textContent = 'Brak danych — sprawdź klucz API.'; return; }
+    if (r.status !== 200) { $('telephonyBox').innerHTML = '<span class="empty">Brak danych — sprawdź klucz API.</span>'; return; }
     if (r.body.status === 'telephony_unconfigured') {
       $('telephonyBox').innerHTML = '<span class="empty">telephony_unconfigured — żadna integracja telefoniczna nie jest zarejestrowana dla tej organizacji, więc CORE nie ma żadnych danych o połączeniach. Zarejestruj integrację ze statusem połączeń (tool_name: telephony_call_status), aby tu widzieć prawdziwe zdarzenia. Połączeń 24/7 nie prowadzi przeglądarka — od tego jest mostek SIP po stronie integracji.</span>';
       return;
     }
-    var html = '<div class="kv"><span>Integracje telefoniczne</span><b>' + r.body.integrations.length + '</b></div>';
+    var html = '<div class="kv"><span>Integracje telefoniczne</span><b>' + (r.body.integrations || []).length + '</b></div>';
     (r.body.recent_calls || []).forEach(function (c) {
       html += '<div class="kv"><span>' + esc(c.tool_name) + ' · ' + esc(c.created_at) + '</span><b>' + esc(c.status) + (c.http_status != null ? ' · HTTP ' + c.http_status : '') + '</b></div>';
     });
@@ -360,7 +360,7 @@ function refreshTelephony() {
 // ------------------------------------------------------------ numbers (CF-15: automated provisioning)
 function refreshNumbers() {
   api('/v1/core/numbers').then(function (r) {
-    if (r.status !== 200) { $('numbersBox').textContent = 'Brak danych — sprawdź klucz API.'; return; }
+    if (r.status !== 200) { $('numbersBox').innerHTML = '<span class="empty">Brak danych — sprawdź klucz API.</span>'; return; }
     var d = r.body;
     var s = d.settings || {};
     $('numRequireApproval').checked = !!s.require_approval;
@@ -525,7 +525,7 @@ function renderConstellation(mission, findings) {
 }
 function refreshMission() {
   api('/v1/mission-control').then(function (r) {
-    if (r.status !== 200) { $('missionGrid').innerHTML = '<div class="card">Brak danych — ' + esc(errText(r.body, r.status)) + '</div>'; return; }
+    if (r.status !== 200) { $('missionGrid').innerHTML = '<div class="card"><span class="empty">Brak danych — ' + esc(errText(r.body, r.status)) + '</span></div>'; return; }
     var d = r.body;
     $('missionMeta').textContent = 'wygenerowano: ' + d.generated_at;
     setSignalShape(buildSignalShape(d));
@@ -575,15 +575,27 @@ function refreshMission() {
 $('btnMissionRefresh').addEventListener('click', refreshMission);
 
 // ------------------------------------------------------------ approvals
+// WYGLĄD (0.33): szczegóły decyzji jako czytelne pary klucz: wartość,
+// nie surowy JSON w tabeli decyzyjnej właściciela.
+function fmtDetail(d) {
+  if (d == null) return '—';
+  if (typeof d !== 'object') return String(d);
+  var parts = [];
+  Object.keys(d).forEach(function (k) {
+    var v = d[k];
+    parts.push(k + ': ' + (v && typeof v === 'object' ? JSON.stringify(v) : String(v)));
+  });
+  return parts.length ? parts.join(' · ') : '—';
+}
 function refreshApprovals() {
   api('/v1/approvals').then(function (r) {
-    if (r.status !== 200) { $('apprList').textContent = 'Brak danych — ' + errText(r.body, r.status); return; }
+    if (r.status !== 200) { $('apprList').innerHTML = '<span class="empty">Brak danych — ' + esc(errText(r.body, r.status)) + '</span>'; return; }
     var items = r.body.items || [];
     refreshApprovalPill();
     if (items.length === 0) { $('apprList').innerHTML = '<span class="empty">Brak akcji oczekujących na potwierdzenie.</span>'; return; }
     var html = '<table><tr><th>Akcja</th><th>Rodzaj</th><th>Szczegóły</th><th>Decyzja</th></tr>';
     items.forEach(function (a) {
-      html += '<tr><td>' + esc(a.title) + '</td><td>' + esc(a.kind) + '</td><td>' + esc(JSON.stringify(a.detail)) + '</td>' +
+      html += '<tr><td>' + esc(a.title) + '</td><td>' + esc(a.kind) + '</td><td>' + esc(fmtDetail(a.detail)) + '</td>' +
         '<td><button class="act" data-approve="' + a.id + '">Zatwierdź</button> <button class="danger" data-reject="' + a.id + '">Odrzuć</button></td></tr>';
     });
     $('apprList').innerHTML = html + '</table>';
@@ -686,7 +698,7 @@ $('btnBuyPack').addEventListener('click', function () {
 // never defaulted on.
 function refreshTest() {
   api('/v1/core/test').then(function (r) {
-    if (r.status !== 200) { $('testStatus').textContent = 'Brak danych — sprawdź klucz API.'; return; }
+    if (r.status !== 200) { $('testStatus').innerHTML = '<span class="empty">Brak danych — sprawdź klucz API.</span>'; return; }
     var t = r.body;
     var html = '';
     if (t.active && t.plan) {
@@ -778,7 +790,7 @@ function showNumberWow(number) {
 // ------------------------------------------------------------ presets (CF-12)
 function refreshPresets() {
   api('/v1/core/presets').then(function (r) {
-    if (r.status !== 200) { $('presetList').textContent = 'Brak danych — sprawdź klucz API.'; return; }
+    if (r.status !== 200) { $('presetList').innerHTML = '<span class="empty">Brak danych — sprawdź klucz API.</span>'; return; }
     var items = r.body.items || [];
     if (!items.length) { $('presetList').innerHTML = '<span class="empty">Brak presetów.</span>'; return; }
     var html = '';
@@ -827,7 +839,7 @@ $('btnPresetRefresh').addEventListener('click', refreshPresets);
 function refreshIntegrations() {
   refreshPresets();
   api('/v1/core/integrations').then(function (r) {
-    if (r.status !== 200) { $('intList').textContent = 'Brak danych — sprawdź klucz API.'; return; }
+    if (r.status !== 200) { $('intList').innerHTML = '<span class="empty">Brak danych — sprawdź klucz API.</span>'; return; }
     var items = r.body.items || [];
     // Applications: the distinct app_keys of the registry + '*' —
     // the PWA's context selector mirrors exactly this.
@@ -879,11 +891,16 @@ $('btnIntAdd').addEventListener('click', function () {
 });
 
 // ------------------------------------------------------------ memory & logs
+// WYGLĄD (0.33): status jako chip (.st w style.css) — klasa z nazwy
+// statusu, nieznane statusy dostają neutralny chip bazowy.
+function stChip(status) {
+  return '<span class="st st-' + esc(status) + '">' + esc(status) + '</span>';
+}
 function renderMemoryInto(el, items) {
   if (!items || items.length === 0) { el.innerHTML = '<span class="empty">Brak wpisów.</span>'; return; }
   var html = '<table><tr><th>Rodzaj</th><th>Temat (subject_key)</th><th>Źródło</th><th>Status</th></tr>';
   items.forEach(function (m) {
-    html += '<tr><td>' + esc(m.kind) + '</td><td>' + esc(m.subject_key) + '</td><td>' + esc(m.provenance ? m.provenance.source_kind : '') + '</td><td>' + esc(m.status) + '</td></tr>';
+    html += '<tr><td>' + esc(m.kind) + '</td><td>' + esc(m.subject_key) + '</td><td>' + esc(m.provenance ? m.provenance.source_kind : '') + '</td><td>' + stChip(m.status) + '</td></tr>';
   });
   el.innerHTML = html + '</table>';
 }
@@ -891,7 +908,7 @@ function refreshMemory() {
   var subject = $('subjectSel').value;
   var path = '/v1/brain/memory?limit=50' + (subject ? '&subject_key=' + encodeURIComponent(subject) : '');
   api(path).then(function (r) {
-    if (r.status !== 200) { $('memList').textContent = 'Brak danych — klucz potrzebuje zakresu brain:memory:read.'; return; }
+    if (r.status !== 200) { $('memList').innerHTML = '<span class="empty">Brak danych — klucz potrzebuje zakresu brain:memory:read.</span>'; return; }
     var items = (r.body.data && r.body.data.items) || [];
     renderMemoryInto($('memList'), items);
     // Populate the subject selector from real subject_keys.
@@ -910,24 +927,24 @@ function refreshMemory() {
 }
 function refreshSummaries() {
   api('/v1/brain/memory?limit=50&kind=session_fact').then(function (r) {
-    if (r.status !== 200) { $('sumList').textContent = 'Brak danych.'; return; }
+    if (r.status !== 200) { $('sumList').innerHTML = '<span class="empty">Brak danych.</span>'; return; }
     var items = (r.body.data && r.body.data.items) || [];
     if (items.length === 0) { $('sumList').innerHTML = '<span class="empty">Brak podsumowań sesji — fakty powstają tylko z jawnych ustaleń użytkownika („Zapamiętaj: …").</span>'; return; }
     var html = '<table><tr><th>Temat</th><th>Fakt z sesji</th><th>Status</th></tr>';
     items.forEach(function (m) {
       var content = m.content && typeof m.content === 'object' ? (m.content.text || '') : '';
-      html += '<tr><td>' + esc(m.subject_key) + '</td><td>' + esc(content) + '</td><td>' + esc(m.status) + '</td></tr>';
+      html += '<tr><td>' + esc(m.subject_key) + '</td><td>' + esc(content) + '</td><td>' + stChip(m.status) + '</td></tr>';
     });
     $('sumList').innerHTML = html + '</table>';
   });
 }
 function refreshLogs() {
   api('/v1/core/tool-calls').then(function (r) {
-    if (r.status !== 200) { $('logList').textContent = 'Brak danych — sprawdź klucz API.'; return; }
+    if (r.status !== 200) { $('logList').innerHTML = '<span class="empty">Brak danych — sprawdź klucz API.</span>'; return; }
     if (!r.body.items || r.body.items.length === 0) { $('logList').innerHTML = '<span class="empty">Brak wywołań.</span>'; return; }
     var html = '<table><tr><th>Narzędzie</th><th>Status</th><th>HTTP</th><th>Czas</th></tr>';
     r.body.items.forEach(function (c) {
-      html += '<tr><td>' + esc(c.tool_name) + '</td><td>' + esc(c.status) + '</td><td>' + (c.http_status == null ? '—' : c.http_status) + '</td><td>' + (c.latency_ms == null ? '—' : c.latency_ms + ' ms') + '</td></tr>';
+      html += '<tr><td>' + esc(c.tool_name) + '</td><td>' + stChip(c.status) + '</td><td>' + (c.http_status == null ? '—' : c.http_status) + '</td><td>' + (c.latency_ms == null ? '—' : c.latency_ms + ' ms') + '</td></tr>';
     });
     $('logList').innerHTML = html + '</table>';
   });
@@ -943,12 +960,12 @@ $('btnLogRefresh').addEventListener('click', refreshLogs);
 function refreshBrief() {
   api('/v1/dreams/briefs/latest').then(function (r) {
     if (r.status === 404) { $('briefBox').innerHTML = '<span class="empty">Brak briefu — nocny cykl DREAMS jeszcze nie przebiegł.</span>'; return; }
-    if (r.status !== 200) { $('briefBox').textContent = 'Brak danych — ' + errText(r.body, r.status); return; }
+    if (r.status !== 200) { $('briefBox').innerHTML = '<span class="empty">Brak danych — ' + esc(errText(r.body, r.status)) + '</span>'; return; }
     var b = (r.body.data && r.body.data.brief) || r.body.brief || {};
     var body = b.body || {};
     var html = kv('Data', b.brief_date) + kv('Status', b.status) +
       kv('Propozycje łącznie', body.proposals_total != null ? body.proposals_total : '—') +
-      kv('Propozycje wg rodzaju', body.proposals_by_kind ? JSON.stringify(body.proposals_by_kind) : '—') +
+      kv('Propozycje wg rodzaju', body.proposals_by_kind ? fmtDetail(body.proposals_by_kind) : '—') +
       kv('Alerty nieprzeczytane (24 h)', body.alerts ? body.alerts.unread_24h : '—');
     html += '<div class="row" style="margin-top:8px"><button class="ghost" id="btnBriefRead">Oznacz jako przeczytany</button></div>';
     $('briefBox').innerHTML = html;
@@ -959,7 +976,7 @@ function refreshBrief() {
 }
 function refreshDreams() {
   api('/v1/dreams/items?status=proposed').then(function (r) {
-    if (r.status !== 200) { $('dreamList').textContent = 'Brak danych — ' + errText(r.body, r.status); return; }
+    if (r.status !== 200) { $('dreamList').innerHTML = '<span class="empty">Brak danych — ' + esc(errText(r.body, r.status)) + '</span>'; return; }
     var items = (r.body.data && r.body.data.items) || [];
     if (items.length === 0) { $('dreamList').innerHTML = '<span class="empty">Brak propozycji oczekujących na decyzję.</span>'; return; }
     var html = '<table><tr><th>Propozycja</th><th>Rodzaj</th><th>Decyzja</th></tr>';

@@ -866,3 +866,101 @@ body[data-motion-mode="on"] button, body[data-motion-mode="on"] input, body[data
 @media (prefers-reduced-motion: reduce) {
   #aetherCeremony { transition: none; }
 }
+
+/* ============================================================
+   WYGLĄD (0.33) — domknięcie wizualne WSZYSTKICH ekranów na
+   bazie AETHER. Bramka zrzutów (28 widoków: pełne/puste,
+   desktop/mobile) wykryła m.in.: gołe elementy <button> bez
+   stylu bazowego renderowały się jako szare przyciski
+   przeglądarki (całe menu „Więcej", „Nowa sesja", „Zapisz
+   zgody"), pola formularzy 260 px w szerokich kartach, źle
+   zawijające się wartości .kv i łamane w pół słowa
+   identyfikatory modeli w decku. Ta warstwa jest ostatnia
+   w pliku i domyka te klasy usterek spójnie dla obu motywów.
+   ============================================================ */
+
+/* 1. Bazowy przycisk — żaden <button> nie wygląda już jak
+   domyślny przycisk przeglądarki. Klasy .act/.ghost/.danger/
+   /.chip i reguły nawigacji mają wyższą specyficzność i
+   zachowują swoje style. */
+button {
+  font: inherit; color: var(--txt);
+  background: var(--panel2);
+  border: 1px solid var(--line); border-radius: 10px;
+  padding: 9px 14px; cursor: pointer;
+  transition: border-color .15s ease, background .15s ease, transform .1s ease;
+}
+button:hover { border-color: var(--glow); background: rgba(165, 160, 255, .08); }
+button:active { transform: translateY(1px); }
+button:disabled { opacity: .45; cursor: default; transform: none; }
+/* Okrągłe przyciski głosowe mają własną geometrię — bez paddingu. */
+#voiceDock #dockOrb, .call-orb { padding: 0; }
+
+/* 2. Menu „Więcej" — wiersze jak karty nawigacji, nie przyciski
+   systemowe: pełna szerokość, opis po prawej, strzałka kierunku. */
+.more-list { gap: 8px; }
+.more-list button {
+  display: flex; align-items: center; justify-content: space-between; gap: 14px;
+  width: 100%; text-align: left;
+  background: linear-gradient(180deg, rgba(255, 255, 255, .045), rgba(255, 255, 255, .015));
+  border: 1px solid var(--line); border-radius: 14px;
+  padding: 15px 18px; font-size: 16px; font-weight: 650; color: var(--ink);
+}
+.more-list button span { color: var(--mut); font-size: 13px; font-weight: 400; text-align: right; }
+.more-list button::after { content: "›"; color: var(--glow); font-size: 20px; line-height: 1; flex: none; }
+.more-list button:hover {
+  border-color: var(--glow);
+  background: linear-gradient(180deg, rgba(165, 160, 255, .10), rgba(165, 160, 255, .03));
+  transform: translateX(2px);
+}
+html[data-theme="light"] .more-list button { background: #fff; }
+html[data-theme="light"] .more-list button:hover { background: #f4f2ff; }
+@media (prefers-reduced-motion: reduce) { .more-list button:hover { transform: none; } }
+
+/* 3. Formularze — pola wypełniają kartę zamiast gubić się przy
+   260 px. Wiersze .row (czat, zakupy) i pary .kv zachowują
+   swój układ przez reguły o wyższej specyficzności poniżej. */
+.card input:not([type="checkbox"]):not([type="radio"]),
+.card select, .card textarea { width: min(460px, 100%); }
+.card textarea { width: min(680px, 100%); }
+.card .row input, .card .row select { width: auto; }
+.card .kv input, .card .kv select { width: auto; }
+
+/* 4. Pary klucz–wartość: etykieta dostaje elastyczną przestrzeń,
+   wartość zawija się u siebie (koniec ściskania etykiet
+   w Mission Control). */
+.kv { gap: 16px; }
+.kv > span { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
+.kv > b { flex: none; max-width: 55%; text-align: right; overflow-wrap: anywhere; }
+
+/* 5. Chipy statusów w tabelach (pamięć, logi) — status czyta się
+   kształtem i kolorem, nie gołym tekstem. */
+.st {
+  display: inline-block; padding: 2px 9px; border-radius: 999px;
+  border: 1px solid var(--line); font-size: 12px; font-weight: 650;
+  letter-spacing: .02em; white-space: nowrap; color: var(--mut);
+}
+.st-ok, .st-active { color: var(--glow); border-color: rgba(165, 160, 255, .45); background: rgba(165, 160, 255, .08); }
+.st-warn, .st-proposed { color: var(--warn); border-color: rgba(240, 180, 84, .45); background: rgba(240, 180, 84, .07); }
+.st-bad, .st-error, .st-failed { color: #ff9d9d; border-color: rgba(255, 120, 120, .4); background: rgba(255, 120, 120, .07); }
+html[data-theme="light"] .st-ok, html[data-theme="light"] .st-active { color: var(--deep); }
+html[data-theme="light"] .st-warn, html[data-theme="light"] .st-proposed { color: #8a5a00; }
+html[data-theme="light"] .st-bad, html[data-theme="light"] .st-error, html[data-theme="light"] .st-failed { color: #b3261e; }
+
+/* 6. Checkboxy i radio w akcencie podmiotu, czytelny rozmiar. */
+input[type="checkbox"], input[type="radio"] { accent-color: #7a74e8; width: 16px; height: 16px; flex: none; }
+
+/* 7. Deck AETHER: długie identyfikatory (model czatu) zawijają
+   się w całości u siebie; na mobile mniejsza skala wartości
+   i nagłówek decku od lewej. */
+.aether-tile .v { overflow-wrap: anywhere; }
+@media (max-width: 640px) {
+  .aether-tile .v { font-size: 16px; }
+  .aether-deck-head { justify-content: flex-start; }
+}
+
+/* 8. Tabele: wyrównanie do góry (przyciski decyzji nie „wiszą"
+   w środku wiersza) i miękki hover już istniejący dostaje
+   przejście. */
+td { vertical-align: top; }
+tbody tr { transition: background .12s ease; }

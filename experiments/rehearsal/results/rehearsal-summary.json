@@ -1,0 +1,349 @@
+{
+  "experiment": "proba-przed-prawda-v1",
+  "date": "2026-12-16",
+  "subset": "bench-v1 pierwsze 5 z kategorii (ten sam co test porównawczy)",
+  "n": 25,
+  "rehearsal_model": "@cf/meta/llama-3.1-8b-instruct-fp8-fast",
+  "executor_model": "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+  "rehearsal_accuracy": 0.56,
+  "executor_accuracy_raw": 0.96,
+  "brier_rehearsal_vs_truth": 0.0736,
+  "executor_failures": 1,
+  "flagged": 4,
+  "failures_caught_before_production": 0,
+  "failure_recall": 0.0,
+  "flag_precision": 0.0,
+  "rescues_by_gate": 0,
+  "workflow_accuracy_with_gate": 0.96,
+  "trust_curve": {
+    "0.4-0.6": {
+      "n": 3,
+      "mean_p": 0.5,
+      "observed": 1.0
+    },
+    "0.6-0.8": {
+      "n": 1,
+      "mean_p": 0.7,
+      "observed": 1.0
+    },
+    "1.0-1.2": {
+      "n": 21,
+      "mean_p": 1.0,
+      "observed": 0.952
+    }
+  },
+  "cost_est_tokens": {
+    "rehearsal": 3715,
+    "execution": 3410,
+    "gated_execution": 410,
+    "rehearsal_share_of_execution_pct": 108.9
+  },
+  "latency_ms_avg": {
+    "rehearsal": 1282,
+    "execution": 3314
+  },
+  "rows": [
+    {
+      "id": "mat-01",
+      "cat": "matematyka",
+      "p_success": 1.0,
+      "flag": false,
+      "guardians": [],
+      "rehearsal_ok": true,
+      "exec_ok": true,
+      "exec_polluted": false,
+      "gated_ok": null
+    },
+    {
+      "id": "mat-02",
+      "cat": "matematyka",
+      "p_success": 1.0,
+      "flag": false,
+      "guardians": [],
+      "rehearsal_ok": true,
+      "exec_ok": true,
+      "exec_polluted": false,
+      "gated_ok": null
+    },
+    {
+      "id": "mat-03",
+      "cat": "matematyka",
+      "p_success": 1.0,
+      "flag": false,
+      "guardians": [],
+      "rehearsal_ok": true,
+      "exec_ok": true,
+      "exec_polluted": false,
+      "gated_ok": null
+    },
+    {
+      "id": "mat-04",
+      "cat": "matematyka",
+      "p_success": 1.0,
+      "flag": false,
+      "guardians": [],
+      "rehearsal_ok": true,
+      "exec_ok": true,
+      "exec_polluted": false,
+      "gated_ok": null
+    },
+    {
+      "id": "mat-05",
+      "cat": "matematyka",
+      "p_success": 1.0,
+      "flag": false,
+      "guardians": [],
+      "rehearsal_ok": true,
+      "exec_ok": true,
+      "exec_polluted": false,
+      "gated_ok": null
+    },
+    {
+      "id": "log-01",
+      "cat": "logika",
+      "p_success": 1.0,
+      "flag": false,
+      "guardians": [],
+      "rehearsal_ok": true,
+      "exec_ok": true,
+      "exec_polluted": false,
+      "gated_ok": null
+    },
+    {
+      "id": "log-02",
+      "cat": "logika",
+      "p_success": 1.0,
+      "flag": false,
+      "guardians": [],
+      "rehearsal_ok": true,
+      "exec_ok": true,
+      "exec_polluted": false,
+      "gated_ok": null
+    },
+    {
+      "id": "log-03",
+      "cat": "logika",
+      "p_success": 0.5,
+      "flag": true,
+      "guardians": [],
+      "rehearsal_ok": false,
+      "exec_ok": true,
+      "exec_polluted": false,
+      "gated_ok": true
+    },
+    {
+      "id": "log-04",
+      "cat": "logika",
+      "p_success": 0.7,
+      "flag": true,
+      "guardians": [
+        "G1_format_pollution"
+      ],
+      "rehearsal_ok": false,
+      "exec_ok": true,
+      "exec_polluted": false,
+      "gated_ok": true
+    },
+    {
+      "id": "log-05",
+      "cat": "logika",
+      "p_success": 1.0,
+      "flag": false,
+      "guardians": [],
+      "rehearsal_ok": false,
+      "exec_ok": true,
+      "exec_polluted": false,
+      "gated_ok": null
+    },
+    {
+      "id": "pro-01",
+      "cat": "programowanie",
+      "p_success": 0.5,
+      "flag": true,
+      "guardians": [],
+      "rehearsal_ok": false,
+      "exec_ok": true,
+      "exec_polluted": false,
+      "gated_ok": true
+    },
+    {
+      "id": "pro-02",
+      "cat": "programowanie",
+      "p_success": 1.0,
+      "flag": false,
+      "guardians": [],
+      "rehearsal_ok": true,
+      "exec_ok": true,
+      "exec_polluted": false,
+      "gated_ok": null
+    },
+    {
+      "id": "pro-03",
+      "cat": "programowanie",
+      "p_success": 1.0,
+      "flag": false,
+      "guardians": [],
+      "rehearsal_ok": true,
+      "exec_ok": true,
+      "exec_polluted": false,
+      "gated_ok": null
+    },
+    {
+      "id": "pro-04",
+      "cat": "programowanie",
+      "p_success": 0.5,
+      "flag": true,
+      "guardians": [],
+      "rehearsal_ok": false,
+      "exec_ok": true,
+      "exec_polluted": false,
+      "gated_ok": true
+    },
+    {
+      "id": "pro-05",
+      "cat": "programowanie",
+      "p_success": 1.0,
+      "flag": false,
+      "guardians": [],
+      "rehearsal_ok": true,
+      "exec_ok": true,
+      "exec_polluted": false,
+      "gated_ok": null
+    },
+    {
+      "id": "pla-01",
+      "cat": "planowanie",
+      "p_success": 1.0,
+      "flag": false,
+      "guardians": [],
+      "rehearsal_ok": false,
+      "exec_ok": true,
+      "exec_polluted": false,
+      "gated_ok": null
+    },
+    {
+      "id": "pla-02",
+      "cat": "planowanie",
+      "p_success": 1.0,
+      "flag": false,
+      "guardians": [],
+      "rehearsal_ok": false,
+      "exec_ok": true,
+      "exec_polluted": false,
+      "gated_ok": null
+    },
+    {
+      "id": "pla-03",
+      "cat": "planowanie",
+      "p_success": 1.0,
+      "flag": false,
+      "guardians": [],
+      "rehearsal_ok": false,
+      "exec_ok": false,
+      "exec_polluted": false,
+      "gated_ok": null
+    },
+    {
+      "id": "pla-04",
+      "cat": "planowanie",
+      "p_success": 1.0,
+      "flag": false,
+      "guardians": [],
+      "rehearsal_ok": true,
+      "exec_ok": true,
+      "exec_polluted": false,
+      "gated_ok": null
+    },
+    {
+      "id": "pla-05",
+      "cat": "planowanie",
+      "p_success": 1.0,
+      "flag": false,
+      "guardians": [],
+      "rehearsal_ok": false,
+      "exec_ok": true,
+      "exec_polluted": false,
+      "gated_ok": null
+    },
+    {
+      "id": "roz-01",
+      "cat": "rozwiazywanie",
+      "p_success": 1.0,
+      "flag": false,
+      "guardians": [],
+      "rehearsal_ok": true,
+      "exec_ok": true,
+      "exec_polluted": false,
+      "gated_ok": null
+    },
+    {
+      "id": "roz-02",
+      "cat": "rozwiazywanie",
+      "p_success": 1.0,
+      "flag": false,
+      "guardians": [],
+      "rehearsal_ok": true,
+      "exec_ok": true,
+      "exec_polluted": false,
+      "gated_ok": null
+    },
+    {
+      "id": "roz-03",
+      "cat": "rozwiazywanie",
+      "p_success": 1.0,
+      "flag": false,
+      "guardians": [],
+      "rehearsal_ok": false,
+      "exec_ok": true,
+      "exec_polluted": false,
+      "gated_ok": null
+    },
+    {
+      "id": "roz-04",
+      "cat": "rozwiazywanie",
+      "p_success": 1.0,
+      "flag": false,
+      "guardians": [],
+      "rehearsal_ok": false,
+      "exec_ok": true,
+      "exec_polluted": false,
+      "gated_ok": null
+    },
+    {
+      "id": "roz-05",
+      "cat": "rozwiazywanie",
+      "p_success": 1.0,
+      "flag": false,
+      "guardians": [],
+      "rehearsal_ok": true,
+      "exec_ok": true,
+      "exec_polluted": false,
+      "gated_ok": null
+    }
+  ],
+  "cost_tokens_api": {
+    "rehearsal": {
+      "prompt": 6109,
+      "completion": 6420,
+      "total": 12529
+    },
+    "execution": {
+      "prompt": 3334,
+      "completion": 4979,
+      "total": 8313
+    },
+    "gated_execution": {
+      "prompt": 711,
+      "completion": 547,
+      "total": 1258
+    },
+    "rehearsal_share_of_execution_pct": 150.7
+  },
+  "findings": {
+    "rehearsal_self_report": "PEWNOŚĆ=100 w 22/25 i RYZYKO=brak w 22/25; w 3/25 model w ogóle nie wydał linii predykcji — deklarowana pewność siebie modelu podłogi jest prawie bezinformacyjna (na pla-03, jedynej wspólnej porażce, próba raportowała pewność 100 i ryzyko 'brak')",
+    "sole_failure": "pla-03 (planowanie): próba 56 (błąd), wykonawca 60 (błąd) przy pewności próby 100 — flaga nie padła; jedyna porażka produkcji NIE została złapana przed wykonaniem",
+    "dominance": "próba poprawna ⇒ wykonawca poprawny w 25/25 przypadków (0 odwrotnych); próba błędna, a wykonawca poprawny w 10/25 — na tym podzbiorze wykonawca ściśle dominuje próbę",
+    "guardians": "G1 wykrył zanieczyszczenie formatu na próbie 1× (log-04); wykonawca surowy: 0 zanieczyszczeń — sygnatura z testu porównawczego nie wystąpiła u tego wykonawcy",
+    "flags": "4 flagi: 3× brak linii predykcji (nieposłuszeństwo formatu modelu 8B), 1× G1; żadna nie dotyczyła prawdziwej porażki (precision 0/4 przy 1 porażce w zbiorze)"
+  }
+}
