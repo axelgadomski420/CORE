@@ -733,3 +733,28 @@ bez sekretów i bez kosztów:
 - Testy: `test/calibration-drill.test.ts` (klucze weryfikowane niezależnie
   od generatora; sekwencja prognoz i kapitał Brier pod adapterem testowym
   są dokładnie przewidywalne).
+
+### Pierwszy przebieg na żywo (0.34.0) — znalezisko i poprawka 0.34.1
+
+Pierwszy produkcyjny przebieg wiertła (2026-12-16, worker × 3 domeny × 8
++ supervisor × 4) rozliczył 29 prognoz, ale **każda próbka miała
+`extracted: null`** — na dwóch różnych modelach (Qwen3.8-27B i Llama 3.3
+70B). Przyczyna: adapter Workers AI czytał tekst wyłącznie z pola
+`response` jako string i każdy inny kształt koperty odpowiedzi mapował
+po cichu na pusty tekst — dokładnie ten stan, przed którym kod sam
+ostrzegał flagą `unverified_live` (żywe wywołanie z tej edycji nigdy
+wcześniej nie było zaobserwowane). Poprawka 0.34.1:
+
+- `extractWorkersAiText` (src/models.ts) — ekstrakcja ze wszystkich
+  udokumentowanych kształtów koperty Workers AI: `{response}`,
+  `{choices:[{message:{content}}]}` (też content w częściach),
+  `{choices:[{text}]}`, koperty zagnieżdżone i `result/`; testy
+  jednostkowe per kształt.
+- Wiertło: ukończony krok z **pustym** tekstem rozlicza prognozę jako
+  `null` (wynik platformy, nie modelu) — kapitał nie uczy się kłamstwa;
+  odpowiedź przebiegu niesie `sample_text` (fragment pierwszego tekstu
+  kroku) jako bezpośredni dowód, co model naprawdę powiedział.
+- 29 prognoz z wadliwego przebiegu zostaje w rejestrze bez edycji
+  (historia prognoz jest append-only); po poprawce nowe próbki
+  kalibrują kapitał na prawdziwych odpowiedziach, a raport przyrostu
+  nazywa wadliwy przebieg wprost.

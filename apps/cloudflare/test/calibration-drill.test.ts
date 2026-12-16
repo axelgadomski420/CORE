@@ -6,7 +6,7 @@ import { Miniflare } from 'miniflare';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { buildDrillTask, extractAnswer, runCalibrationDrill, DRILL_MAX_PER_CALL } from '../src/calibration-drill.js';
 import { listModelForecasts, modelCalibrationCapital } from '../src/model-collective.js';
-import type { ModelEnv } from '../src/models.js';
+import { extractWorkersAiText, type ModelEnv } from '../src/models.js';
 
 /**
  * ARCYDZIEŁO 0.34 — the calibration drill (src/calibration-drill.ts).
@@ -192,6 +192,28 @@ describe('answer extraction', () => {
   it('takes the first four integers for ordering', () => {
     expect(extractAnswer('porzadkowanie', 'Rosnąco: 3, 7, 15, 21')).toBe('3,7,15,21');
     expect(extractAnswer('porzadkowanie', '3, 7')).toBeNull();
+  });
+});
+
+describe('Workers AI envelope text extraction (the 0.34 live-drill finding)', () => {
+  it('reads the classic { response } envelope', () => {
+    expect(extractWorkersAiText({ response: '246' })).toBe('246');
+    expect(extractWorkersAiText('plain string')).toBe('plain string');
+  });
+
+  it('reads the OpenAI-style choices envelope, string and parts content', () => {
+    expect(extractWorkersAiText({ choices: [{ message: { content: '2026-05-25' } }] })).toBe('2026-05-25');
+    expect(extractWorkersAiText({ choices: [{ message: { content: [{ type: 'text', text: '24' }, { type: 'text', text: ',30' }] } }] })).toBe('24,30');
+    expect(extractWorkersAiText({ choices: [{ text: '143' }] })).toBe('143');
+  });
+
+  it('reads nested response and result envelopes; unknown shapes stay empty', () => {
+    expect(extractWorkersAiText({ response: { response: '19' } })).toBe('19');
+    expect(extractWorkersAiText({ result: { response: '106' } })).toBe('106');
+    expect(extractWorkersAiText({ result: { choices: [{ message: { content: '7' } }] } })).toBe('7');
+    expect(extractWorkersAiText({ usage: { total_tokens: 5 } })).toBe('');
+    expect(extractWorkersAiText(null)).toBe('');
+    expect(extractWorkersAiText(undefined)).toBe('');
   });
 });
 

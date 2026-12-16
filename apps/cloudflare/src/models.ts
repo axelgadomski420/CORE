@@ -137,6 +137,55 @@ interface AiBindingLike {
   run(model: string, inputs: Record<string, unknown>): Promise<unknown>;
 }
 
+/** Text extraction from a Workers AI binding result. The binding's
+ * response envelope is NOT one shape across the catalog: classic
+ * text-generation models return { response: string }, OpenAI-style
+ * chat models return { choices: [{ message: { content } }] } (or
+ * content as an array of parts), and a few wrap the payload under
+ * result/. The 0.34 calibration drill proved the cost of assuming
+ * the first shape: every live step "completed" with an empty text
+ * because `response` was not a string for the served models, and
+ * the adapter silently mapped that to ''. This extractor walks the
+ * documented shapes; an unrecognized envelope still yields '' —
+ * but now that is a deliberate, testable contract, and the drill
+ * treats an empty completion as a platform outcome (null), never
+ * as a wrong answer by the model. */
+export function extractWorkersAiText(out: unknown): string {
+  if (typeof out === 'string') return out;
+  if (!out || typeof out !== 'object') return '';
+  const o = out as Record<string, unknown>;
+  if (typeof o['response'] === 'string') return o['response'];
+  if (o['response'] && typeof o['response'] === 'object') {
+    const nested = extractWorkersAiText(o['response']);
+    if (nested) return nested;
+  }
+  if (typeof o['text'] === 'string') return o['text'];
+  const choices = o['choices'];
+  if (Array.isArray(choices) && choices.length > 0) {
+    const first = choices[0] as Record<string, unknown> | null;
+    if (first) {
+      const message = first['message'] as Record<string, unknown> | null | undefined;
+      const content = message?.['content'];
+      if (typeof content === 'string') return content;
+      if (Array.isArray(content)) {
+        const parts = content
+          .map((p) => {
+            if (typeof p === 'string') return p;
+            if (p && typeof p === 'object' && typeof (p as Record<string, unknown>)['text'] === 'string') {
+              return (p as Record<string, unknown>)['text'] as string;
+            }
+            return '';
+          })
+          .filter(Boolean);
+        if (parts.length > 0) return parts.join('');
+      }
+      if (typeof first['text'] === 'string') return first['text'];
+    }
+  }
+  if (o['result'] && typeof o['result'] === 'object') return extractWorkersAiText(o['result']);
+  return '';
+}
+
 /** Production adapter over the Workers AI binding. unverifiedLive is
  * TRUE until a real post-deploy call is recorded (design §4.4): the
  * code path is complete, but no live call has ever been observed from
@@ -159,7 +208,7 @@ export class WorkersAiAdapter implements ModelAdapter {
       policyDecisionId: call.policyDecisionId,
     })) as { response?: unknown; usage?: { prompt_tokens?: number; completion_tokens?: number } };
     const prompt = call.payload.userTask;
-    const text = typeof out?.response === 'string' ? out.response : '';
+    const text = extractWorkersAiText(out);
     const inputTokens = out?.usage?.prompt_tokens ?? estimateTokens(prompt);
     const outputTokens = out?.usage?.completion_tokens ?? estimateTokens(text);
     return { text, usage: { inputTokens, outputTokens, neurons: neuronsFor(this.modelId, inputTokens, outputTokens) } };

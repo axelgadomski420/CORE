@@ -179,6 +179,10 @@ export interface DrillRunResult {
   results: DrillTaskResult[];
   scored: number;
   correct: number;
+  /** Excerpt of the first non-empty step text of the run — the
+   * operator's direct evidence of what the model actually said
+   * (added after the first live run returned empty texts). */
+  sample_text: string | null;
   capital_before: unknown;
   capital_after: unknown;
 }
@@ -217,6 +221,7 @@ export async function runCalibrationDrill(
   }
 
   const results: DrillTaskResult[] = [];
+  let sampleText: string | null = null;
   const runStamp = nowIso().replace(/[^0-9]/g, '').slice(0, 14);
   for (let i = 0; i < count; i++) {
     const task = buildDrillTask(input.domain, start + i);
@@ -243,8 +248,21 @@ export async function runCalibrationDrill(
     let outcome: 0 | 1 | null = null;
     let extracted: string | null = null;
     if (step.status === 'completed' && typeof step.text === 'string') {
-      extracted = extractAnswer(input.domain, step.text);
-      outcome = extracted === task.key ? 1 : 0;
+      if (step.text.trim() === '') {
+        // A completed step with NO text at all is a platform/pipeline
+        // outcome (the 0.34 live run: the Workers AI envelope shape
+        // was misread and every step came back empty). Settling it
+        // as a model error would teach the capital a lie, so — like
+        // a failed step — it settles as null and stays out of the
+        // model's Brier score.
+        outcome = null;
+      } else {
+        extracted = extractAnswer(input.domain, step.text);
+        outcome = extracted === task.key ? 1 : 0;
+      }
+    }
+    if (sampleText === null && typeof step.text === 'string' && step.text.length > 0) {
+      sampleText = step.text.slice(0, 240);
     }
     await settleModelForecast(db, { organizationId: input.organizationId, forecastId: forecast.id, outcome });
     if (outcome !== null) {
@@ -273,6 +291,7 @@ export async function runCalibrationDrill(
     results,
     scored: results.filter((r) => r.outcome !== null).length,
     correct: results.filter((r) => r.outcome === 1).length,
+    sample_text: sampleText,
     capital_before: before.by_model_domain[domainKey] ?? null,
     capital_after: after.by_model_domain[domainKey] ?? null,
   };
