@@ -87,7 +87,12 @@ export type ChatProviderId = 'groq' | 'mistral' | 'gemini' | 'workers-ai' | 'nvi
 export const CHAT_CHAIN: readonly ChatProviderId[] = ['groq', 'mistral', 'gemini', 'workers-ai', 'nvidia', 'openrouter'];
 
 export const CHAT_MODELS: Record<Exclude<ChatProviderId, 'workers-ai'>, string> = {
-  groq: 'llama-3.3-70b-versatile',
+  /** Groq primary (przyrost piramidy 2026-12-16): poprzedni
+   * identyfikator llama-3.3-70b-versatile zniknął z katalogu Groq
+   * (404 model_not_found), więc głównym modelem czatu na Groq jest
+   * najmocniejszy darmowy z potwierdzonymi wywołaniami funkcyjnymi
+   * — gpt-oss-120b. */
+  groq: 'openai/gpt-oss-120b',
   mistral: 'mistral-small-latest',
   /** Google Gemini (owner re-admitted Google on 2026-12-15 after
    * excluding it the same morning — the free-tier caveats are on
@@ -111,7 +116,7 @@ export const CHAT_MODELS: Record<Exclude<ChatProviderId, 'workers-ai'>, string> 
  * Workers AI slot of the chain is therefore the family's base
  * voice: configured by the binding alone, with no external key,
  * so a CORE with zero provider secrets still talks. */
-export const WORKERS_AI_CHAT_MODEL = '@cf/qwen/qwen3-30b-a3b-fp8';
+export const WORKERS_AI_CHAT_MODEL = '@cf/qwen/qwen3.8-27b';
 
 // ------------------------------------------------------------ CORE system prompt
 /**
@@ -150,20 +155,30 @@ export async function ensureChatPolicies(db: D1Database, orgId: string): Promise
   await ensureModelPolicies(db, orgId);
   const rows: [string, string][] = [
     ['groq', CHAT_MODELS.groq],
-    ['groq', 'llama-3.1-8b-instant'],
+    // llama-3.1-8b-instant and meta/muse-glimmer-30b REMOVED
+    // 2026-12-16 (przyrost potwora): absent from the live Groq
+    // account catalog (probe: 404) and the live NVIDIA catalog
+    // respectively; gemini-2.5-flash-lite superseded by the
+    // verified-free 3.6 Flash.
+    ['groq', 'openai/gpt-oss-safeguard-20b'],
     ['mistral', CHAT_MODELS.mistral],
     ['mistral', 'mistral-large-latest'],
     ['gemini', CHAT_MODELS.gemini],
-    ['gemini', 'gemini-2.5-flash-lite'],
+    ['gemini', 'gemini-4-hydrogen'],
+    ['gemini', 'gemini-3.6-flash'],
     ['nvidia', CHAT_MODELS.nvidia],
-    ['nvidia', 'meta/muse-glimmer-30b'],
     ['nvidia', 'nvidia/nemotron-3.5-lightning-30b-a3b'],
+    ['nvidia', 'qwen/qwen4-35b-a3b'],
+    ['nvidia', 'moonshotai/kimi-k3.1-pro'],
+    ['nvidia', 'google/gemma-3-12b-it'],
+    ['nvidia', 'minimaxai/minimax-m3.1-flash'],
+    ['nvidia', 'z-ai/glm-5.3-flash'],
     ['openrouter', CHAT_MODELS.openrouter],
     // CF-26 model collective: the reserve family and the Qwen3
     // rungs reachable through the chat plane's providers.
     ['groq', 'openai/gpt-oss-120b'],
     ['groq', 'openai/gpt-oss-20b'],
-    ['groq', 'qwen/qwen3-32b'],
+    ['groq', 'qwen/qwen3.8-27b'],
     ['openrouter', 'qwen/qwen3-32b:free'],
     ['openrouter', 'qwen/qwen3-235b-a22b:free'],
     ['openrouter', 'deepseek/deepseek-r1:free'],

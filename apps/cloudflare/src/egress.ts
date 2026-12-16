@@ -4,6 +4,7 @@ import { buildZadarmaQuery, zadarmaSignature } from './zadarma.js'
 import { resolveZadarmaCredentials } from './vault.js';;
 import { assertPublicUrl, ChatProviderError, ProviderError, type Env } from './providers.js';
 import { breakerFailure, breakerGate, breakerSuccess, failsafeEnabled } from './failsafe.js';
+import { checkFreeQuota, recordFreeQuotaUsage } from './free-quota.js';
 
 export { ChatProviderError };
 
@@ -158,10 +159,19 @@ export const WORKERS_AI_MODEL_IDS: readonly string[] = [
   // stay registered as historical entries — no new route selects
   // them (owner verdict 2026-12-15: the Llama line is excluded
   // from the foundation; Llama 4's license grants no EU rights).
-  '@cf/qwen/qwen3-30b-a3b-fp8',
-  '@cf/qwen/qwq-32b',
+  '@cf/qwen/qwen3.8-27b',
+  // '@cf/qwen/qwq-32b' REMOVED 2026-12-16 (przyrost potwora): the
+  // live catalog search no longer lists it (same fate as
+  // Qwen3-30B); the supervisor tier rides the Llama 3.3 70B entry
+  // below and the coordinator stays gpt-oss-120b.
   '@cf/openai/gpt-oss-120b',
   '@cf/openai/gpt-oss-20b',
+  '@cf/meta/llama-3.3-70b-instruct-fp8-fast',
+  '@cf/meta/llama-4-scout-17b-16e-instruct',
+  '@cf/meta/llama-3.2-11b-vision-instruct',
+  '@cf/meta/llama-guard-3-8b',
+  '@cf/qwen/qwen2.5-coder-32b-instruct',
+  '@cf/qwen/qwen3-embedding-0.6b',
   '@cf/meta/llama-3.1-8b-instruct-fp8-fast',
   '@cf/meta/llama-3.1-8b-instruct-fp8',
   '@cf/meta/llama-3.1-8b-instruct',
@@ -903,8 +913,14 @@ interface ChatDestination {
 }
 
 export const GROQ_CHAT_MODELS: readonly string[] = [
-  'llama-3.3-70b-versatile',
-  'llama-3.1-8b-instant',
+  // llama-3.3-70b-versatile REMOVED 2026-12-16 (przyrost piramidy):
+  // the id left Groq's catalog (404 model_not_found); the chat
+  // plane's Groq primary is openai/gpt-oss-120b (below).
+  // llama-3.1-8b-instant REMOVED 2026-12-16 (przyrost potwora):
+  // verified absent from the live account catalog the same day —
+  // a direct probe returned 404 model_not_found; the account's
+  // live list (11 models) is the only source of truth.
+  'openai/gpt-oss-safeguard-20b',
   // CF-26: the family reserve on Groq's production tier (not a
   // preview) — gpt-oss is the collective's fallback family and its
   // default cross-verifier (docs/MODEL_COLLECTIVE.md §3).
@@ -913,7 +929,7 @@ export const GROQ_CHAT_MODELS: readonly string[] = [
   // CF-26: the quality rung of the Qwen3 family on Groq. Groq's
   // catalog rotates Qwen variants; an absent id fails honestly
   // at the provider and the ladder moves on.
-  'qwen/qwen3-32b',
+  'qwen/qwen3.8-27b',
 ];
 export const MISTRAL_CHAT_MODELS: readonly string[] = ['mistral-small-latest', 'mistral-large-latest'];
 /** Google Gemini via the OpenAI-compatibility endpoint (owner
@@ -921,7 +937,7 @@ export const MISTRAL_CHAT_MODELS: readonly string[] = ['mistral-small-latest', '
  * for the free-tier caveats he accepted). Ids from the December
  * 2026 free-tier listings: gemini-3.8-flash is the current free
  * Flash; gemini-2.5-flash-lite remains served. */
-export const GEMINI_CHAT_MODELS: readonly string[] = ['gemini-3.8-flash', 'gemini-2.5-flash-lite'];
+export const GEMINI_CHAT_MODELS: readonly string[] = ['gemini-4-hydrogen', 'gemini-3.8-flash', 'gemini-3.6-flash'];
 /** Owner rule (2026-12-15): OpenRouter carries FREE endpoints
  * only. Every id here MUST end in `:free` — enforced again in
  * callChatCompletion. Muse Ember 1.1 free is Meta's endpoint for
@@ -947,7 +963,32 @@ export const OPENROUTER_CHAT_MODELS: readonly string[] = [
  * every chat provider and is a development-phase capacity boost,
  * not a production channel. Catalog ids rotate; these were the
  * verified free chat ids at registration time. */
-export const NVIDIA_CHAT_MODELS: readonly string[] = ['nvidia/nemotron-3-ultra-550b-a55b', 'meta/muse-glimmer-30b', 'nvidia/nemotron-3.5-lightning-30b-a3b'];
+export const NVIDIA_CHAT_MODELS: readonly string[] = [
+  // The live catalog of the owner's key (33 endpoints, fetched
+  // 2026-12-16) is the only source of truth; 'meta/muse-glimmer-30b'
+  // was REMOVED 2026-12-16 (przyrost potwora) — it is not in that
+  // catalog. Specialist (non-chat) endpoints live in the
+  // collective registry with their roles; this list carries the
+  // chat-completions-shaped ids only.
+  'nvidia/nemotron-3-ultra-550b-a55b',
+  'nvidia/nemotron-3.5-lightning-30b-a3b',
+  'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning',
+  'nvidia/nemotron-3.5-bolt-e4b',
+  'nvidia/nemotron-3.5-decision-8b',
+  'nvidia/ising-calibration-1.5-31b',
+  'qwen/qwen4-35b-a3b',
+  'moonshotai/kimi-k3.1-pro',
+  'google/gemma-3-12b-it',
+  'google/gemma-3-4b-it',
+  'minimaxai/minimax-m3.1-flash',
+  'z-ai/glm-5.3-flash',
+  'stepfun-ai/step-5-preview',
+  'poolside/laguna-xs-2.1',
+  'thinkingmachines/inkling-2-mini',
+  'thinkingmachines/inkling-2-small',
+  'bigcode/starcoder2-15b',
+  'perplexity-ai/pplx-decider-v1.3',
+];
 export const GROQ_STT_MODELS: readonly string[] = ['whisper-large-v3-turbo', 'whisper-large-v3'];
 
 export function resolveChatDestination(env: Env, providerId: string): ChatDestination | null {
@@ -1053,6 +1094,28 @@ export async function callChatCompletion(
   // into a paid OpenRouter channel.
   if (request.providerId === 'openrouter' && !request.modelId.endsWith(':free')) {
     return fail('egress_destination_denied', `OpenRouter model '${request.modelId}' is not a free endpoint (':free'); paid OpenRouter models are refused by owner rule`, null, false);
+  }
+  // HARD STOP (owner requirement 2026-12-16): the deterministic
+  // free-quota guard runs BEFORE any policy or network work. An
+  // exhausted provider is cut off until its window resets
+  // (quota_free_exhausted) and the chain falls to the next FREE
+  // candidate — never to a paid call; a pacing refusal
+  // (quota_pacing, the Groq anti-429 spacing) likewise fails over
+  // instead of bursting the free tier. Guard failures never mask
+  // the call: a broken counter must not take the brain down.
+  const quotaApplies = env.DB && !/^https?:\/\/(127\.0\.0\.1|localhost)(:|\/|$)/.test(resolveChatDestination(env, request.providerId)?.baseUrl ?? '');
+  if (quotaApplies) {
+    const quota = await checkFreeQuota(env.DB, request.providerId, new Date(), request.modelId).catch(() => ({ allowed: true }) as Awaited<ReturnType<typeof checkFreeQuota>>);
+    if (!quota.allowed) {
+      return fail(
+        quota.reason ?? 'quota_free_exhausted',
+        quota.reason === 'quota_pacing'
+          ? `${request.providerId} pacing: free-tier calls are spaced (anti-429); retry after ${quota.retryAfterMs ?? 0} ms or fail over`
+          : `${request.providerId} free quota exhausted — provider cut off until ${quota.blockedUntil ?? 'window reset'} (hard stop; no paid fallback exists)`,
+        429,
+        true,
+      );
+    }
   }
   if (!Array.isArray(request.messages) || request.messages.length === 0 || request.messages.some((m) => typeof m?.content !== 'string' || m.content.length > 20_000)) {
     return fail('egress_payload_denied', 'chat messages must be a non-empty list of texts of at most 20000 characters', null, false);
@@ -1160,6 +1223,12 @@ export async function callChatCompletion(
       throw new ChatProviderError('bad_json', `${request.providerId} response is not JSON`, res.status, true);
     }
     const outText = json.choices?.[0]?.message?.content ?? '';
+    // HARD STOP bookkeeping: the completed call consumes free
+    // quota (and stamps the pacing clock). Best-effort by design —
+    // a counter write failure must not fail a served answer.
+    if (quotaApplies) {
+      await recordFreeQuotaUsage(env.DB, request.providerId, json.usage?.prompt_tokens ?? 0, new Date(), request.modelId).catch(() => undefined);
+    }
     // CF-12: normalize the providers' tool-call shapes into one.
     const toolCalls: ChatToolCall[] = [];
     for (const [i, call] of (json.choices?.[0]?.message?.tool_calls ?? []).entries()) {

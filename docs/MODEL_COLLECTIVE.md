@@ -436,8 +436,22 @@ sekrety dokłada właściciel jako sekrety Workera CORE
 - Endpointy `:free` OpenRouter rotują co kilka tygodni (fakt z
   badania): wpisy Qwen `:free` są bonusową pojemnością, nigdy
   fundamentem — fundamentem jest podłoga Workers AI.
-- NVIDIA pozostaje kanałem próbnym (warunki API Trial: tylko testy
-  i ewaluacja) i nie wchodzi do tabel ról kolektywu.
+- NVIDIA wchodzi do tabel ról kolektywu decyzją właściciela
+  z 2026-12-16 (uzupełnienie CF-26): wpis `nemotron-3-ultra@nvidia`
+  (Nemotron 3 Ultra 550B, najmocniejszy darmowy model katalogu
+  build.nvidia.com) jest pierwszym kandydatem zadań ciężkich
+  (mission, forecast, verify, chat_quality, code, agent_tools,
+  agent_long) jako PIERWSZY DARMOWY WORKER — w miejsce roboczej
+  roli wycofanego przez Cloudflare Qwen3-30B-A3B (HTTP 410).
+  Zweryfikowany na żywo 2026-12-16 kluczem właściciela z sejfu
+  (sonda czatu + zadanie log-05 z benchmarku CORE poprawnie).
+  Zastrzeżenie bez zmian: darmowe endpointy NVIDIA działają na
+  warunkach API Trial (testy i ewaluacja; NVIDIA może zbierać
+  prompty) — decyzja właściciela jest świadoma, a bramki polityk
+  CF-7 dla danych poufnych obowiązują jak dotąd. Aktywacja wpisu
+  na produkcji wymaga sekretu `NVIDIA_API_KEY` na Workerze CORE
+  (wkleja właściciel w panelu Cloudflare — sejf Muse jest
+  jednokierunkowy i nie oddaje wartości klucza).
 - Kapitał kalibracji rusza od zera rozliczeń: do pierwszych
   `MODEL_FORECAST_MIN_SAMPLE` rozliczonych prognoz router traktuje
   wszystkich kandydatów prognoz jako nieznanych — to uczciwy start,
@@ -446,3 +460,167 @@ sekrety dokłada właściciel jako sekrety Workera CORE
   osobny tor: gdy da wdrożalny model, wejdzie do rejestru jak każdy
   inny wpis — przez bramkę raportu i zgody właściciela, nigdy
   automatycznie.
+
+## 11. Przyrost piramidy 2026-12-16 (0.30.0): porządki, zapora treningu, „błąd raz"
+
+Polecenie właściciela z 2026-12-16 05:14 (+ dopisek 05:16 o zaporze
+danych przed treningiem). Jeden przyrost, tylko darmowe API.
+
+### 11.1 Wymiany modeli (martwe → najmocniejsze darmowe)
+
+| Było (martwe / słabe) | Jest | Powód |
+|---|---|---|
+| Podłoga Workers AI `@cf/qwen/qwen3-30b-a3b-fp8` | `@cf/qwen/qwen3.8-27b` | stary identyfikator wycofany przez Cloudflare (HTTP 410); nowy zweryfikowany na żywo sondami lokalizacji 2026-12-16 |
+| Groq czat `llama-3.3-70b-versatile` | `openai/gpt-oss-120b` | identyfikator zniknął z katalogu Groq (404); gpt-oss-120b ma potwierdzone wywołania funkcyjne na koncie właściciela |
+| Wpis rejestru `qwen3-32b@groq` | `qwen3.8-27b@groq` | qwen3-32b = 404 na Groq; qwen3.8-27b ma potwierdzone wywołania funkcyjne; ROLE_TABLE wskazuje nowy klucz |
+| Pula LLM: wpis `llama-3.3-70b-versatile` | usunięty; `openai/gpt-oss-120b` na czele puli Groq | martwy identyfikator nie może zostać w łańcuchu czatu ani w rozliczeniach puli |
+
+Nemotron 3 Ultra 550B (`nemotron-3-ultra@nvidia`) pozostaje pierwszym
+kandydatem ról ciężkich (najmocniejszy darmowy; demo log-05 poprawne) —
+aktywacja czeka wyłącznie na sekret `NVIDIA_API_KEY` właściciela.
+Zasada free-only z 0.29 bez zmian: wpisy płatne są wyłączone
+konstrukcyjnie (`access: 'paid'` nigdy nie serwuje).
+
+### 11.2 Zapora danych przed treningiem (dopisek właściciela 05:16)
+
+Każdy wpis rejestru niesie `training_policy` (`PROVIDER_TRAINING_POLICY`
+w `model-collective.ts`), zweryfikowane z regulaminów dostawców:
+
+| Dostawca | Polityka | Podstawa | Konsekwencja w rejestrze/routerze |
+|---|---|---|---|
+| Workers AI (Cloudflare) | `no_train` | Cloudflare nie trenuje na danych klientów Workers AI | serwuje wszystkie klasy danych |
+| Groq | `no_train` | GroqCloud Services Agreement: zakaz używania Danych Klienta do treningu | serwuje wszystkie klasy danych |
+| NVIDIA (build.nvidia.com) | `may_train` | warunki API Trial: NVIDIA może zbierać prompty do ulepszania usług | TWARDA flaga: tylko testy; klasy `confidential`/`people` nigdy nie są trasowane na wpisy NVIDIA (`firewall_blocked` w planie trasy) |
+| OpenRouter | `unknown` | polityka zależy od dostawcy endpointu `:free` | traktowane jak `may_train` do czasu weryfikacji per endpoint |
+| Mistral / Gemini | `unknown` | brak zweryfikowanego zapisu w tym przyroście | jak wyżej (oba i tak dziś nie serwują: Mistral = billing 402, Gemini = wpis płatny wyłączony) |
+
+Reguła routera (`planModelRoute`, parametr `dataClass`): dla klas
+`confidential` i `people` trasy do dostawców bez `no_train` są
+odrzucane ze statusem `firewall_blocked` i nigdy nie serwują; dla
+`internal`/`public` wpis `may_train` może serwować tylko jako
+wyraźny tor testowy. Status `/v1/core/models` pokazuje politykę
+każdego wpisu. Wyjścia danych zweryfikowane w kodzie: realne
+wywołania dostawców przechodzą wyłącznie przez `egress.ts`
+(allowlista hostów + bramki polityk per klasa danych); eksporty
+danych osobowych z ekosystemu nie istnieją; klasy webhooków brak.
+
+### 11.3 „Błąd raz" — strażnicy błędów (error-once)
+
+Mechanizm w `src/error-once.ts`, migracja `0032_error_guardians.sql`:
+
+1. Każdy rozstrzygnięty błąd żyje w Failure Memory (jak dotąd);
+   gdy licznik wystąpień osiągnie próg anti-repeat (2), rekord
+   rodzi STRAŻNIKA w rejestrze `error_guardians` (mint idempotentny
+   po sygnaturze, per organizacja).
+2. Rodzaje strażników: `dead_model_route` (tylko przy sygnaturze
+   śmierci katalogowej: 404/410/model_not_found — przejściowy błąd
+   dostawcy to pogoda, nie błąd; pogodą zajmują się degradacja CF-26
+   i bezpieczniki CF-27), `empty_success` (pusty wynik zaliczony
+   jako sukces), `form_only_verify` (weryfikacja formy zamiast
+   treści), `strategy_repeat` (powtarzająca się strategia kroku),
+   `unparsed_deploy` (deploy bez testu parsowania serwowanego JS).
+3. Bramki PRZED wykonaniem: executor misji sprawdza strażników
+   strategii kroku (trafienie = krok zablokowany, misja nie idzie
+   tą samą drogą); `runModelStep` sprawdza strażników tras modeli
+   (trafienie = `blocked_anti_repeat`, zero wywołań). Zwolnienie
+   SECURITY z CF-7 obowiązuje także strażników — nauka nigdy nie
+   tłumi pracy bezpieczeństwa.
+4. Strażnika zdejmuje WYŁĄCZNIE człowiek: trasa admina
+   `POST /v1/admin/guardians/:id/retire` z uzasadnieniem ≥10 znaków;
+   kod nie ma ścieżki automatycznego zdejmowania. Podgląd:
+   `GET /v1/admin/guardians`; seed znanych porażek:
+   `POST /v1/admin/guardians/seed` (5 strażników z incydentów
+   2026-12-15/16: pusty sukces przy producer_model=null, VERIFY od
+   formy, martwe modele w łańcuchu, deploy bez parsowania JS,
+   szablon bez kroku narzędziowego).
+
+Dowód: testy `test/error-once.test.ts` (7) + 4 testy zapory w
+`test/model-collective.test.ts`; pełna suita 305/305, typecheck
+czysty.
+
+## 12. Rozszerzenie 2026-12-16: „potwór" + Gemini + HARD STOP (0.31.0)
+
+Polecenia właściciela 05:41 („dodaj więcej LLM, zrób potwora, daj
+wszystko co się da"), 05:45 (Gemini jako dostawca darmowy + HARD
+STOP limitów) i 05:53 (Gemini 4 Hydrogen jako głowa piramidy).
+Wszystko w JEDNYM przyroście z §11. Suita: 311/311.
+
+### 12.1 Potwór — pełne żywe katalogi jako specjaliści
+
+Rejestr obejmuje WSZYSTKIE zweryfikowane darmowe modele z żywych
+katalogów kont właściciela (Groq 11, NVIDIA 33, Workers AI —
+katalog API Cloudflare, Gemini — cennik Google), każdy z rolą
+specjalistyczną (embed / translate / safety / pii_scan / vision /
+documents / speech_to_text / text_to_speech / video_check), nie
+„do wszystkiego". Piramida bez zmian: JEDEN model podstawowy
+(Qwen3.8-27B), reszta to warstwy i specjaliści — żaden wpis nie
+jest samodzielnym agentem. Qwen4-35B (68%) i Kimi-K3.1-Pro (64%,
+~40 s, niestabilny kanał) zdemowane z ról głównych do rezerwy
+(pole `reserve`). Usunięte jako martwe po weryfikacji katalogów:
+`@cf/qwen/qwq-32b` (brak w żywym katalogu Workers AI — ten sam los
+co Qwen3-30B/410), `meta/muse-glimmer-30b` (brak w żywym katalogu
+NVIDIA), `llama-3.1-8b-instant@groq` (sonda: 404). Tier supervisor
+w models.ts: qwq-32b → `@cf/meta/llama-3.3-70b-instruct-fp8-fast`.
+
+Zakaz Llama (werdykt właściciela 2026-12-15) dotyczył FUNDAMENTU
+kolektywu i tak zostaje: podstawa to Qwen/Apache, żaden wpis
+bazowy nie jest Llamą. Właściciel sam nazwał llama-nemoguard w
+poleceniu o potworze — Llama występuje wyłącznie jako
+supervisor/rezerwa/specjaliści (guard, vision), nigdy jako
+podstawa. Test rejestru egzekwuje: podstawa bez Llamy + zamknięta
+lista zweryfikowanych licencji (rozszerzona o licencje vendorów
+nazwanych wpisów: NVIDIA, Google, MiniMax, MoonshotAI, StepFun,
+Poolside, Thinking Machines, Snowflake, BigCode, Perplexity,
+Fastino, KAUST/SDAIA).
+
+### 12.2 Gemini w kolektywie (dostawca darmowy, may_train)
+
+Weryfikacja w oficjalnej dokumentacji Google (ai.google.dev,
+2026-12-16): darmowy tier Gemini jest limitowany OKNAMI
+RPM/TPM/RPD **per projekt** (nie per klucz), RPD resetuje się o
+północy czasu pacyficznego — NIE ma miesięcznej puli tokenów.
+Dokumentacja nie publikuje już statycznych tabel limitów dla
+głównych modeli tekstowych (liczby projektu żyją w AI Studio;
+„specified rate limits are not guaranteed"). Cennik: Flash =
+„Free of charge" w tierze darmowym; klasa Pro NIE jest darmowa.
+Polityka treningu: free tier = „Used to improve our products:
+Yes" → `may_train`, zapora odcina klasy confidential/people jak
+przy NVIDIA.
+
+### 12.3 Gemini 4 Hydrogen — głowa piramidy
+
+`gemini-4-hydrogen` JEST w darmowym tierze (cennik Google:
+Standard i Priority pokazują „Free of charge" dla
+input/output/cache; cena katalogowa $1.50/$7.50 za 1M zgodna z
+kartą DeepMind 12.11.2026: kontekst 1M, AA 51 high / 54 xhigh,
+Terminal-Bench ~55–57%). Wpisany jako GŁOWA: prowadzi tabele
+verify / forecast / code / agent_long z mapowaniem poziomów
+myślenia (low = szybkie sprawdzenia, medium = nadzór, high =
+werdykty i architektura, xhigh = najtrudniejsze werdykty).
+Podstawy NIE zastępuje — misje i czat nadal prowadzi Qwen3.8-27B
+(100% bench-v1). Statycznej tabeli limitów dokumentacja dla tego
+modelu nie publikuje; pomiar konsoli przykładowego projektu
+(listopad 2026, źródło zewnętrzne) pokazał 5 RPM / 250k TPM /
+20 RPD — te liczby są kapą hard stopu do czasu weryfikacji w AI
+Studio właściciela. Po wklejeniu GEMINI_API_KEY przez właściciela
+kolejka ma: benchmark bench-v1 Hydrogena tym samym protokołem co
+test porównawczy + wpis kalibracji (NIE wykonano — brak sekretu
+na Workerze).
+
+### 12.4 HARD STOP darmowych limitów (src/free-quota.ts, migracja 0033)
+
+Deterministyczny licznik w D1 (`provider_quota_windows` +
+`provider_quota_state`), bramka w egress PRZED polityką i siecią:
+wyczerpanie okna → dostawca odcięty do resetu z powodem
+`quota_free_exhausted`, łańcuch spada na kolejnego DARMOWEGO
+kandydata — nigdy na płatne wywołanie z powodu kwoty. Limity:
+Groq RPM 30 + pacing 1200 ms (anty-429 z bench-v1), NVIDIA
+RPM 40 (Trial), Gemini RPM 15 / RPD 1000 (doba America/Los_Angeles),
+OpenRouter RPM 20 / RPD 50, Mistral RPM 30; kapy per model:
+gemini-4-hydrogen RPM 5 / RPD 20 (osobny zakres okien). Workers AI
+poza strażnikiem — jego hard stopem jest budżet neuronów CF-7/27.
+Endpoint lokalny (fikstury) bramki nie dotyczy. Podgląd:
+GET /v1/admin/free-quota. Testy (free-quota.test.ts, 6): RPM cut-off
++ wiersz stanu, RPD z dobą pacyficzną, pacing, kapa Hydrogena przy
+wolnym oknie dostawcy oraz dowód sieciowy — wyczerpany Groq
+blokowany PRZED siecią (szpieg fetch nigdy nie wywołany).

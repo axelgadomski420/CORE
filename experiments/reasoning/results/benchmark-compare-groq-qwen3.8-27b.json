@@ -1,0 +1,304 @@
+{
+  "label": "compare-groq-qwen3.8-27b",
+  "provider": "groq",
+  "model": "qwen/qwen3.8-27b",
+  "subset": "pierwsze 5 z każdej kategorii (25/50)",
+  "tasks_sha256": "eac659e6e75692f49a7f46ee7257cd7988d34484361164464ca24e95f77dfd5a",
+  "total": 25,
+  "measured": 25,
+  "ok": 25,
+  "accuracy": 1.0,
+  "call_errors": 0,
+  "latency_avg_s": 1.35,
+  "latency_max_s": 2.1,
+  "per_category": {
+    "matematyka": {
+      "n": 5,
+      "ok": 5
+    },
+    "logika": {
+      "n": 5,
+      "ok": 5
+    },
+    "programowanie": {
+      "n": 5,
+      "ok": 5
+    },
+    "planowanie": {
+      "n": 5,
+      "ok": 5
+    },
+    "rozwiazywanie": {
+      "n": 5,
+      "ok": 5
+    }
+  },
+  "results": [
+    {
+      "id": "mat-01",
+      "cat": "matematyka",
+      "expected": "168",
+      "got": "168",
+      "ok": true,
+      "error": null,
+      "latency_s": 0.91,
+      "response_tail": "Krok 1: Obliczamy 17% liczby 2400.\n$0,17 \\cdot 2400 = 408$\n\nKrok 2: Obliczamy 15% liczby 1600.\n$0,15 \\cdot 1600 = 240$\n\nKrok 3: Odejmujemy drugi wynik od pierwszego.\n$408 - 240 = 168$\n\nODPOWIEDŹ: 168"
+    },
+    {
+      "id": "mat-02",
+      "cat": "matematyka",
+      "expected": "6",
+      "got": "6",
+      "ok": true,
+      "error": null,
+      "latency_s": 0.95,
+      "response_tail": " pociągu, dzieląc przebyty dystans przez czas:\n$v = \\frac{252 \\text{ km}}{3{,}5 \\text{ h}} = 72 \\text{ km/h}$\n\nNastępnie obliczamy czas potrzebny na przejechanie 432 km z tą samą prędkością, dzieląc nowy dystans przez prędkość:\n$t = \\frac{432 \\text{ km}}{72 \\text{ km/h}} = 6 \\text{ h}$\n\nODPOWIEDŹ: 6"
+    },
+    {
+      "id": "mat-03",
+      "cat": "matematyka",
+      "expected": "1600",
+      "got": "1600",
+      "ok": true,
+      "error": null,
+      "latency_s": 1.16,
+      "response_tail": "ć jako sumę ciągu arytmetycznego:\n- Pierwszy wyraz $a_1 = 1$\n- Różnica $r = 2$\n- Liczba wyrazów $n = 40$\n- Ostatni wyraz $a_{40} = 1 + (40-1) \\cdot 2 = 1 + 78 = 79$\n\nSuma $S_n = \\frac{n(a_1 + a_n)}{2}$:\n$$ S_{40} = \\frac{40(1 + 79)}{2} = \\frac{40 \\cdot 80}{2} = 40 \\cdot 40 = 1600 $$\n\nODPOWIEDŹ: 1600"
+    },
+    {
+      "id": "mat-04",
+      "cat": "matematyka",
+      "expected": "17",
+      "got": "17",
+      "ok": true,
+      "error": null,
+      "latency_s": 1.22,
+      "response_tail": "ronę, a liczby na drugą:**\n    Odejmujemy $2x$ od obu stron:\n    $$3x - 2x - 12 = 5$$\n    $$x - 12 = 5$$\n\n    Dodajemy $12$ do obu stron:\n    $$x = 5 + 12$$\n    $$x = 17$$\n\n3.  **Sprawdzenie:**\n    LHS: $3(17 - 4) = 3(13) = 39$\n    RHS: $2(17) + 5 = 34 + 5 = 39$\n    $39 = 39$ (prawda)\n\nODPOWIEDŹ: 17"
+    },
+    {
+      "id": "mat-05",
+      "cat": "matematyka",
+      "expected": "21",
+      "got": "21",
+      "ok": true,
+      "error": null,
+      "latency_s": 1.42,
+      "response_tail": "rwsze**\n1. Rozkładamy 252:\n   $252 = 2 \\cdot 126 = 2^2 \\cdot 63 = 2^2 \\cdot 9 \\cdot 7 = 2^2 \\cdot 3^2 \\cdot 7$\n2. Rozkładamy 105:\n   $105 = 5 \\cdot 21 = 3 \\cdot 5 \\cdot 7$\n3. Wybieramy wspólne czynniki w najniższych potęgach:\n   Wspólne czynniki to 3 i 7.\n   $NWD = 3^1 \\cdot 7^1 = 21$\n\nODPOWIEDŹ: 21",
+      "repaired": true
+    },
+    {
+      "id": "log-01",
+      "cat": "logika",
+      "expected": "tak",
+      "got": "tak",
+      "ok": true,
+      "error": null,
+      "latency_s": 1.01,
+      "response_tail": "lasyczny przykład rozumowania dedukcyjnego (sylogizmu).\n\n1.  **Przesłanka ogólna:** Wszystkie koty są ssakami.\n2.  **Przesłanka szczegółowa:** Mruczek jest kotem.\n3.  **Wniosek:** Skoro Mruczek należy do zbioru kotów, a zbiór kotów jest podzbiorem ssaków, to Mruczek musi być ssakiem.\n\nODPOWIEDŹ: TAK"
+    },
+    {
+      "id": "log-02",
+      "cat": "logika",
+      "expected": "anna",
+      "got": "anna",
+      "ok": true,
+      "error": null,
+      "latency_s": 1.0,
+      "response_tail": "k 2: Łączymy te relacje w jeden ciąg porządkujący od najwyższej do najniższej osoby.\nZ punktu 1 i 2 wynika, że Anna > Beata > Celina.\nDodając punkt 3, otrzymujemy pełny ciąg: Anna > Beata > Celina > Daria.\n\nKrok 3: Określamy najwyższą osobę.\nNa szczycie tego ciągu znajduje się Anna.\n\nODPOWIEDŹ: Anna",
+      "repaired": true
+    },
+    {
+      "id": "log-03",
+      "cat": "logika",
+      "expected": "b",
+      "got": "b",
+      "ok": true,
+      "error": null,
+      "latency_s": 1.99,
+      "response_tail": "Lata(x))$), co nie jest równoważne negacji „wszystkie latają”.\n    *   b) „istnieje ptak, który nie lata” – to jest dokładny odpowiednik logiczny negacji „wszystkie ptaki latają”.\n    *   c) „wszystkie ptaki nie latają” – to jest to samo co opcja a).\n\nPoprawną odpowiedzią jest opcja b.\n\nODPOWIEDŹ: b"
+    },
+    {
+      "id": "log-04",
+      "cat": "logika",
+      "expected": "piątek",
+      "got": "piątek",
+      "ok": true,
+      "error": null,
+      "latency_s": 1.09,
+      "response_tail": "Dzielimy 100 przez 7:\n    $$100 \\div 7 = 14 \\text{ reszta } 2$$\n    (Ponieważ $14 \\times 7 = 98$, a $100 - 98 = 2$).\n\n2.  Oznacza to, że za 100 dni będzie dokładnie 2 dni po dniu dzisiejszym.\n\n3.  Dziś jest środa.\n    *   Za 1 dzień będzie czwartek.\n    *   Za 2 dni będzie piątek.\n\nODPOWIEDŹ: piątek",
+      "repaired": true
+    },
+    {
+      "id": "log-05",
+      "cat": "logika",
+      "expected": "2",
+      "got": "2",
+      "ok": true,
+      "error": null,
+      "latency_s": 1.19,
+      "response_tail": "dnej na każdej szalce).\n*   Jeśli szalki się równoważą, fałszywa moneta jest tą trzecią, która nie została położona na wagę.\n*   Jeśli jedna szalka jest lżejsza, to właśnie ta moneta jest fałszywa.\n\nPo drugim ważeniu zawsze wiemy, która moneta jest fałszywa.\n\nZatem wystarczy 2 ważenia.\n\nODPOWIEDŹ: 2",
+      "repaired": true
+    },
+    {
+      "id": "pro-01",
+      "cat": "programowanie",
+      "expected": "385",
+      "got": "385",
+      "ok": true,
+      "error": null,
+      "latency_s": 2.05,
+      "response_tail": " liczby:\n   $$ 5 \\cdot 11 = 55 $$\n   $$ 55 \\cdot 7 = 385 $$\n\nAlternatywnie, można zsumować poszczególne kwadraty:\n$1^2 = 1$\n$2^2 = 4$\n$3^2 = 9$\n$4^2 = 16$\n$5^2 = 25$\n$6^2 = 36$\n$7^2 = 49$\n$8^2 = 64$\n$9^2 = 81$\n$10^2 = 100$\n\nSuma: $1 + 4 + 9 + 16 + 25 + 36 + 49 + 64 + 81 + 100 = 385$.\n\nODPOWIEDŹ: 385",
+      "repaired": true
+    },
+    {
+      "id": "pro-02",
+      "cat": "programowanie",
+      "expected": "47",
+      "got": "47",
+      "ok": true,
+      "error": null,
+      "latency_s": 1.56,
+      "response_tail": "ch najmniejszą wspólną wielokrotność, czyli przez 15.\n$$|A \\cap B| = \\left\\lfloor \\frac{100}{15} \\right\\rfloor = 6$$\n(Liczby: 15, 30, 45, 60, 75, 90)\n\n**Krok 4: Obliczenie końcowe**\nPodstawiamy wartości do wzoru:\n$$|A \\cup B| = 33 + 20 - 6$$\n$$|A \\cup B| = 53 - 6$$\n$$|A \\cup B| = 47$$\n\nODPOWIEDŹ: 47",
+      "repaired": true
+    },
+    {
+      "id": "pro-03",
+      "cat": "programowanie",
+      "expected": "610",
+      "got": "610",
+      "ok": true,
+      "error": null,
+      "latency_s": 1.98,
+      "response_tail": "fib(9) + fib(8) = 34 + 21 = 55$\n12. $fib(11) = fib(10) + fib(9) = 55 + 34 = 89$\n13. $fib(12) = fib(11) + fib(10) = 89 + 55 = 144$\n14. $fib(13) = fib(12) + fib(11) = 144 + 89 = 233$\n15. $fib(14) = fib(13) + fib(12) = 233 + 144 = 377$\n16. $fib(15) = fib(14) + fib(13) = 377 + 233 = 610$\n\nODPOWIEDŹ: 610",
+      "repaired": true
+    },
+    {
+      "id": "pro-04",
+      "cat": "programowanie",
+      "expected": "15",
+      "got": "15",
+      "ok": true,
+      "error": null,
+      "latency_s": 1.71,
+      "response_tail": "akieś liczby:\n- 1 nie jest liczbą pierwszą.\n- 4, 6, 8, 9, 10 są złożone.\n- 12, 14, 15, 16, 18 są złożone.\n- 20, 21, 22, 24, 25, 26, 27, 28 są złożone.\n- 30, 32, 33, 34, 35, 36, 38, 39, 40 są złożone.\n- 42, 44, 45, 46, 48, 49 są złożone.\n\nZliczając powyższą listę, otrzymujemy 15 liczb.\n\nODPOWIEDŹ: 15"
+    },
+    {
+      "id": "pro-05",
+      "cat": "programowanie",
+      "expected": "45",
+      "got": "45",
+      "ok": true,
+      "error": null,
+      "latency_s": 1.36,
+      "response_tail": "+ 0 \\cdot 2^4 + 1 \\cdot 2^3 + 1 \\cdot 2^2 + 0 \\cdot 2^1 + 1 \\cdot 2^0$$\n\nObliczamy wartości poszczególnych składników:\n1. $1 \\cdot 32 = 32$\n2. $0 \\cdot 16 = 0$\n3. $1 \\cdot 8 = 8$\n4. $1 \\cdot 4 = 4$\n5. $0 \\cdot 2 = 0$\n6. $1 \\cdot 1 = 1$\n\nSumujemy wyniki:\n$$32 + 0 + 8 + 4 + 0 + 1 = 45$$\n\nODPOWIEDŹ: 45",
+      "repaired": true
+    },
+    {
+      "id": "pla-01",
+      "cat": "planowanie",
+      "expected": "6",
+      "got": "6",
+      "ok": true,
+      "error": null,
+      "latency_s": 1.38,
+      "response_tail": "D: 5 dni.\n    *   Czas trwania D: 1 dzień.\n    *   Razem: $5 + 1 = 6$ dni.\n\nSprawdzenie harmonogramu:\n*   Dzień 1-3: A\n*   Dzień 1-4: C\n*   Dzień 4-5: B (zaczyna się po A, czyli od dnia 4, trwa 2 dni, kończy w dniu 5)\n*   Dzień 6: D (zaczyna się po B i C, trwa 1 dzień, kończy w dniu 6)\n\nODPOWIEDŹ: 6",
+      "repaired": true
+    },
+    {
+      "id": "pla-02",
+      "cat": "planowanie",
+      "expected": "8",
+      "got": "8",
+      "ok": true,
+      "error": null,
+      "latency_s": 1.0,
+      "response_tail": "C -> B -> D\n    *   Długość: $2 + 1 + 5 = 8$\n\n5.  **Inne kombinacje (np. A -> B -> C -> D):**\n    *   A -> B -> C -> D\n    *   Długość: $4 + 1 + 8 = 13$\n\nPorównując długości znalezionych tras:\n*   A-B-D: 9\n*   A-C-D: 10\n*   A-C-B-D: 8\n\nNajkrótsza trasa to A -> C -> B -> D o długości 8.\n\nODPOWIEDŹ: 8"
+    },
+    {
+      "id": "pla-03",
+      "cat": "planowanie",
+      "expected": "54",
+      "got": "54",
+      "ok": true,
+      "error": null,
+      "latency_s": 2.1,
+      "response_tail": "3 = 12$ kg (nie mieści się).\n   - Inne kombinacje trzech przedmiotów będą jeszcze cięższe.\n\n8. **Pojedyncze przedmioty**:\n   - Maksymalna wartość pojedynczego przedmiotu to 30 (przedmiot 1), co jest mniejsze niż 54.\n\nNajwyższa wartość uzyskana w kombinacji przedmiotów 1 i 2 wynosi 54.\n\nODPOWIEDŹ: 54",
+      "repaired": true
+    },
+    {
+      "id": "pla-04",
+      "cat": "planowanie",
+      "expected": "2",
+      "got": "2",
+      "ok": true,
+      "error": null,
+      "latency_s": 1.06,
+      "response_tail": " + 40 \\text{ km/h} = 100 \\text{ km/h}$\n\n2.  **Obliczenie czasu:**\n    Mamy daną odległość $s = 200 \\text{ km}$ i prędkość $v = 100 \\text{ km/h}$.\n    Wzór na czas to $t = \\frac{s}{v}$.\n    $t = \\frac{200 \\text{ km}}{100 \\text{ km/h}} = 2 \\text{ h}$\n\nPociągi spotkają się po 2 godzinach.\n\nODPOWIEDŹ: 2",
+      "repaired": true
+    },
+    {
+      "id": "pla-05",
+      "cat": "planowanie",
+      "expected": "17",
+      "got": "17",
+      "ok": true,
+      "error": null,
+      "latency_s": 1.08,
+      "response_tail": "ni po poprzednim.\n\nObliczmy daty kolejnych wydarzeń:\n*   1. wydarzenie: 1 grudnia\n*   2. wydarzenie: $1 + 4 = 5$ grudnia\n*   3. wydarzenie: $5 + 4 = 9$ grudnia\n*   4. wydarzenie: $9 + 4 = 13$ grudnia\n*   5. wydarzenie: $13 + 4 = 17$ grudnia\n\nPiąte z kolei wydarzenie wypada 17 grudnia.\n\nODPOWIEDŹ: 17"
+    },
+    {
+      "id": "roz-01",
+      "cat": "rozwiazywanie",
+      "expected": "66",
+      "got": "66",
+      "ok": true,
+      "error": null,
+      "latency_s": 1.15,
+      "response_tail": "(12, 2) = \\frac{12 \\cdot 11}{2 \\cdot 1} = \\frac{132}{2} = 66 $$\n\nAlternatywnie, każda z 12 osób wita się z 11 innymi osobami, co daje $12 \\cdot 11 = 132$ interakcje. Ponieważ każdy uścisk jest liczony dwukrotnie (raz dla każdej z osób), dzielimy wynik przez 2:\n$$ \\frac{132}{2} = 66 $$\n\nODPOWIEDŹ: 66",
+      "repaired": true
+    },
+    {
+      "id": "roz-02",
+      "cat": "rozwiazywanie",
+      "expected": "12",
+      "got": "12",
+      "ok": true,
+      "error": null,
+      "latency_s": 1.21,
+      "response_tail": " 4r = 94$\n    *   Upraszczamy:\n        $70 + 2r = 94$\n    *   Odejmujemy 70 od obu stron:\n        $2r = 24$\n    *   Dzielimy przez 2:\n        $r = 12$\n\nSprawdzenie:\nJeśli jest 12 królików, to kur jest $35 - 12 = 23$.\nNogi: $12 \\cdot 4 + 23 \\cdot 2 = 48 + 46 = 94$. Wynik jest poprawny.\n\nODPOWIEDŹ: 12",
+      "repaired": true
+    },
+    {
+      "id": "roz-03",
+      "cat": "rozwiazywanie",
+      "expected": "7.5",
+      "got": "7.5",
+      "ok": true,
+      "error": null,
+      "latency_s": 1.5,
+      "response_tail": "ówki godzinowej od godziny 12:00 wynosi: $90^\\circ + 7,5^\\circ = 97,5^\\circ$.\n\n3.  **Różnica kątów:**\n    Kąt między wskazówkami to różnica ich pozycji:\n    $|97,5^\\circ - 90^\\circ| = 7,5^\\circ$.\n\nJest to mniejszy z dwóch kątów (drugi wynosiłby $360^\\circ - 7,5^\\circ = 352,5^\\circ$).\n\nODPOWIEDŹ: 7,5",
+      "repaired": true
+    },
+    {
+      "id": "roz-04",
+      "cat": "rozwiazywanie",
+      "expected": "7",
+      "got": "7",
+      "ok": true,
+      "error": null,
+      "latency_s": 1.5,
+      "response_tail": "brzegu startowym: koza.\n    *   Na brzegu docelowym: wilk, kapusta.\n7.  **Przeprawa 7 (w prawo):** Przewoźnik zabiera **kozę**.\n    *   Na brzegu startowym: pusto.\n    *   Na brzegu docelowym: wilk, kapusta, koza.\n\nWszystkie ładunki są bezpiecznie na drugim brzegu.\n\nLiczba przepraw: 7.\n\nODPOWIEDŹ: 7"
+    },
+    {
+      "id": "roz-05",
+      "cat": "rozwiazywanie",
+      "expected": "10",
+      "got": "10",
+      "ok": true,
+      "error": null,
+      "latency_s": 1.1,
+      "response_tail": " Wzór na kapitał końcowy: $K_k = K \\cdot (1 + i)^n$\n    $K_k = 1000 \\cdot (1 + 0,10)^2 = 1000 \\cdot 1,21 = 1210$ zł.\n    Zysk (odsetki) przy kapitalizacji: $O_s = K_k - K = 1210 - 1000 = 210$ zł.\n\n3.  **Obliczenie różnicy:**\n    Różnica = $O_s - O_p$\n    Różnica = $210 - 200 = 10$ zł.\n\nODPOWIEDŹ: 10",
+      "repaired": true
+    }
+  ],
+  "repair_note": "ponowiono zadania z błędami wywołania; naprawiono 15"
+}

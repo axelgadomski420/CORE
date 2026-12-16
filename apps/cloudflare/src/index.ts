@@ -137,6 +137,7 @@ import {
   OUTBOX_MAX_PAYLOAD_CHARS,
   type BrainModeInfo,
 } from './failsafe.js';
+import { listGuardians, retireGuardian, seedKnownGuardians } from './error-once.js';
 import { listModelForecasts, modelCalibrationCapital, modelCollectiveStatus, recordModelForecast, settleModelForecast } from './model-collective.js';
 import { applinkLinks, exchangeApplinkToken, issueApplinkToken, renderApplinkPage } from './applink.js';
 import { resolveSessionAccount } from './accounts.js';
@@ -2386,6 +2387,52 @@ async function handleFetch(req: Request, env: Env, ctx?: ExecutionContext): Prom
       // a promotion (PROPOSE→REVIEW→TEST→APPROVE).
       const result = await promoteVariant(env.DB, key.organizationId, { taskType, variantKey, by: key.keyId });
       return json(result);
+    }
+    // „Błąd raz" (przyrost PIRAMIDA 2026-12-16, src/error-once.ts):
+    // the error-guardian registry — read for the admin panel, seed
+    // the known lessons, and the ONLY way a guardian is lifted:
+    // a human admin's retire act with a reason. No automatic
+    // mechanism anywhere in the codebase retires a guardian.
+    if (path === '/v1/admin/guardians' && method === 'GET') {
+      const { key } = await requireBrain(env, req, 'core:read');
+      requireAdmin(env, key);
+      const statusParam = url.searchParams.get('status');
+      const guardians = await listGuardians(env.DB, key.organizationId, statusParam === 'active' || statusParam === 'retired' ? statusParam : undefined);
+      return json({ guardians });
+    }
+    // HARD STOP (przyrost POTWORA 2026-12-16, src/free-quota.ts):
+    // the free-quota guard's state — per-provider consumption in
+    // the current windows and any active quota_free_exhausted
+    // cut-off. Read-only; blocks lift only by window reset.
+    if (path === '/v1/admin/free-quota' && method === 'GET') {
+      const { key } = await requireBrain(env, req, 'core:read');
+      requireAdmin(env, key);
+      const { freeQuotaStatus } = await import('./free-quota.js');
+      return json({ providers: await freeQuotaStatus(env.DB) });
+    }
+    if (path === '/v1/admin/guardians/seed' && method === 'POST') {
+      const { key } = await requireBrain(env, req, 'core:write');
+      requireAdmin(env, key);
+      const result = await seedKnownGuardians(env.DB, key.organizationId);
+      return json({ minted: result.minted, existing: result.existing, guardians: result.guardians });
+    }
+    const guardianRetireMatch = /^\/v1\/admin\/guardians\/([0-9a-f-]{36})\/retire$/.exec(path);
+    if (guardianRetireMatch && method === 'POST') {
+      const { key } = await requireBrain(env, req, 'core:write');
+      requireAdmin(env, key);
+      const body = (await req.json().catch(() => ({}))) as Record<string, unknown>;
+      const reason = typeof body['reason'] === 'string' ? body['reason'] : '';
+      try {
+        const guardian = await retireGuardian(env.DB, {
+          organizationId: key.organizationId,
+          guardianId: guardianRetireMatch[1]!,
+          retiredBy: key.keyId,
+          reason,
+        });
+        return json({ guardian });
+      } catch (e) {
+        throw new HttpError(409, 'guardian_retire_refused', e instanceof Error ? e.message : String(e));
+      }
     }
     if (path === '/v1/admin/prompts' && method === 'GET') {
       const { key } = await requireBrain(env, req, 'core:read');

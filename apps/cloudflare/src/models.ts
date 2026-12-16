@@ -9,6 +9,7 @@ import {
 } from './egress.js';
 import type { Env } from './providers.js';
 import { escalateTier, getContract, type PyramidTier } from './agents.js';
+import { checkGuardians } from './error-once.js';
 import { checkModelAntiRepeat, recordModelFailure, type ModelErrorClass } from './learning.js';
 import { planModelRoute, type ModelRoutePlan, type ModelTaskType } from './model-collective.js';
 import { beginRun, guardRunStep, recordUsage, settleRunStep, MISSION_MAX_STEPS_PER_RUN } from './llm-optimizer.js';
@@ -108,8 +109,16 @@ function egressCtx(call: ModelCallContext) {
  * the reservation cap (the contract's per-call maximum) is what
  * actually bounds spend, not this estimate. */
 export const WORKERS_AI_MODELS: Record<PyramidTier, { id: string; inNeuronsPerM: number; outNeuronsPerM: number }> = {
-  worker: { id: '@cf/qwen/qwen3-30b-a3b-fp8', inNeuronsPerM: 5100, outNeuronsPerM: 33500 },
-  supervisor: { id: '@cf/qwen/qwq-32b', inNeuronsPerM: 66000, outNeuronsPerM: 100000 },
+  worker: { id: '@cf/qwen/qwen3.8-27b', inNeuronsPerM: 5100, outNeuronsPerM: 33500 },
+  // Supervisor WAS '@cf/qwen/qwq-32b' — REMOVED 2026-12-16
+  // (przyrost potwora): the live Workers AI catalog search no
+  // longer lists qwq-32b (the Qwen3-30B fate). The supervisor is
+  // now the strongest verified-live generalist on the platform,
+  // Llama 3.3 70B fp8-fast — a DIFFERENT family than the Qwen
+  // worker, which also strengthens cross-verification. Neuron
+  // figures are estimates at the header's conversion rate until
+  // the first live pool settles real usage.
+  supervisor: { id: '@cf/meta/llama-3.3-70b-instruct-fp8-fast', inNeuronsPerM: 29000, outNeuronsPerM: 29000 },
   coordinator: { id: '@cf/openai/gpt-oss-120b', inNeuronsPerM: 35000, outNeuronsPerM: 75000 },
 };
 
@@ -677,6 +686,20 @@ export async function runModelStep(
   if (anti.blocked) {
     await ledger({ status: 'blocked_anti_repeat' });
     return { status: 'blocked', provider: adapter.provider, model: modelId, tier, error: anti.reason, failureId: anti.failureId };
+  }
+
+  // Gate 2b — „błąd raz" guardian (przyrost PIRAMIDA 2026-12-16,
+  // src/error-once.ts): an ACTIVE guardian minted from this
+  // model's repeated failures closes the route until a human
+  // admin retires it; a retry justification does not lift it.
+  const guardian = await checkGuardians(db, {
+    organizationId: input.organizationId,
+    subjectRef: `${adapter.provider}/${modelId}`,
+    domain: input.taskType ?? null,
+  }).catch(() => ({ blocked: false }) as { blocked: boolean; reason?: string });
+  if (guardian.blocked) {
+    await ledger({ status: 'blocked_anti_repeat' });
+    return { status: 'blocked', provider: adapter.provider, model: modelId, tier, error: guardian.reason };
   }
 
   // Gate 3 — model policy (seeded platform defaults per org; the

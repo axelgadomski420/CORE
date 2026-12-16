@@ -1,0 +1,288 @@
+{
+  "label": "compare-nvidia-nemotron-3-ultra",
+  "provider": "nvidia",
+  "model": "nvidia/nemotron-3-ultra-550b-a55b",
+  "subset": "pierwsze 5 z każdej kategorii (25/50)",
+  "tasks_sha256": "eac659e6e75692f49a7f46ee7257cd7988d34484361164464ca24e95f77dfd5a",
+  "total": 25,
+  "measured": 25,
+  "ok": 23,
+  "accuracy": 0.92,
+  "call_errors": 0,
+  "latency_avg_s": 10.32,
+  "latency_max_s": 35.31,
+  "per_category": {
+    "matematyka": {
+      "n": 5,
+      "ok": 4
+    },
+    "logika": {
+      "n": 5,
+      "ok": 5
+    },
+    "programowanie": {
+      "n": 5,
+      "ok": 5
+    },
+    "planowanie": {
+      "n": 5,
+      "ok": 4
+    },
+    "rozwiazywanie": {
+      "n": 5,
+      "ok": 5
+    }
+  },
+  "results": [
+    {
+      "id": "mat-01",
+      "cat": "matematyka",
+      "expected": "168",
+      "got": "168",
+      "ok": true,
+      "error": null,
+      "latency_s": 7.49,
+      "response_tail": "17% z 2400 = 0,17 × 2400 = 408\n15% z 1600 = 0,15 × 1600 = 240\n408 − 240 = 168\n\nODPOWIEDŹ: 168"
+    },
+    {
+      "id": "mat-02",
+      "cat": "matematyka",
+      "expected": "6",
+      "got": "6godzin",
+      "ok": false,
+      "error": null,
+      "latency_s": 9.82,
+      "response_tail": "Prędkość pociągu: \\( v = \\frac{252 \\text{ km}}{3,5 \\text{ h}} = 72 \\text{ km/h} \\).  \nCzas przejazdu 432 km: \\( t = \\frac{432 \\text{ km}}{72 \\text{ km/h}} = 6 \\text{ h} \\).\n\nODPOWIEDŹ: 6 godzin"
+    },
+    {
+      "id": "mat-03",
+      "cat": "matematyka",
+      "expected": "1600",
+      "got": "1600",
+      "ok": true,
+      "error": null,
+      "latency_s": 7.33,
+      "response_tail": "Suma pierwszych \\(n\\) liczb nieparzystych wynosi \\(n^2\\). Dla \\(n = 40\\) mamy \\(40^2 = 1600\\).\n\nODPOWIEDŹ: 1600"
+    },
+    {
+      "id": "mat-04",
+      "cat": "matematyka",
+      "expected": "17",
+      "got": "17",
+      "ok": true,
+      "error": null,
+      "latency_s": 3.45,
+      "response_tail": "1. Rozwijamy nawias: $3x - 12 = 2x + 5$\n2. Przenosimy $2x$ na lewą stronę, a $-12$ na prawą: $3x - 2x = 5 + 12$\n3. Obliczamy: $x = 17$\n\nODPOWIEDŹ: 17"
+    },
+    {
+      "id": "mat-05",
+      "cat": "matematyka",
+      "expected": "21",
+      "got": "21",
+      "ok": true,
+      "error": null,
+      "latency_s": 5.96,
+      "response_tail": "Krok 1: \\(252 \\div 105 = 2\\) reszta \\(42\\).  \nKrok 2: \\(105 \\div 42 = 2\\) reszta \\(21\\).  \nKrok 3: \\(42 \\div 21 = 2\\) reszta \\(0\\).  \n\nOstatnia niezerowa reszta to \\(21\\).\n\nODPOWIEDŹ: 21"
+    },
+    {
+      "id": "log-01",
+      "cat": "logika",
+      "expected": "tak",
+      "got": "tak",
+      "ok": true,
+      "error": null,
+      "latency_s": 6.59,
+      "response_tail": "Przesłanki: „Wszystkie koty są ssakami” oraz „Mruczek jest kotem”. Z pierwszej przesłanki wynika, że bycie kotem implikuje bycie ssakiem. Ponieważ Mruczek jest kotem, logicznie wynika, że Mruczek jest ssakiem.\n\nODPOWIEDŹ: TAK"
+    },
+    {
+      "id": "log-02",
+      "cat": "logika",
+      "expected": "anna",
+      "got": "anna",
+      "ok": true,
+      "error": null,
+      "latency_s": 15.99,
+      "response_tail": "Anna jest najwyższa, ponieważ Anna > Beata > Celina > Daria.\nODPOWIEDŹ: Anna"
+    },
+    {
+      "id": "log-03",
+      "cat": "logika",
+      "expected": "b",
+      "got": "b",
+      "ok": true,
+      "error": null,
+      "latency_s": 6.6,
+      "response_tail": "Negacja zdania „wszystkie ptaki latają” to „istnieje ptak, który nie lata”. Zatem poprawna odpowiedź to b.\n\nODPOWIEDŹ: b"
+    },
+    {
+      "id": "log-04",
+      "cat": "logika",
+      "expected": "piątek",
+      "got": "piątek",
+      "ok": true,
+      "error": null,
+      "latency_s": 3.8,
+      "response_tail": "100 dni to 14 tygodni i 2 dni (100 = 7·14 + 2).  \nŚroda + 2 dni = piątek.\n\nODPOWIEDŹ: piątek"
+    },
+    {
+      "id": "log-05",
+      "cat": "logika",
+      "expected": "2",
+      "got": "2",
+      "ok": true,
+      "error": null,
+      "latency_s": 14.22,
+      "response_tail": "a.  \nPierwsze ważenie: 3 monety na lewą szalkę, 3 na prawą. Jeśli się zrównoważą, fałszywa jest wśród pozostałych 3; jeśli nie, lżejsza strona zawiera fałszywą. Drugie ważenie: z podejrzanych 3 monet waży się 1 przeciwko 1 – lżejsza (lub ta nieważona, jeśli się zrównoważą) to fałszywa.\n\nODPOWIEDŹ: 2"
+    },
+    {
+      "id": "pro-01",
+      "cat": "programowanie",
+      "expected": "385",
+      "got": "385",
+      "ok": true,
+      "error": null,
+      "latency_s": 4.59,
+      "response_tail": "Suma kwadratów liczb od 1 do 10 wynosi 385.\n\nODPOWIEDŹ: 385"
+    },
+    {
+      "id": "pro-02",
+      "cat": "programowanie",
+      "expected": "47",
+      "got": "47",
+      "ok": true,
+      "error": null,
+      "latency_s": 6.78,
+      "response_tail": "Liczby podzielne przez 3: ⌊100/3⌋ = 33  \nLiczby podzielne przez 5: ⌊100/5⌋ = 20  \nLiczby podzielne przez 3 i 5 (czyli przez 15): ⌊100/15⌋ = 6  \n\nZasada włączeń i wyłączeń: 33 + 20 − 6 = 47.\n\nODPOWIEDŹ: 47"
+    },
+    {
+      "id": "pro-03",
+      "cat": "programowanie",
+      "expected": "610",
+      "got": "610",
+      "ok": true,
+      "error": null,
+      "latency_s": 12.43,
+      "response_tail": "Obliczamy kolejne liczby Fibonacciego:\n- fib(0) = 0\n- fib(1) = 1\n- fib(2) = 1\n- fib(3) = 2\n- fib(4) = 3\n- fib(5) = 5\n- fib(6) = 8\n- fib(7) = 13\n- fib(8) = 21\n- fib(9) = 34\n- fib(10) = 55\n- fib(11) = 89\n- fib(12) = 144\n- fib(13) = 233\n- fib(14) = 377\n- fib(15) = 610\n\nODPOWIEDŹ: 610"
+    },
+    {
+      "id": "pro-04",
+      "cat": "programowanie",
+      "expected": "15",
+      "got": "15",
+      "ok": true,
+      "error": null,
+      "latency_s": 7.65,
+      "response_tail": "Liczby pierwsze mniejsze od 50 to: 2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41, 43, 47.  \nIch łączna liczba to 15.\n\nODPOWIEDŹ: 15"
+    },
+    {
+      "id": "pro-05",
+      "cat": "programowanie",
+      "expected": "45",
+      "got": "45",
+      "ok": true,
+      "error": null,
+      "latency_s": 6.06,
+      "response_tail": "Aby zamienić liczbę binarną **101101** na dziesiętną, mnożymy każdą cyfrę przez odpowiednią potęgę dwójki (od prawej do lewej, zaczynając od $2^0$) i sumujemy wyniki:\n\n$1 \\cdot 2^5 + 0 \\cdot 2^4 + 1 \\cdot 2^3 + 1 \\cdot 2^2 + 0 \\cdot 2^1 + 1 \\cdot 2^0$\n$= 32 + 0 + 8 + 4 + 0 + 1$\n$= 45$\n\nODPOWIEDŹ: 45"
+    },
+    {
+      "id": "pla-01",
+      "cat": "planowanie",
+      "expected": "6",
+      "got": "6",
+      "ok": true,
+      "error": null,
+      "latency_s": 20.14,
+      "response_tail": "Zadania A i C mogą się wykonywać równolegle od dnia 0.  \nA kończy się w dniu 3, wtedy zaczyna B (2 dni) i kończy w dniu 5.  \nC kończy się w dniu 4.  \nD zaczyna po zakończeniu obu B i C, czyli w dniu 5, i trwa 1 dzień, kończąc w dniu 6.  \n\nODPOWIEDŹ: 6"
+    },
+    {
+      "id": "pla-02",
+      "cat": "planowanie",
+      "expected": "8",
+      "got": "8",
+      "ok": true,
+      "error": null,
+      "latency_s": 13.1,
+      "response_tail": "Najkrótsza trasa to A → C → B → D o długości 2 + 1 + 5 = 8.\n\nODPOWIEDŹ: 8"
+    },
+    {
+      "id": "pla-03",
+      "cat": "planowanie",
+      "expected": "54",
+      "got": "54",
+      "ok": true,
+      "error": null,
+      "latency_s": 15.63,
+      "response_tail": "Rozważamy wszystkie możliwe kombinacje przedmiotów (każdy co najwyżej raz) o łącznej wadze ≤ 10 kg. Najlepsza kombinacja to przedmioty (6 kg, 30) i (4 kg, 24) dające wagę 10 kg i wartość 54. Inne kombinacje dają mniejszą wartość.\n\nODPOWIEDŹ: 54"
+    },
+    {
+      "id": "pla-04",
+      "cat": "planowanie",
+      "expected": "2",
+      "got": "2godziny",
+      "ok": false,
+      "error": null,
+      "latency_s": 4.68,
+      "response_tail": "Czas spotkania = odległość / suma prędkości = 200 km / (60 + 40) km/h = 200 / 100 = 2 h.\n\nODPOWIEDŹ: 2 godziny"
+    },
+    {
+      "id": "pla-05",
+      "cat": "planowanie",
+      "expected": "17",
+      "got": "17",
+      "ok": true,
+      "error": null,
+      "latency_s": 15.27,
+      "response_tail": "ODPOWIEDŹ: 17"
+    },
+    {
+      "id": "roz-01",
+      "cat": "rozwiazywanie",
+      "expected": "66",
+      "got": "66",
+      "ok": true,
+      "error": null,
+      "latency_s": 4.95,
+      "response_tail": "Liczba uścisków dłoni to liczba par osób: \\( \\binom{12}{2} = \\frac{12 \\times 11}{2} = 66 \\).\n\nODPOWIEDŹ: 66"
+    },
+    {
+      "id": "roz-02",
+      "cat": "rozwiazywanie",
+      "expected": "12",
+      "got": "12",
+      "ok": true,
+      "error": null,
+      "latency_s": 12.17,
+      "response_tail": "Niech \\(k\\) oznacza liczbę kur, a \\(r\\) liczbę królików.  \nMamy układ równań:  \n\\(k + r = 35\\)  \n\\(2k + 4r = 94\\)  \n\nZ pierwszego równania \\(k = 35 - r\\). Podstawiamy do drugiego:  \n\\(2(35 - r) + 4r = 94\\)  \n\\(70 - 2r + 4r = 94\\)  \n\\(70 + 2r = 94\\)  \n\\(2r = 24\\)  \n\\(r = 12\\)  \n\nODPOWIEDŹ: 12"
+    },
+    {
+      "id": "roz-03",
+      "cat": "rozwiazywanie",
+      "expected": "7.5",
+      "got": "7.5",
+      "ok": true,
+      "error": null,
+      "latency_s": 10.22,
+      "response_tail": "Minutnik o 3:15 wskazuje na 3 (90° od 12). Godzinnik przesuwa się o 0,5° na minutę, więc po 15 minutach od 3:00 jest o 7,5° dalej (90° + 7,5° = 97,5°). Różnica wynosi 7,5°. To mniejszy kąt.\n\nODPOWIEDŹ: 7.5"
+    },
+    {
+      "id": "roz-04",
+      "cat": "rozwiazywanie",
+      "expected": "7",
+      "got": "7",
+      "ok": true,
+      "error": null,
+      "latency_s": 35.31,
+      "response_tail": "anie zagadki wymaga 7 przepraw (każda w jedną stronę liczona osobno):\n1. Przewoźnik zabiera kozę na drugi brzeg.\n2. Wraca sam.\n3. Zabiera wilka na drugi brzeg.\n4. Zabiera kozę z powrotem na pierwszy brzeg.\n5. Zabiera kapustę na drugi brzeg.\n6. Wraca sam.\n7. Zabiera kozę na drugi brzeg.\n\nODPOWIEDŹ: 7"
+    },
+    {
+      "id": "roz-05",
+      "cat": "rozwiazywanie",
+      "expected": "10",
+      "got": "10",
+      "ok": true,
+      "error": null,
+      "latency_s": 7.71,
+      "response_tail": "Przy odsetkach prostych zysk = 1000 × 0,10 × 2 = 200 zł.  \nPrzy odsetkach składanych (kapitalizacja roczna) kwota = 1000 × (1,10)² = 1210 zł, zysk = 210 zł.  \nRóżnica = 210 – 200 = 10 zł.\n\nODPOWIEDŹ: 10"
+    }
+  ]
+}

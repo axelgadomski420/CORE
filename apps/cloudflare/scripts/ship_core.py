@@ -56,7 +56,7 @@ DIST = "/tmp/core-dist-ship"
 CHUNK = 110_000
 PARALLEL = 4
 
-EXCL_SEG = {".git", "node_modules", ".test-dist", ".wrangler", "dist"}
+EXCL_SEG = {".git", "node_modules", ".test-dist", ".wrangler", "dist", ".venv", "__pycache__"}
 EXCL_EXACT = {".github/workflows/ci.yml"}
 EXCL_SUFFIX = (".png",)
 

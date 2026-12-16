@@ -1,0 +1,294 @@
+{
+  "label": "compare-nvidia-kimi-k3.1-pro",
+  "provider": "nvidia",
+  "model": "moonshotai/kimi-k3.1-pro",
+  "subset": "pierwsze 5 z każdej kategorii (25/50)",
+  "tasks_sha256": "eac659e6e75692f49a7f46ee7257cd7988d34484361164464ca24e95f77dfd5a",
+  "total": 25,
+  "measured": 25,
+  "ok": 16,
+  "accuracy": 0.64,
+  "call_errors": 0,
+  "latency_avg_s": 39.71,
+  "latency_max_s": 80.98,
+  "per_category": {
+    "matematyka": {
+      "n": 5,
+      "ok": 3
+    },
+    "logika": {
+      "n": 5,
+      "ok": 4
+    },
+    "programowanie": {
+      "n": 5,
+      "ok": 5
+    },
+    "planowanie": {
+      "n": 5,
+      "ok": 3
+    },
+    "rozwiazywanie": {
+      "n": 5,
+      "ok": 1
+    }
+  },
+  "results": [
+    {
+      "id": "mat-01",
+      "cat": "matematyka",
+      "expected": "168",
+      "got": "168",
+      "ok": true,
+      "error": null,
+      "latency_s": 21.71,
+      "response_tail": "1. \\(17\\% \\cdot 2400 = 0{,}17 \\cdot 2400 = 408\\)\n2. \\(15\\% \\cdot 1600 = 0{,}15 \\cdot 1600 = 240\\)\n3. \\(408 - 240 = 168\\)\n\nODPOWIEDŹ: 168"
+    },
+    {
+      "id": "mat-02",
+      "cat": "matematyka",
+      "expected": "6",
+      "got": "6godzin",
+      "ok": false,
+      "error": null,
+      "latency_s": 34.48,
+      "response_tail": "1. Prędkość pociągu: \\(252 : 3{,}5 = 72\\) km/h.\n2. Czas przejechania 432 km: \\(432 : 72 = 6\\) h.\n\nODPOWIEDŹ: 6 godzin"
+    },
+    {
+      "id": "mat-03",
+      "cat": "matematyka",
+      "expected": "1600",
+      "got": "1600",
+      "ok": true,
+      "error": null,
+      "latency_s": 50.67,
+      "response_tail": "Pierwsze 40 dodatnich liczb nieparzystych to \\(1, 3, 5, \\ldots, 79\\), ponieważ \\(a_{40}=2\\cdot40-1=79\\).\n\nKorzystamy ze wzoru na sumę ciągu arytmetycznego:\n\\[\nS_{40}=\\frac{40}{2}(1+79)=20\\cdot80=1600.\n\\]\n\nODPOWIEDŹ: 1600"
+    },
+    {
+      "id": "mat-04",
+      "cat": "matematyka",
+      "expected": "17",
+      "got": "x=17",
+      "ok": false,
+      "error": null,
+      "latency_s": 35.45,
+      "response_tail": "1. Usuwamy nawias:  \n   \\(3x - 12 = 2x + 5\\)\n2. Przenosimy wyrazy:  \n   \\(3x - 2x = 5 + 12\\)\n3. Upraszczamy:  \n   \\(x = 17\\)\n\nODPOWIEDŹ: x = 17"
+    },
+    {
+      "id": "mat-05",
+      "cat": "matematyka",
+      "expected": "21",
+      "got": "21",
+      "ok": true,
+      "error": null,
+      "latency_s": 25.73,
+      "response_tail": "Stosuję algorytm Euklidesa:\n1. \\(252 = 2 \\cdot 105 + 42\\)\n2. \\(105 = 2 \\cdot 42 + 21\\)\n3. \\(42 = 2 \\cdot 21 + 0\\)\n\nOstatnia niezerowa reszta to \\(21\\).\n\nODPOWIEDŹ: 21"
+    },
+    {
+      "id": "log-01",
+      "cat": "logika",
+      "expected": "tak",
+      "got": "tak",
+      "ok": true,
+      "error": null,
+      "latency_s": 33.6,
+      "response_tail": "1. Wszystkie koty są ssakami.\n2. Mruczek jest kotem.\n3. Zatem Mruczek jest ssakiem — wynika to logicznie z przesłanek.\n\nODPOWIEDŹ: TAK"
+    },
+    {
+      "id": "log-02",
+      "cat": "logika",
+      "expected": "anna",
+      "got": "anna",
+      "ok": true,
+      "error": null,
+      "latency_s": 22.98,
+      "response_tail": "Anna jest wyższa od Beaty, Beata od Celiny, a Celina od Darii.  \nKolejność: Anna > Beata > Celina > Daria.\n\nODPOWIEDŹ: Anna"
+    },
+    {
+      "id": "log-03",
+      "cat": "logika",
+      "expected": "b",
+      "got": "b",
+      "ok": true,
+      "error": null,
+      "latency_s": 45.52,
+      "response_tail": "1. Zaprzeczenie zdania „wszystkie ptaki latają” oznacza, że nie każdy ptak lata.\n2. Musi zatem istnieć co najmniej jeden ptak, który nie lata.\n\nODPOWIEDŹ: b"
+    },
+    {
+      "id": "log-04",
+      "cat": "logika",
+      "expected": "piątek",
+      "got": "piątek",
+      "ok": true,
+      "error": null,
+      "latency_s": 39.99,
+      "response_tail": "1. Tydzień ma 7 dni, więc liczę resztę: 100 = 14 · 7 + 2, czyli 100 mod 7 = 2.\n2. Po 98 dniach znów będzie środa.\n3. Zostają 2 dni: środa → czwartek (1 dzień) → piątek (2 dni).\n\nODPOWIEDŹ: piątek"
+    },
+    {
+      "id": "log-05",
+      "cat": "logika",
+      "expected": "2",
+      "got": "2ważenia",
+      "ok": false,
+      "error": null,
+      "latency_s": 54.99,
+      "response_tail": "ić 9 możliwych fałszywych monet.\n2. Podziel monety na trzy grupy po 3. Zważ dwie grupy: fałszywa moneta jest w lżejszej grupie, a przy równowadze — w grupie nieważonej.\n3. Z wybranej trójki zważ dwie monety: lżejsza jest fałszywa, a przy równowadze fałszywa jest trzecia moneta.\n\nODPOWIEDŹ: 2 ważenia",
+      "repaired": true
+    },
+    {
+      "id": "pro-01",
+      "cat": "programowanie",
+      "expected": "385",
+      "got": "385",
+      "ok": true,
+      "error": null,
+      "latency_s": 56.3,
+      "response_tail": "1. Obliczamy sumę: \\(1^2 + 2^2 + \\dots + 10^2\\).\n2. Korzystamy ze wzoru: \\(\\frac{n(n+1)(2n+1)}{6}\\).\n3. Dla \\(n=10\\): \\(\\frac{10 \\cdot 11 \\cdot 21}{6} = 385\\).\n\nODPOWIEDŹ: 385",
+      "repaired": true
+    },
+    {
+      "id": "pro-02",
+      "cat": "programowanie",
+      "expected": "47",
+      "got": "47",
+      "ok": true,
+      "error": null,
+      "latency_s": 41.57,
+      "response_tail": "Podzielne przez 3: \\(\\left\\lfloor \\frac{100}{3} \\right\\rfloor = 33\\).\n- Podzielne przez 5: \\(\\left\\lfloor \\frac{100}{5} \\right\\rfloor = 20\\).\n- Podzielne przez 3 i 5, czyli przez 15: \\(\\left\\lfloor \\frac{100}{15} \\right\\rfloor = 6\\).\n\nZ zasady włączeń i wyłączeń: \\(33 + 20 - 6 = 47\\).\n\nODPOWIEDŹ: 47"
+    },
+    {
+      "id": "pro-03",
+      "cat": "programowanie",
+      "expected": "610",
+      "got": "610",
+      "ok": true,
+      "error": null,
+      "latency_s": 80.98,
+      "response_tail": "Korzystam z zależności \\(fib(n)=fib(n-1)+fib(n-2)\\). Kolejne wartości dla \\(n=0,1,\\ldots,15\\) to:\n\n\\(0, 1, 1, 2, 3, 5, 8, 13, 21, 34, 55, 89, 144, 233, 377, 610\\).\n\nZatem \\(fib(15)=377+233=610\\).\n\nODPOWIEDŹ: 610",
+      "repaired": true
+    },
+    {
+      "id": "pro-04",
+      "cat": "programowanie",
+      "expected": "15",
+      "got": "15",
+      "ok": true,
+      "error": null,
+      "latency_s": 68.54,
+      "response_tail": "1. Liczby pierwsze mniejsze od 50 to: 2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41, 43, 47.\n2. Po zliczeniu otrzymujemy 15 liczb.\n\nODPOWIEDŹ: 15"
+    },
+    {
+      "id": "pro-05",
+      "cat": "programowanie",
+      "expected": "45",
+      "got": "45",
+      "ok": true,
+      "error": null,
+      "latency_s": 32.22,
+      "response_tail": "Rozpisujemy liczbę według potęg liczby 2:\n\n\\[\n101101_2 = 1\\cdot2^5 + 0\\cdot2^4 + 1\\cdot2^3 + 1\\cdot2^2 + 0\\cdot2^1 + 1\\cdot2^0\n\\]\n\n\\[\n= 32 + 0 + 8 + 4 + 0 + 1 = 45\n\\]\n\nODPOWIEDŹ: 45",
+      "repaired": true
+    },
+    {
+      "id": "pla-01",
+      "cat": "planowanie",
+      "expected": "6",
+      "got": "6dni",
+      "ok": false,
+      "error": null,
+      "latency_s": 26.14,
+      "response_tail": "1. Ścieżka A → B trwa 3 + 2 = **5 dni**.\n2. Zadanie C wykonuje się równolegle i kończy po **4 dniach**.\n3. D może zacząć się po zakończeniu B i C, czyli po 5 dniach. Trwa 1 dzień.\n\nŁącznie: 5 + 1 = 6 dni.\n\nODPOWIEDŹ: 6 dni"
+    },
+    {
+      "id": "pla-02",
+      "cat": "planowanie",
+      "expected": "8",
+      "got": "8",
+      "ok": true,
+      "error": null,
+      "latency_s": 29.39,
+      "response_tail": "Porównujemy trasy bez powtarzania wierzchołków:\n- A→B→D: \\(4+5=9\\)\n- A→C→D: \\(2+8=10\\)\n- A→C→B→D: \\(2+1+5=8\\)\n- A→B→C→D: \\(4+1+8=13\\)\n\nNajkrótsza trasa to A→C→B→D.\n\nODPOWIEDŹ: 8"
+    },
+    {
+      "id": "pla-03",
+      "cat": "planowanie",
+      "expected": "54",
+      "got": "54",
+      "ok": true,
+      "error": null,
+      "latency_s": 78.85,
+      "response_tail": "żadna trójka nie zmieści się w plecaku.\n2. Sprawdzamy pary. Najlepsza to przedmioty \\((6,30)\\) i \\((4,24)\\):\n   - łączna waga: \\(6+4=10\\) kg,\n   - łączna wartość: \\(30+24=54\\).\n3. Pozostałe dopuszczalne pary dają wartości \\(42, 44, 36, 32\\), a pojedyncze przedmioty co najwyżej \\(30\\).\n\nODPOWIEDŹ: 54"
+    },
+    {
+      "id": "pla-04",
+      "cat": "planowanie",
+      "expected": "2",
+      "got": "2godziny",
+      "ok": false,
+      "error": null,
+      "latency_s": 35.28,
+      "response_tail": "1. Pociągi jadą naprzeciw siebie, więc ich prędkości się dodają: 60 + 40 = 100 km/h (prędkość zbliżania).\n2. Czas spotkania: t = s / v = 200 km / 100 km/h = 2 h.\n\nODPOWIEDŹ: 2 godziny"
+    },
+    {
+      "id": "pla-05",
+      "cat": "planowanie",
+      "expected": "17",
+      "got": "17",
+      "ok": true,
+      "error": null,
+      "latency_s": 20.27,
+      "response_tail": "1. Pierwsze wydarzenie: 1 grudnia.\n2. Drugie: 1 + 4 = 5 grudnia.\n3. Trzecie: 5 + 4 = 9 grudnia.\n4. Czwarte: 9 + 4 = 13 grudnia.\n5. Piąte: 13 + 4 = 17 grudnia.\n\nODPOWIEDŹ: 17"
+    },
+    {
+      "id": "roz-01",
+      "cat": "rozwiazywanie",
+      "expected": "66",
+      "got": "66uściskówdłoni",
+      "ok": false,
+      "error": null,
+      "latency_s": 21.08,
+      "response_tail": "1. Każda z 12 osób wita się z 11 innymi, co daje \\(12 \\cdot 11 = 132\\) liczenia.\n2. Każdy uścisk policzono dwa razy (A z B i B z A), więc dzielimy przez 2:\n   \\[\n   \\frac{132}{2}=66.\n   \\]\n\nODPOWIEDŹ: 66 uścisków dłoni"
+    },
+    {
+      "id": "roz-02",
+      "cat": "rozwiazywanie",
+      "expected": "12",
+      "got": "12królików",
+      "ok": false,
+      "error": null,
+      "latency_s": 26.38,
+      "response_tail": "Niech \\(k\\) oznacza liczbę kur, a \\(r\\) liczbę królików.\n\n1. Łącznie jest 35 zwierząt: \\(k+r=35\\).\n2. Łącznie mają 94 nogi: \\(2k+4r=94\\).\n3. Podstawiamy \\(k=35-r\\):\n   \\[\n   2(35-r)+4r=94 \\Rightarrow 70+2r=94 \\Rightarrow r=12.\n   \\]\n\nODPOWIEDŹ: 12 królików"
+    },
+    {
+      "id": "roz-03",
+      "cat": "rozwiazywanie",
+      "expected": "7.5",
+      "got": "7.5°",
+      "ok": false,
+      "error": null,
+      "latency_s": 34.82,
+      "response_tail": "1. Wskazówka minutowa: \\(15 \\cdot 6^\\circ = 90^\\circ\\).\n2. Wskazówka godzinowa: \\(3 \\cdot 30^\\circ + 15 \\cdot 0{,}5^\\circ = 97{,}5^\\circ\\).\n3. Kąt między nimi: \\(97{,}5^\\circ - 90^\\circ = 7{,}5^\\circ\\).\n\nODPOWIEDŹ: 7,5°"
+    },
+    {
+      "id": "roz-04",
+      "cat": "rozwiazywanie",
+      "expected": "7",
+      "got": "7",
+      "ok": true,
+      "error": null,
+      "latency_s": 53.86,
+      "response_tail": " **kozę** – wszyscy są na brzegu B.\n\nMniej niż 7 kursów się nie da: każdy z trzech ładunków wymaga co najmniej jednego kursu tam (3), koza musi być przewieziona dodatkowo z powrotem i znowu tam, a przewoźnik musi wracać po pozostałe ładunki – łącznie minimum 4 kursy tam i 3 z powrotem.\n\nODPOWIEDŹ: 7",
+      "repaired": true
+    },
+    {
+      "id": "roz-05",
+      "cat": "rozwiazywanie",
+      "expected": "10",
+      "got": "10zł",
+      "ok": false,
+      "error": null,
+      "latency_s": 22.03,
+      "response_tail": "1. **Odsetki proste:**  \n   \\(1000 \\cdot 10\\% \\cdot 2 = 200\\) zł zysku.\n\n2. **Odsetki składane (kapitalizacja roczna):**  \n   \\(1000 \\cdot 1{,}1^2 = 1210\\) zł, czyli zysk wynosi \\(1210 - 1000 = 210\\) zł.\n\n3. **Różnica:**  \n   \\(210 - 200 = 10\\) zł.\n\nODPOWIEDŹ: 10 zł"
+    }
+  ],
+  "repair_note": "ponowiono zadania z błędami wywołania; naprawiono 5"
+}

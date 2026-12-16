@@ -1,0 +1,298 @@
+{
+  "label": "compare-groq-gpt-oss-120b",
+  "provider": "groq",
+  "model": "openai/gpt-oss-120b",
+  "subset": "pierwsze 5 z każdej kategorii (25/50)",
+  "tasks_sha256": "eac659e6e75692f49a7f46ee7257cd7988d34484361164464ca24e95f77dfd5a",
+  "total": 25,
+  "measured": 25,
+  "ok": 22,
+  "accuracy": 0.88,
+  "call_errors": 0,
+  "latency_avg_s": 1.27,
+  "latency_max_s": 2.22,
+  "per_category": {
+    "matematyka": {
+      "n": 5,
+      "ok": 4
+    },
+    "logika": {
+      "n": 5,
+      "ok": 4
+    },
+    "programowanie": {
+      "n": 5,
+      "ok": 5
+    },
+    "planowanie": {
+      "n": 5,
+      "ok": 5
+    },
+    "rozwiazywanie": {
+      "n": 5,
+      "ok": 4
+    }
+  },
+  "results": [
+    {
+      "id": "mat-01",
+      "cat": "matematyka",
+      "expected": "168",
+      "got": "168",
+      "ok": true,
+      "error": null,
+      "latency_s": 1.38,
+      "response_tail": "**Krok 1:** Obliczamy 17 % z 2400  \n\\(0{,}17 \\times 2400 = \\frac{17}{100}\\times2400 = 24 \\times 17 = 408\\).\n\n**Krok 2:** Obliczamy 15 % z 1600  \n\\(0{,}15 \\times 1600 = \\frac{15}{100}\\times1600 = 16 \\times 15 = 240\\).\n\n**Krok 3:** Odejmujemy wyniki  \n\\(408 - 240 = 168\\).\n\nODPOWIEDŹ: 168"
+    },
+    {
+      "id": "mat-02",
+      "cat": "matematyka",
+      "expected": "6",
+      "got": "6",
+      "ok": true,
+      "error": null,
+      "latency_s": 1.53,
+      "response_tail": "ość pociągu:  \n\\(v = \\dfrac{252\\ \\text{km}}{3{,}5\\ \\text{h}} = \\dfrac{252}{3{,}5}=72\\ \\text{km/h}\\).\n\n**Krok 2.** Czas potrzebny na przejechanie 432 km przy tej samej prędkości:  \n\\(t = \\dfrac{432\\ \\text{km}}{72\\ \\text{km/h}} = 6\\ \\text{h}\\).\n\n**Odpowiedź:** pociąg potrzebuje 6 godzin.\n\nODPOWIEDŹ: 6"
+    },
+    {
+      "id": "mat-03",
+      "cat": "matematyka",
+      "expected": "1600",
+      "got": "1600**",
+      "ok": false,
+      "error": null,
+      "latency_s": 1.38,
+      "response_tail": "}^{40} n - \\sum_{n=1}^{40} 1\n   = 2\\cdot\\frac{40\\cdot41}{2} - 40 = 40\\cdot41 - 40 = 40\\cdot40 = 1600.\n   \\]\n\n2. **Znany fakt** – suma pierwszych \\(n\\) liczb nieparzystych równa się \\(n^2\\).  \n   Dla \\(n = 40\\): \\(S = 40^2 = 1600\\).\n\nW obu przypadkach otrzymujemy tę samą wartość.\n\n**ODPOWIEDŹ: 1600**"
+    },
+    {
+      "id": "mat-04",
+      "cat": "matematyka",
+      "expected": "17",
+      "got": "17",
+      "ok": true,
+      "error": null,
+      "latency_s": 1.18,
+      "response_tail": "Rozwiązujemy równanie:\n\n1. Rozwijamy lewą stronę:  \n   \\(3(x-4)=3x-12\\).\n\n2. Równanie przyjmuje postać:  \n   \\(3x-12 = 2x + 5\\).\n\n3. Przenosimy wyraz \\(2x\\) na lewą stronę:  \n   \\(3x-2x = 5 + 12\\).\n\n4. Upraszczamy:  \n   \\(x = 17\\).\n\nODPOWIEDŹ: 17"
+    },
+    {
+      "id": "mat-05",
+      "cat": "matematyka",
+      "expected": "21",
+      "got": "21",
+      "ok": true,
+      "error": null,
+      "latency_s": 1.33,
+      "response_tail": "**Krok 1:** 252 ÷ 105 = 2, reszta 42 → 252 = 105·2 + 42  \n**Krok 2:** 105 ÷ 42 = 2, reszta 21 → 105 = 42·2 + 21  \n**Krok 3:** 42 ÷ 21 = 2, reszta 0 → 42 = 21·2 + 0  \n\nGdy reszta wynosi 0, ostatni niezerowy dzielnik (21) jest największym wspólnym dzielnikiem.\n\nODPOWIEDŹ: 21"
+    },
+    {
+      "id": "log-01",
+      "cat": "logika",
+      "expected": "tak",
+      "got": "tak",
+      "ok": true,
+      "error": null,
+      "latency_s": 1.15,
+      "response_tail": "**Rozumowanie:**\n1. Premisa: „Wszystkie koty są ssakami” – każdy obiekt będący kotem należy do grupy ssaków.  \n2. Premisa: „Mruczek jest kotem” – Mruczek spełnia warunek bycia kotem.  \n3. Z 1 i 2 wynika, że każdy kot (w tym Mruczek) jest ssakiem.\n\n**Wniosek:** Mruczek jest ssakiem.\n\nODPOWIEDŹ: TAK"
+    },
+    {
+      "id": "log-02",
+      "cat": "logika",
+      "expected": "anna",
+      "got": "anna",
+      "ok": true,
+      "error": null,
+      "latency_s": 0.81,
+      "response_tail": "Anna jest wyższa od Beaty, a Beata jest wyższa od Celiny, więc kolejność wysokości to: Anna > Beata > Celina. Daria jest niższa od Celiny, więc znajduje się na końcu tej listy. Najwyższą osobą jest więc Anna.  \n\nODPOWIEDŹ: Anna"
+    },
+    {
+      "id": "log-03",
+      "cat": "logika",
+      "expected": "b",
+      "got": "b",
+      "ok": true,
+      "error": null,
+      "latency_s": 1.2,
+      "response_tail": "go typu „wszystkie A są B” jest równoważna zdaniu istnieje przynajmniej jeden element, który nie spełnia tej własności: „istnieje A, które nie jest B”.  \n\nDlatego zdanie to jest równoważne stwierdzeniu: **istnieje ptak, który nie lata**.  \n\nW podanych opcjach jest to odpowiedź **b**.  \n\nODPOWIEDŹ: b"
+    },
+    {
+      "id": "log-04",
+      "cat": "logika",
+      "expected": "piątek",
+      "got": "piątek**",
+      "ok": false,
+      "error": null,
+      "latency_s": 1.02,
+      "response_tail": "Dzień tygodnia przesuwa się co 7 dni, więc liczymy resztę z dzielenia 100 przez 7:\n\n\\(100 \\div 7 = 14\\) reszta \\(2\\).\n\nPo 2 dodatkowych dniach od środy otrzymujemy:\n- 1 dzień później → **czwartek**\n- 2 dni później → **piątek**\n\n**ODPOWIEDŹ: piątek**"
+    },
+    {
+      "id": "log-05",
+      "cat": "logika",
+      "expected": "2",
+      "got": "2",
+      "ok": true,
+      "error": null,
+      "latency_s": 1.53,
+      "response_tail": "ieli monety na trzy grupy po 3 (np. 1‑3 vs 4‑6);  \n- w zależności od wyniku wiemy, w której grupie jest lżejsza moneta;  \n- drugie ważenie porównuje dwie z trzech pozostałych monet tej grupy, co jednoznacznie wskazuje fałszywą.\n\n**Wniosek:** minimalna liczba niezbędnych ważeń to **2**.\n\nODPOWIEDŹ: 2"
+    },
+    {
+      "id": "pro-01",
+      "cat": "programowanie",
+      "expected": "385",
+      "got": "385",
+      "ok": true,
+      "error": null,
+      "latency_s": 1.15,
+      "response_tail": "Aby obliczyć sumę kwadratów liczb od 1 do 10, używamy wzoru:\n\n\\[\n\\sum_{k=1}^{n} k^{2}= \\frac{n(n+1)(2n+1)}{6}\n\\]\n\nPodstawiając \\(n = 10\\):\n\n\\[\n\\frac{10 \\cdot 11 \\cdot 21}{6}= \\frac{2310}{6}=385\n\\]\n\nZatem program wypisze liczbę **385**.\n\nODPOWIEDŹ: 385"
+    },
+    {
+      "id": "pro-02",
+      "cat": "programowanie",
+      "expected": "47",
+      "got": "47",
+      "ok": true,
+      "error": null,
+      "latency_s": 1.66,
+      "response_tail": "Krok 3:** Liczby podzielne jednocześnie przez 3 i 5 (czyli przez 15)  \n\\[\n\\left\\lfloor\\frac{100}{15}\\right\\rfloor = 6\n\\]\n\n**Krok 4:** Zastosowanie zasady włączeń‑wyłączeń  \n\\[\n33 + 20 - 6 = 47\n\\]\n\n**Odpowiedź:** w przedziale od 1 do 100 jest 47 liczb podzielnych przez 3 lub przez 5.  \n\nODPOWIEDŹ: 47",
+      "repaired": true
+    },
+    {
+      "id": "pro-03",
+      "cat": "programowanie",
+      "expected": "610",
+      "got": "610",
+      "ok": true,
+      "error": null,
+      "latency_s": 1.15,
+      "response_tail": ")+fib(n-2)\\) dla \\(n\\ge 2\\)\n\nObliczamy kolejno:\n- \\(fib(2)=1\\)\n- \\(fib(3)=2\\)\n- \\(fib(4)=3\\)\n- \\(fib(5)=5\\)\n- \\(fib(6)=8\\)\n- \\(fib(7)=13\\)\n- \\(fib(8)=21\\)\n- \\(fib(9)=34\\)\n- \\(fib(10)=55\\)\n- \\(fib(11)=89\\)\n- \\(fib(12)=144\\)\n- \\(fib(13)=233\\)\n- \\(fib(14)=377\\)\n- \\(fib(15)=377+233=610\\)\n\nODPOWIEDŹ: 610",
+      "repaired": true
+    },
+    {
+      "id": "pro-04",
+      "cat": "programowanie",
+      "expected": "15",
+      "got": "15",
+      "ok": true,
+      "error": null,
+      "latency_s": 1.1,
+      "response_tail": "Liczby pierwsze mniejsze od 50 to:\n2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41, 43, 47.  \nIch liczba wynosi 15.\n\nODPOWIEDŹ: 15",
+      "repaired": true
+    },
+    {
+      "id": "pro-05",
+      "cat": "programowanie",
+      "expected": "45",
+      "got": "45",
+      "ok": true,
+      "error": null,
+      "latency_s": 1.09,
+      "response_tail": "isz pozycje bitów od prawej (2⁰) do lewej (2⁵):\n   - 1 · 2⁵ = 32  \n   - 0 · 2⁴ = 0  \n   - 1 · 2³ = 8  \n   - 1 · 2² = 4  \n   - 0 · 2¹ = 0  \n   - 1 · 2⁰ = 1  \n\n2. Dodaj wszystkie wartości:\n   32 + 0 + 8 + 4 + 0 + 1 = 45  \n\n**Wynik:** liczba binarna 101101 w systemie dziesiętnym to 45.  \n\nODPOWIEDŹ: 45"
+    },
+    {
+      "id": "pla-01",
+      "cat": "planowanie",
+      "expected": "6",
+      "got": "6",
+      "ok": true,
+      "error": null,
+      "latency_s": 1.36,
+      "response_tail": "2 = 5.\n- **Zadanie C**: niezależne → start = 0, koniec = 0 + 4 = 4.\n- **Zadanie D**: po B i C → start = max(5, 4) = 5, koniec = 5 + 1 = 6.\n\n**Krok 2 – wyznaczenie czasu trwania projektu**\n\nProjekt kończy się po zakończeniu ostatniego zadania (D), czyli po **6 dniach**.\n\n**Odpowiedź:**  \nODPOWIEDŹ: 6",
+      "repaired": true
+    },
+    {
+      "id": "pla-02",
+      "cat": "planowanie",
+      "expected": "8",
+      "got": "8",
+      "ok": true,
+      "error": null,
+      "latency_s": 1.31,
+      "response_tail": " = **9**\n   - A‑C‑D koszt = 2 + 8 = **10**\n   - A‑C‑B‑D koszt = 2 + 1 + 5 = **8**\n   - A‑B‑C‑D koszt = 4 + 1 + 8 = **13** (nieoptymalna)\n\n2. Porównujemy uzyskane sumy: 9, 10, 8, 13. Najmniejsza wartość to **8**.\n\n3. Najkrótsza trasa to A → C → B → D o łącznej długości 8.\n\n**Odpowiedź**\n\nODPOWIEDŹ: 8",
+      "repaired": true
+    },
+    {
+      "id": "pla-03",
+      "cat": "planowanie",
+      "expected": "54",
+      "got": "54",
+      "ok": true,
+      "error": null,
+      "latency_s": 2.22,
+      "response_tail": "aga 8 kg, wartość 32  \n\nŻadna kombinacja trzech przedmiotów nie mieści się w pojemności 10 kg (najmniejsza suma wag trzech przedmiotów to 12 kg). Najwyższą wartość uzyskujemy przy wyborze przedmiotów o wagach 6 kg i 4 kg, co daje łączną wartość 54.\n\n**Maksymalna łączna wartość = 54**.\n\nODPOWIEDŹ: 54"
+    },
+    {
+      "id": "pla-04",
+      "cat": "planowanie",
+      "expected": "2",
+      "got": "2",
+      "ok": true,
+      "error": null,
+      "latency_s": 1.13,
+      "response_tail": "Szybkość względna pociągów:  \n\\(60\\ \\text{km/h} + 40\\ \\text{km/h} = 100\\ \\text{km/h}\\).\n\nCzas spotkania = odległość / szybkość względna:  \n\\(t = \\dfrac{200\\ \\text{km}}{100\\ \\text{km/h}} = 2\\ \\text{h}\\).\n\nODPOWIEDŹ: 2",
+      "repaired": true
+    },
+    {
+      "id": "pla-05",
+      "cat": "planowanie",
+      "expected": "17",
+      "got": "17",
+      "ok": true,
+      "error": null,
+      "latency_s": 0.94,
+      "response_tail": "Cykliczność: co 4 dni → kolejne dni to 1 + 4·(n‑1).  \nDla piątego wydarzenia (n = 5):  \n\\(1 + 4·(5-1) = 1 + 4·4 = 1 + 16 = 17\\).  \n\nODPOWIEDŹ: 17"
+    },
+    {
+      "id": "roz-01",
+      "cat": "rozwiazywanie",
+      "expected": "66",
+      "got": "66",
+      "ok": true,
+      "error": null,
+      "latency_s": 0.76,
+      "response_tail": "Każde uścisk dłoni łączy dwie różne osoby.  \nLiczba różnych par osób wśród 12 osób to kombinacja:\n\n\\[\n\\binom{12}{2}= \\frac{12\\cdot 11}{2}=66.\n\\]\n\nZatem w pokoju będzie 66 uścisków dłoni.  \n\nODPOWIEDŹ: 66"
+    },
+    {
+      "id": "roz-02",
+      "cat": "rozwiazywanie",
+      "expected": "12",
+      "got": "12",
+      "ok": true,
+      "error": null,
+      "latency_s": 1.24,
+      "response_tail": "ą głów: \\(k + r = 35\\).  \n3. Z liczbą nóg: \\(2k + 4r = 94\\).  \n4. Z pierwszego równania: \\(k = 35 - r\\).  \n5. Podstaw do równania nóg: \\(2(35 - r) + 4r = 94\\).  \n6. Rozwijamy: \\(70 - 2r + 4r = 94\\) → \\(70 + 2r = 94\\).  \n7. Odejmujemy 70: \\(2r = 24\\).  \n8. Dzielimy przez 2: \\(r = 12\\).\n\nODPOWIEDŹ: 12",
+      "repaired": true
+    },
+    {
+      "id": "roz-03",
+      "cat": "rozwiazywanie",
+      "expected": "7.5",
+      "got": "7.5",
+      "ok": true,
+      "error": null,
+      "latency_s": 1.28,
+      "response_tail": "Kąt między wskazówkami:\n\n- Wskazówka minutowa: 15 min × 6° = 90°.\n- Wskazówka godzinowa: 3 h × 30° + 15 min × 0.5° = 90° + 7.5° = 97.5°.\n- Różnica: |97.5° − 90°| = 7.5°.\n\nMniejszy z dwóch możliwych kątów to **7.5°**.\n\nODPOWIEDŹ: 7.5",
+      "repaired": true
+    },
+    {
+      "id": "roz-04",
+      "cat": "rozwiazywanie",
+      "expected": "7",
+      "got": "7**",
+      "ok": false,
+      "error": null,
+      "latency_s": 1.31,
+      "response_tail": "z kozę** z powrotem na pierwszą stronę.  \n5. **Przewieź kapustę** na drugą stronę.  \n6. **Wróć pustą** łódką.  \n7. **Przewieź kozę** ponownie na drugą stronę.\n\nPo tych siedmiu przeprawach wszystkie trzy przedmioty znajdują się po drugiej stronie rzeki, a żadne nie zostały zjedzone.\n\n**ODPOWIEDŹ: 7**",
+      "repaired": true
+    },
+    {
+      "id": "roz-05",
+      "cat": "rozwiazywanie",
+      "expected": "10",
+      "got": "10",
+      "ok": true,
+      "error": null,
+      "latency_s": 1.58,
+      "response_tail": "s (1+0{,}10)^2 = 1000\\;zł \\times 1{,}21 = 1210\\;zł\\).  \nOdsetki składane: \\(I_{składane}=K-P = 1210\\;zł - 1000\\;zł = 210\\;zł\\).\n\n**Krok 3.** Różnica zysków:  \n\\(210\\;zł - 200\\;zł = 10\\;zł\\).\n\n**Wynik:** przy odsetkach składanych zysk jest o 10 zł większy niż przy odsetkach prostych.  \n\nODPOWIEDŹ: 10"
+    }
+  ],
+  "repair_note": "ponowiono zadania z błędami wywołania; naprawiono 9"
+}

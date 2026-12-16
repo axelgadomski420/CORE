@@ -223,6 +223,27 @@ export async function recordFailure(db: D1Database, input: RecordFailureInput): 
     .first<{ id: string; occurrences: number }>();
   if (!row) throw new Error('recordFailure: insert returned no row');
   const created = row.occurrences === 1;
+  // „Błąd raz" (przyrost PIRAMIDA 2026-12-16): when a failure
+  // REPEATS to the anti-repeat threshold, the lesson graduates
+  // from a statistic to a named GUARDIAN (src/error-once.ts) —
+  // a deterministic guard the executor checks before taking the
+  // same road again, liftable only by a human admin act. Minting
+  // is idempotent and must never break failure recording itself.
+  if (row.occurrences >= ANTI_REPEAT_THRESHOLD && !ANTI_REPEAT_EXEMPT_AGENTS.includes(input.agentId)) {
+    // SECURITY is exempt (CF-7 rule): learning never suppresses
+    // security work, so its failures mint no road-closing guardian.
+    const { mintGuardianFromFailure } = await import('./error-once.js');
+    await mintGuardianFromFailure(db, {
+      id: row.id,
+      org_id: input.organizationId,
+      kind: input.kind,
+      strategy_key: strategyKey,
+      model_ref: input.modelRef ?? null,
+      error_class: input.errorClass,
+      error_template: template,
+      context_json: JSON.stringify(context),
+    }).catch(() => undefined);
+  }
   if (input.recordAttempt !== false) {
     await recordAttempt(db, {
       organizationId: input.organizationId,

@@ -54,25 +54,38 @@ export const MISSION_MAX_STEPS_PER_RUN = 60; // model steps per mission
 
 export const LLM_POOL: readonly LlmModelEntry[] = [
   // ---- free first line (the CORE chat chain, in chain order)
-  { provider: 'groq', model: 'llama-3.3-70b-versatile', billingType: 'free', priceInPer1M: 0.59, priceOutPer1M: 0.79, dailyRequests: 1000, dailyTokens: 500_000, chatPrimary: true },
-  { provider: 'groq', model: 'llama-3.1-8b-instant', billingType: 'free', priceInPer1M: 0.05, priceOutPer1M: 0.08, dailyRequests: 14_400, dailyTokens: 500_000 },
+  // llama-3.3-70b-versatile REMOVED 2026-12-16 (przyrost piramidy):
+  // the id left Groq's catalog (404); the Groq chat primary is
+  // openai/gpt-oss-120b, first in the pool as it is first in the
+  // chat chain.
+  { provider: 'groq', model: 'openai/gpt-oss-120b', billingType: 'free', priceInPer1M: 0.15, priceOutPer1M: 0.6, dailyRequests: 1000, dailyTokens: 200_000, chatPrimary: true },
+  // llama-3.1-8b-instant REMOVED 2026-12-16 (przyrost potwora):
+  // probe of the owner's Groq account returned 404
+  // model_not_found; the live catalog (11 models) carries no
+  // Llama chat id at all.
   { provider: 'mistral', model: 'mistral-small-latest', billingType: 'free', priceInPer1M: 0.1, priceOutPer1M: 0.3, dailyRequests: 2000, dailyTokens: 1_000_000, chatPrimary: true },
   { provider: 'mistral', model: 'mistral-large-latest', billingType: 'free', priceInPer1M: 2.0, priceOutPer1M: 6.0, dailyRequests: 2000, dailyTokens: 1_000_000 },
-  { provider: 'gemini', model: 'gemini-3.8-flash', billingType: 'free', priceInPer1M: 0.3, priceOutPer1M: 2.5, dailyRequests: 250, dailyTokens: null, chatPrimary: true },
-  { provider: 'gemini', model: 'gemini-2.5-flash-lite', billingType: 'free', priceInPer1M: 0.1, priceOutPer1M: 0.4, dailyRequests: 1000, dailyTokens: null },
+  { provider: 'gemini', model: 'gemini-4-hydrogen', billingType: 'free', priceInPer1M: 1.5, priceOutPer1M: 7.5, dailyRequests: 20, dailyTokens: null },
+  { provider: 'gemini', model: 'gemini-3.8-flash', billingType: 'free', priceInPer1M: 1.5, priceOutPer1M: 7.5, dailyRequests: 500, dailyTokens: null, chatPrimary: true },
+  { provider: 'gemini', model: 'gemini-3.6-flash', billingType: 'free', priceInPer1M: 1.5, priceOutPer1M: 7.5, dailyRequests: 500, dailyTokens: null },
   // CF-26: the Workers AI chat primary is the collective's
-  // foundation, Qwen3-30B-A3B; the rest of the platform ladder
-  // (QwQ reasoning, gpt-oss reserve/coordinator) is metered too.
-  { provider: 'workers-ai', model: '@cf/qwen/qwen3-30b-a3b-fp8', billingType: 'free', priceInPer1M: null, priceOutPer1M: null, dailyRequests: 10_000, dailyTokens: null, chatPrimary: true },
-  { provider: 'workers-ai', model: '@cf/qwen/qwq-32b', billingType: 'free', priceInPer1M: null, priceOutPer1M: null, dailyRequests: 10_000, dailyTokens: null },
+  // foundation (Qwen3.8-27B since the 2026-12-16 pyramid
+  // increment replaced the withdrawn Qwen3-30B-A3B id); the rest
+  // of the platform ladder (QwQ reasoning, gpt-oss
+  // reserve/coordinator) is metered too.
+  { provider: 'workers-ai', model: '@cf/qwen/qwen3.8-27b', billingType: 'free', priceInPer1M: null, priceOutPer1M: null, dailyRequests: 10_000, dailyTokens: null, chatPrimary: true },
+  { provider: 'workers-ai', model: '@cf/meta/llama-3.3-70b-instruct-fp8-fast', billingType: 'free', priceInPer1M: null, priceOutPer1M: null, dailyRequests: 10_000, dailyTokens: null },
   { provider: 'workers-ai', model: '@cf/openai/gpt-oss-120b', billingType: 'free', priceInPer1M: null, priceOutPer1M: null, dailyRequests: 10_000, dailyTokens: null },
   { provider: 'workers-ai', model: '@cf/meta/llama-3.1-8b-instruct-fp8-fast', billingType: 'free', priceInPer1M: null, priceOutPer1M: null, dailyRequests: 10_000, dailyTokens: null },
-  // CF-26: the reserve family and the Qwen3 quality rung on Groq.
-  { provider: 'groq', model: 'openai/gpt-oss-120b', billingType: 'free', priceInPer1M: 0.15, priceOutPer1M: 0.6, dailyRequests: 1000, dailyTokens: 200_000 },
+  // CF-26: the reserve family and the Qwen quality rung on Groq
+  // (the gpt-oss-120b entry itself sits at the top of the pool —
+  // it is the chat chain's Groq primary since 2026-12-16).
   { provider: 'groq', model: 'openai/gpt-oss-20b', billingType: 'free', priceInPer1M: 0.05, priceOutPer1M: 0.2, dailyRequests: 1000, dailyTokens: 200_000 },
-  { provider: 'groq', model: 'qwen/qwen3-32b', billingType: 'free', priceInPer1M: 0.29, priceOutPer1M: 0.59, dailyRequests: 1000, dailyTokens: 500_000 },
+  { provider: 'groq', model: 'qwen/qwen3.8-27b', billingType: 'free', priceInPer1M: 0.29, priceOutPer1M: 0.59, dailyRequests: 1000, dailyTokens: 500_000 },
   { provider: 'nvidia', model: 'nvidia/nemotron-3-ultra-550b-a55b', billingType: 'free', priceInPer1M: null, priceOutPer1M: null, dailyRequests: 10_000, dailyTokens: null, chatPrimary: true },
-  { provider: 'nvidia', model: 'meta/muse-glimmer-30b', billingType: 'free', priceInPer1M: null, priceOutPer1M: null, dailyRequests: 10_000, dailyTokens: null },
+  // 'meta/muse-glimmer-30b' REMOVED 2026-12-16 (przyrost
+  // potwora): absent from the live NVIDIA catalog (33 endpoints
+  // fetched with the owner's key the same day).
   { provider: 'nvidia', model: 'nvidia/nemotron-3.5-lightning-30b-a3b', billingType: 'free', priceInPer1M: null, priceOutPer1M: null, dailyRequests: 10_000, dailyTokens: null },
   { provider: 'openrouter', model: 'meta/muse-ember-1.1:free', billingType: 'free', priceInPer1M: 0.07, priceOutPer1M: 0.35, dailyRequests: 50, dailyTokens: null, chatPrimary: true },
   // ---- voice pools (metered, no configured daily cap)
@@ -88,7 +101,7 @@ export const LLM_POOL: readonly LlmModelEntry[] = [
   // Muse paid entry activates only through a future paid route;
   // it is config-honest here (priced, budgeted, never called
   // while unreachable).
-  { provider: 'gemini', model: 'gemini-2.5-flash-lite', billingType: 'paid', priceInPer1M: 0.1, priceOutPer1M: 0.4, dailyRequests: null, dailyTokens: null, paidFallback: true },
+  { provider: 'gemini', model: 'gemini-3.6-flash', billingType: 'paid', priceInPer1M: 1.5, priceOutPer1M: 7.5, dailyRequests: null, dailyTokens: null, paidFallback: true },
   { provider: 'openrouter', model: 'meta/muse-ember-1.1', billingType: 'paid', priceInPer1M: 0.07, priceOutPer1M: 0.35, dailyRequests: null, dailyTokens: null, paidFallback: true },
 ];
 

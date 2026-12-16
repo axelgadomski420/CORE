@@ -18,6 +18,8 @@ import {
   modelCalibrationCapital,
   modelCollectiveStatus,
   planModelRoute,
+  PROVIDER_TRAINING_POLICY,
+  trainingPolicyOf,
   recordModelForecast,
   settleModelForecast,
   type CollectiveModelEntry,
@@ -168,8 +170,8 @@ describe('CF-26 registry', () => {
 
   it('every entry carries a clean commercial license and every role-table key exists', () => {
     for (const e of MODEL_COLLECTIVE) {
-      expect(['Apache 2.0', 'MIT', 'Modified MIT']).toContain(e.license);
-      expect(e.model.toLowerCase()).not.toContain('llama');
+      expect(['Apache 2.0', 'MIT', 'Modified MIT', 'NVIDIA Open Model License', 'Llama Community License', 'Gemma Terms', 'Google Gemini API Terms (free tier)', 'MiniMax Terms', 'StepFun Terms', 'Poolside Terms', 'Thinking Machines Terms', 'Perplexity Terms', 'BigCode OpenRAIL-M', 'Fastino Terms']).toContain(e.license);
+      if (e.base) expect(e.model.toLowerCase()).not.toContain('llama');
     }
     for (const keys of Object.values(ROLE_TABLE)) {
       for (const key of keys) expect(collectiveEntry(key)).not.toBeNull();
@@ -179,8 +181,53 @@ describe('CF-26 registry', () => {
   it('the mission ladder and the chat plane share the one foundation model', () => {
     expect(WORKERS_AI_MODELS.worker.id).toBe(BASE_MODEL_ID);
     expect(WORKERS_AI_CHAT_MODEL).toBe(BASE_MODEL_ID);
-    expect(WORKERS_AI_MODELS.supervisor.id).toBe('@cf/qwen/qwq-32b');
+    expect(WORKERS_AI_MODELS.supervisor.id).toBe('@cf/meta/llama-3.3-70b-instruct-fp8-fast');
     expect(WORKERS_AI_MODELS.coordinator.id).toBe('@cf/openai/gpt-oss-120b');
+  });
+});
+
+describe('NVIDIA first free worker (właściciel 2026-12-16)', () => {
+  it('Nemotron 3 Ultra is registered as a free NVIDIA entry and leads the heavy role tables', () => {
+    const e = collectiveEntry('nemotron-3-ultra@nvidia');
+    expect(e).not.toBeNull();
+    expect(e!.provider).toBe('nvidia');
+    expect(e!.model).toBe('nvidia/nemotron-3-ultra-550b-a55b');
+    expect(e!.family).toBe('nemotron');
+    expect(e!.access).toBe('free');
+    expect(e!.requiresSecret).toBe('NVIDIA_API_KEY');
+    // Układ właściciela 2026-12-16 po benchmarku bench-v1 +
+    // głowa Hydrogen: tabele werdyktów i nadzoru (verify,
+    // forecast, code, agent_long) prowadzi Gemini 4 Hydrogen,
+    // Nemotron jest drugą głową nadzoru, a worker główny
+    // (mission, chat_quality, agent_tools) to zmierzona
+    // podstawa Qwen3.8-27B na Groq.
+    for (const t of ['verify', 'forecast', 'code', 'agent_long'] as const) {
+      expect(ROLE_TABLE[t][0], t).toBe('gemini-4-hydrogen@gemini');
+    }
+    for (const t of ['mission', 'chat_quality', 'agent_tools'] as const) {
+      expect(ROLE_TABLE[t][0], t).toBe('qwen3.8-27b@groq');
+    }
+    expect(ROLE_TABLE.verify[1]).toBe('nemotron-3-ultra@nvidia');
+    // The fast-chat table keeps its small models first — a 550B
+    // reasoning giant is the heavy worker, not the greeter.
+    expect(ROLE_TABLE.chat_fast[0]).not.toBe('nemotron-3-ultra@nvidia');
+  });
+
+  it('the entry is unconfigured without the secret and live-flagged with it', () => {
+    const e = collectiveEntry('nemotron-3-ultra@nvidia')!;
+    expect(entryStatus({} as Env, e)).toBe('unconfigured');
+    expect(entryStatus({ NVIDIA_API_KEY: 'present' } as unknown as Env, e)).toBe('unverified_live');
+    const status = modelCollectiveStatus({ NVIDIA_API_KEY: 'present' } as unknown as Env);
+    expect(status.entries.find((x) => x.key === 'nemotron-3-ultra@nvidia')!.status).toBe('unverified_live');
+    // The zero-secret floor stays the Workers AI foundation.
+    expect(status.base.key).toBe(BASE_MODEL_KEY);
+  });
+
+  it('the mission plane still executes only the Workers AI track', async () => {
+    const plan = await planModelRoute(db, testEnv, { organizationId: 'org-cf26-route', taskType: 'mission', plane: 'mission' });
+    expect(plan.candidates.every((c) => c.provider === 'workers-ai')).toBe(true);
+    const anyPlan = await planModelRoute(db, testEnv, { organizationId: 'org-cf26-route', taskType: 'mission' });
+    expect(anyPlan.primary_key).toBe('qwen3.8-27b@groq');
   });
 });
 
@@ -247,7 +294,7 @@ describe('CF-26 Router v2', () => {
     expect(plan.primary_key).toBe(BASE_MODEL_KEY);
     expect(plan.serving_key).toBe(BASE_MODEL_KEY);
     expect(plan.degraded).toBe(false);
-    expect(plan.candidates.map((c) => c.key)).toEqual([BASE_MODEL_KEY, 'qwq-32b@workers-ai', 'gpt-oss-120b@workers-ai']);
+    expect(plan.candidates.map((c) => c.key)).toEqual([BASE_MODEL_KEY, 'llama-3.3-70b@workers-ai', 'gpt-oss-120b@workers-ai']);
   });
 
   it('cross-verification puts a different family than the producer first', async () => {
@@ -270,7 +317,7 @@ describe('CF-26 Router v2', () => {
         organizationId: org,
         agentId: 'MARKET',
         provider: 'workers-ai',
-        model: '@cf/qwen/qwq-32b',
+        model: '@cf/meta/llama-3.3-70b-instruct-fp8-fast',
         tier: 'supervisor',
         errorClass: 'provider_error',
         errorMessage: 'provider exploded in the same way',
@@ -278,14 +325,14 @@ describe('CF-26 Router v2', () => {
       });
     }
     const plan = await planModelRoute(db, testEnv, { organizationId: org, taskType: 'mission', plane: 'mission' });
-    const qwq = plan.candidates.find((c) => c.key === 'qwq-32b@workers-ai')!;
+    const qwq = plan.candidates.find((c) => c.key === 'llama-3.3-70b@workers-ai')!;
     expect(qwq.demoted_in_domain).toBe(true);
     expect(qwq.domain_failures).toBeGreaterThanOrEqual(2);
-    expect(plan.candidates[plan.candidates.length - 1]!.key).toBe('qwq-32b@workers-ai');
+    expect(plan.candidates[plan.candidates.length - 1]!.key).toBe('llama-3.3-70b@workers-ai');
     expect(plan.candidates.find((c) => c.key === BASE_MODEL_KEY)!.demoted_in_domain).toBe(false);
     // A domain-less failure demotes nobody: another domain's plan is clean.
     const other = await planModelRoute(db, testEnv, { organizationId: org, taskType: 'forecast', plane: 'mission' });
-    expect(other.candidates.find((c) => c.key === 'qwq-32b@workers-ai')!.demoted_in_domain).toBe(false);
+    expect(other.candidates.find((c) => c.key === 'llama-3.3-70b@workers-ai')!.demoted_in_domain).toBe(false);
   });
 });
 
@@ -438,5 +485,66 @@ describe('CF-26 runModelStep integration', () => {
     expect(result.status).toBe('completed');
     expect(result.model).toBe('@cf/openai/gpt-oss-120b');
     expect(result.route?.serving_key).toBe('gpt-oss-120b@workers-ai');
+  });
+});
+
+describe('Zapora danych przed treningiem (właściciel 2026-12-16)', () => {
+  it('every provider carries a verified training policy; unknown is not no_train', () => {
+    expect(PROVIDER_TRAINING_POLICY['workers-ai']).toBe('no_train');
+    expect(PROVIDER_TRAINING_POLICY['groq']).toBe('no_train');
+    expect(PROVIDER_TRAINING_POLICY['nvidia']).toBe('may_train');
+    expect(PROVIDER_TRAINING_POLICY['openrouter']).toBe('unknown');
+    for (const entry of MODEL_COLLECTIVE) {
+      expect(trainingPolicyOf(entry)).toBe(PROVIDER_TRAINING_POLICY[entry.provider]);
+    }
+    const status = modelCollectiveStatus(testEnv);
+    for (const e of status.entries) {
+      expect(e.training_policy).toBe(PROVIDER_TRAINING_POLICY[e.provider as keyof typeof PROVIDER_TRAINING_POLICY]);
+    }
+  });
+
+  it('people data never serves on a may_train or unknown route, even when configured', async () => {
+    const plan = await planModelRoute(db, testEnv, {
+      organizationId: 'org-firewall',
+      taskType: 'chat_quality',
+      dataClass: 'people',
+    });
+    for (const c of plan.candidates) {
+      if (c.provider === 'nvidia' || c.provider === 'openrouter' || c.provider === 'gemini') {
+        expect(c.firewall_blocked).toBe(true);
+        expect(c.reasons.some((r) => r.startsWith('data_firewall'))).toBe(true);
+      } else {
+        expect(c.firewall_blocked).toBe(false);
+      }
+    }
+    const serving = plan.candidates.find((c) => c.key === plan.serving_key);
+    expect(serving).toBeDefined();
+    expect(serving!.training_policy).toBe('no_train');
+    expect(plan.degradation_reasons.some((r) => r.startsWith('data_firewall'))).toBe(true);
+  });
+
+  it('public data may ride the may_train route, with the firewall note on the candidate', async () => {
+    const plan = await planModelRoute(db, testEnv, {
+      organizationId: 'org-firewall',
+      taskType: 'chat_quality',
+      dataClass: 'public',
+    });
+    const nemotron = plan.candidates.find((c) => c.key === 'nemotron-3-ultra@nvidia');
+    expect(nemotron).toBeDefined();
+    expect(nemotron!.firewall_blocked).toBe(false);
+    expect(nemotron!.training_policy).toBe('may_train');
+    expect(nemotron!.reasons.some((r) => r.startsWith('data_firewall'))).toBe(true);
+    expect(plan.serving_key).toBe('qwen3.8-27b@groq');
+  });
+
+  it('confidential data is blocked exactly like people data', async () => {
+    const plan = await planModelRoute(db, testEnv, {
+      organizationId: 'org-firewall',
+      taskType: 'mission',
+      dataClass: 'confidential',
+    });
+    const serving = plan.candidates.find((c) => c.key === plan.serving_key);
+    expect(serving).toBeDefined();
+    expect(serving!.training_policy).toBe('no_train');
   });
 });

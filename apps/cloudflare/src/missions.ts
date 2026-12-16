@@ -11,6 +11,7 @@ import {
 import { notifyMissionTerminal, notifyStepApproval } from './pushqueue.js';
 import { escalateTier, getContract, tierForAgent, type PyramidTier } from './agents.js';
 import {
+  ANTI_REPEAT_EXEMPT_AGENTS,
   checkAntiRepeat,
   computeScorecards,
   experienceStatement,
@@ -23,6 +24,7 @@ import {
   recordSuccessAttempt,
   strategyKeyFor,
 } from './learning.js';
+import { checkGuardians } from './error-once.js';
 import { runModelStep } from './models.js';
 import { actionClassOf, autonomyGate, getAutonomyLevel, killSwitchEngaged } from './reliability.js';
 import {
@@ -1230,6 +1232,31 @@ async function runStepAttempt(env: Env, mission: MissionRow, step: MissionStepRo
       organizationId: mission.organization_id,
       actorType: 'system',
       action: 'mission_step.blocked_anti_repeat',
+      entityType: 'mission',
+      entityId: mission.id,
+      metadata: { step_key: step.step_key, agent_id: step.agent_id },
+    }).catch(() => undefined);
+    return 'advanced';
+  }
+
+  // „Błąd raz" guardian gate (przyrost PIRAMIDA 2026-12-16,
+  // src/error-once.ts): an ACTIVE guardian on this strategy
+  // closes the road outright. Unlike anti-repeat, a retry
+  // justification does NOT lift a guardian — only a human admin
+  // retires one — so this gate runs even when anti-repeat would
+  // have let the step through on a justification.
+  const guardian = ANTI_REPEAT_EXEMPT_AGENTS.includes(step.agent_id)
+    ? ({ blocked: false } as { blocked: boolean; reason?: string })
+    : await checkGuardians(db, {
+        organizationId: mission.organization_id,
+        subjectRef: strategyKeyFor(step.agent_id, step.step_key, step.kind),
+      }).catch(() => ({ blocked: false }) as { blocked: boolean; reason?: string });
+  if (guardian.blocked) {
+    await setStep(db, step.id, { status: 'blocked', error: (guardian.reason ?? 'error_once').slice(0, 1000), finished_at: nowIso() });
+    await appendAudit(db, {
+      organizationId: mission.organization_id,
+      actorType: 'system',
+      action: 'mission_step.blocked_error_guardian',
       entityType: 'mission',
       entityId: mission.id,
       metadata: { step_key: step.step_key, agent_id: step.agent_id },

@@ -32,8 +32,30 @@ import type { Env } from './providers.js';
  * fortress through src/models.ts / src/core-models.ts.
  */
 
-export type ModelFamily = 'qwen3' | 'gpt-oss' | 'deepseek' | 'glm' | 'kimi';
-export type CollectiveProvider = 'workers-ai' | 'groq' | 'openrouter';
+export type ModelFamily =
+  | 'qwen3'
+  | 'gpt-oss'
+  | 'deepseek'
+  | 'glm'
+  | 'kimi'
+  | 'nemotron'
+  | 'gemini'
+  | 'gemma'
+  | 'llama'
+  | 'minimax'
+  | 'stepfun'
+  | 'poolside'
+  | 'inkling'
+  | 'starcoder'
+  | 'perplexity'
+  | 'allam'
+  | 'whisper'
+  | 'orpheus'
+  | 'snowflake'
+  | 'gliner'
+  | 'cosmos'
+  | 'riva';
+export type CollectiveProvider = 'workers-ai' | 'groq' | 'openrouter' | 'nvidia' | 'gemini';
 export type ModelTaskType =
   | 'chat_fast'
   | 'chat_quality'
@@ -42,7 +64,16 @@ export type ModelTaskType =
   | 'forecast'
   | 'code'
   | 'agent_tools'
-  | 'agent_long';
+  | 'agent_long'
+  | 'embed'
+  | 'translate'
+  | 'safety'
+  | 'pii_scan'
+  | 'vision'
+  | 'documents'
+  | 'speech_to_text'
+  | 'text_to_speech'
+  | 'video_check';
 
 /** Owner rule 2026-12-16: FREE APIs and free limits only. A route
  * is 'free' when it cannot bill the owner — the Workers AI neuron
@@ -54,6 +85,55 @@ export type ModelTaskType =
  * retroactively. */
 export const FREE_ONLY_RULE = 'zasada darmowych API (właściciel 2026-12-16)';
 
+/** ZAPORA DANYCH PRZED TRENINGIEM (właściciel 2026-12-16): for
+ * every provider in this registry, whether its terms allow it to
+ * TRAIN on the data we send. Verified against the providers' own
+ * terms on 2026-12-16:
+ *  - workers-ai: Cloudflare does not train models on customer
+ *    data sent to Workers AI. -> no_train
+ *  - groq: the GroqCloud Services Agreement contractually bars
+ *    Groq from using inputs/outputs for training or fine-tuning
+ *    without explicit customer permission. -> no_train
+ *  - nvidia: the hosted free endpoints run on API Trial Terms —
+ *    NVIDIA may collect prompts to improve its services.
+ *    -> may_train
+ *  - openrouter: OpenRouter itself does not train, but a `:free`
+ *    endpoint is served by an upstream provider whose policy
+ *    varies per endpoint and rotates; several free endpoints are
+ *    flagged "may train" in OpenRouter's own directory and the
+ *    per-endpoint flag for our ids is not verified. -> unknown
+ *  - gemini: Google's official pricing page (read 2026-12-16)
+ *    states for the Free Tier, in the plan comparison and in
+ *    every free model's own table: "Content used to improve our
+ *    products: Yes" (the Paid Tier says No). The free Gemini
+ *    routes are therefore may_train — consistent with the
+ *    owner's earlier conscious acceptance of the Gemini free
+ *    tier's data terms. -> may_train
+ * 'unknown' is treated EXACTLY like 'may_train' until verified
+ * (owner rule): a may_train/unknown route carries tests only —
+ * never client data, never data about people. Router v2 enforces
+ * this in planModelRoute via the dataClass input. */
+export type TrainingPolicy = 'no_train' | 'may_train' | 'unknown';
+export const PROVIDER_TRAINING_POLICY: Record<CollectiveProvider, TrainingPolicy> = {
+  'workers-ai': 'no_train',
+  groq: 'no_train',
+  nvidia: 'may_train',
+  openrouter: 'unknown',
+  gemini: 'may_train',
+};
+
+export function trainingPolicyOf(entry: CollectiveModelEntry): TrainingPolicy {
+  return PROVIDER_TRAINING_POLICY[entry.provider];
+}
+
+/** True when the data firewall bars this entry from carrying the
+ * given data class: anything that is not public data may only
+ * ride a no_train route. */
+export function firewallBlocks(entry: CollectiveModelEntry, dataClass: 'public' | 'confidential' | 'people'): boolean {
+  if (dataClass === 'public') return false;
+  return trainingPolicyOf(entry) !== 'no_train';
+}
+
 export interface CollectiveModelEntry {
   key: string;
   family: ModelFamily;
@@ -63,7 +143,7 @@ export interface CollectiveModelEntry {
   license: string;
   /** Secret NAME the Worker needs for this entry, or null when the
    * platform binding itself is the credential (Workers AI). */
-  requiresSecret: 'GROQ_API_KEY' | 'OPENROUTER_API_KEY' | null;
+  requiresSecret: 'GROQ_API_KEY' | 'OPENROUTER_API_KEY' | 'NVIDIA_API_KEY' | 'GEMINI_API_KEY' | null;
   /** Free/paid classification under FREE_ONLY_RULE. 'paid' entries
    * are never configured and never serve (see disabledReason). */
   access: 'free' | 'paid';
@@ -77,11 +157,18 @@ export interface CollectiveModelEntry {
   costUsdPer1M: { in: number; out: number } | null;
   /** The always-available foundation entry. Exactly one. */
   base?: boolean;
+  /** Reserve capacity (przyrost potwora 2026-12-16): a live,
+   * verified entry that no main role table leads with — demoted
+   * measured-weak chat models and specialist endpoints whose
+   * execution path is registered knowledge, not yet a wired
+   * route. Reserve entries stay OUT of the main ROLE_TABLE
+   * lists (or at their tails) and are named honestly as such. */
+  reserve?: boolean;
   notes: string;
 }
 
-export const BASE_MODEL_KEY = 'qwen3-30b-a3b@workers-ai';
-export const BASE_MODEL_ID = '@cf/qwen/qwen3-30b-a3b-fp8';
+export const BASE_MODEL_KEY = 'qwen3.8-27b@workers-ai';
+export const BASE_MODEL_ID = '@cf/qwen/qwen3.8-27b';
 
 export const MODEL_COLLECTIVE: readonly CollectiveModelEntry[] = [
   {
@@ -97,22 +184,29 @@ export const MODEL_COLLECTIVE: readonly CollectiveModelEntry[] = [
     costUsdPer1M: null,
     base: true,
     notes:
-      'PODSTAWA RODZINY (werdykt właściciela 2026-12-15): natywny hosting Workers AI — działa bez żadnego zewnętrznego klucza, w puli neuronów konta. Tryb non-thinking do szybkiej rozmowy, thinking do rozumowania. Ten sam model jest poziomem worker piramidy misji i modelem czatu płaszczyzny Workers AI.',
+      'PODSTAWA RODZINY (werdykt właściciela 2026-12-15): natywny hosting Workers AI — działa bez żadnego zewnętrznego klucza, w puli neuronów konta. Ten sam model jest poziomem worker piramidy misji i modelem czatu płaszczyzny Workers AI. PODMIANA 2026-12-16 (przyrost piramidy, polecenie właściciela): poprzedni identyfikator podstawy (@cf/qwen/qwen3-30b-a3b-fp8) Cloudflare wycofał z Workers AI (HTTP 410, deprecation 2026-11-20 — pomiar działu lokalizacji), więc podłoga stoi dziś na żywym wariancie tej samej rodziny, @cf/qwen/qwen3.8-27b — jedynym wariancie Qwen, który w sondach lokalizacji realnie odpowiedział na Workers AI (poprawnie, z /no_think). Właściciel 2026-12-16 ustanowił pierwszym darmowym workerem kolektywu Nemotrona 3 Ultra (wpis nemotron-3-ultra@nvidia) — podłoga Workers AI zostaje zerowo-kluczowym trybem awaryjnym, nie głównym workerem.',
   },
   {
-    key: 'qwq-32b@workers-ai',
-    family: 'qwen3',
-    provider: 'workers-ai',
-    model: '@cf/qwen/qwq-32b',
-    roles: ['mission', 'forecast', 'code'],
-    license: 'Apache 2.0',
-    requiresSecret: null,
+    key: 'nemotron-3-ultra@nvidia',
+    family: 'nemotron',
+    provider: 'nvidia',
+    model: 'nvidia/nemotron-3-ultra-550b-a55b',
+    roles: ['mission', 'forecast', 'verify', 'chat_quality', 'code', 'agent_tools', 'agent_long'],
+    license: 'NVIDIA Open Model License',
+    requiresSecret: 'NVIDIA_API_KEY',
     access: 'free',
-    contextTokens: 131_072,
+    contextTokens: null,
     costUsdPer1M: null,
     notes:
-      'Linia rozumująca Qwen na platformie: poziom supervisor piramidy misji. Bez klucza, jak podstawa — rozumowanie głębokie nie wymaga zewnętrznego dostawcy.',
+      'PIERWSZY DARMOWY WORKER KOLEKTYWU (decyzja właściciela 2026-12-16): najmocniejszy model darmowego katalogu NVIDIA (550B MoE) na kluczu Developer Program właściciela — limit ok. 40 zapytań/min wystarcza na awarie i ciężkie zadania. Zweryfikowany na żywo 2026-12-16 kluczem z sejfu: sonda czatu OK (5,3 s) oraz zadanie log-05 z zapieczętowanego benchmarku CORE rozwiązane poprawnie z dowodem optymalności (14,9 s). Pierwszy kandydat tabel ról dla zadań ciężkich (mission, forecast, verify, chat_quality, code, agent_tools, agent_long); płaszczyzna misji wykonuje dziś wyłącznie tor Workers AI, więc wpis służy płaszczyźnie czatu i planom „any” do czasu adaptera egress w models.ts. UCZCIWE ZASTRZEŻENIE: darmowe endpointy NVIDIA działają na warunkach API Trial (testy i ewaluacja; NVIDIA może zbierać prompty do ulepszania usług) — właściciel podjął decyzję o wgraniu świadomie, a wpis nie niesie danych poufnych (bramki polityk CF-7 bez zmian).',
   },
+  // 'qwq-32b@workers-ai' REMOVED 2026-12-16 (przyrost potwora):
+  // the live Workers AI catalog search no longer lists
+  // '@cf/qwen/qwq-32b' (checked 2026-12-16 against the account
+  // catalog API) — the same withdrawal pattern as Qwen3-30B.
+  // The mission pyramid's supervisor tier now rides
+  // '@cf/meta/llama-3.3-70b-instruct-fp8-fast' (src/models.ts),
+  // whose registry entry is 'llama-3.3-70b@workers-ai' below.
   {
     key: 'gpt-oss-120b@workers-ai',
     family: 'gpt-oss',
@@ -155,18 +249,18 @@ export const MODEL_COLLECTIVE: readonly CollectiveModelEntry[] = [
     notes: 'Szybki, tani szczebel zapasu: klasyfikacje i krótkie odpowiedzi, gdy liczy się czas.',
   },
   {
-    key: 'qwen3-32b@groq',
+    key: 'qwen3.8-27b@groq',
     family: 'qwen3',
     provider: 'groq',
-    model: 'qwen/qwen3-32b',
-    roles: ['chat_quality', 'mission', 'code'],
+    model: 'qwen/qwen3.8-27b',
+    roles: ['mission', 'chat_quality', 'code', 'chat_fast'],
     license: 'Apache 2.0',
     requiresSecret: 'GROQ_API_KEY',
     access: 'free',
     contextTokens: 131_072,
     costUsdPer1M: { in: 0.29, out: 0.59 },
     notes:
-      'Poziom jakościowy rodziny Qwen3 na Groq; ten sam model jest bazą fine-tuningu eksperymentu wag (OpenThoughts3/OpenR1). Katalog Groq rotuje wariantami Qwen — niedostępność zgłasza się uczciwie i drabinka idzie dalej. STAN ŻYWY 2026-12-16: model NIEobecny w katalogu konta właściciela (404 model_not_found); konto serwuje za to qwen/qwen3.8-27b (wywołania funkcyjne zweryfikowane) — podmiana identyfikatora tego wpisu wymaga osobnego przyrostu (rejestr egress + polityki czatu), do tego czasu wpis uczciwie pada na drabince.',
+      'PODSTAWA DARMOWA KOLEKTYWU (werdykt właściciela 2026-12-16 po teście porównawczym): worker główny piramidy. W zapieczętowanym benchmarku CORE bench-v1 (25 zadań PL, punktacja deterministyczna) jako jedyny model zrobił 25/25 w protokole i 5/5 w każdej kategorii, śr. 1,4 s/zadanie; wywołania funkcyjne zweryfikowane na żywo na koncie free tier właściciela. Warunek pracy: pacing wywołań Groq (strażnik limitów, src/free-quota.ts) — free tier zjada 429 przy równoległości (15/25 pierwotnych wywołań testu), sekwencyjnie z odstępami zero błędów. PODMIANA 2026-12-16 (przyrost piramidy): poprzedni identyfikator qwen/qwen3-32b zniknął z katalogu konta (404 model_not_found). Podłoga Workers AI tej samej rodziny (wpis bazowy) zostaje zerowo-kluczowym trybem awaryjnym.',
   },
   {
     key: 'qwen3-32b@openrouter',
@@ -236,6 +330,727 @@ export const MODEL_COLLECTIVE: readonly CollectiveModelEntry[] = [
     notes:
       'Długie łańcuchy agentowe (1T, 32B aktywnych) — najmocniejsze sekwencje narzędziowe z kolektywu, ale jeden rozmiar i zmodyfikowana licencja: rola specjalistyczna. Dostępność :free rotuje.',
   },
+  // ============================================================
+  // PRZYROST POTWORA (właściciel 2026-12-16 05:41: „dodaj więcej
+  // LLM, zrób potwora, daj wszystko co się da"): every free model
+  // reachable from the vault keys and the free catalogs, each
+  // with a role by measured strength or by specialization. One
+  // base model (Qwen3.8-27B) — the rest are layers and
+  // specialists of the pyramid, never standalone agents. Every
+  // id below was verified against a LIVE catalog on 2026-12-16:
+  // the Groq account list (11 models), the NVIDIA key's catalog
+  // (33 endpoints), the Workers AI account catalog search.
+  // ============================================================
+  // ---- Gemini (dostawca darmowy; klucz w sejfie Muse,
+  // sekret GEMINI_API_KEY na Workerze wkleja właściciel) ----
+  {
+    key: 'gemini-4-hydrogen@gemini',
+    family: 'gemini',
+    provider: 'gemini',
+    model: 'gemini-4-hydrogen',
+    roles: ['verify', 'forecast', 'code', 'agent_long', 'chat_quality'],
+    license: 'Google Gemini API Terms (free tier)',
+    requiresSecret: 'GEMINI_API_KEY',
+    access: 'free',
+    contextTokens: 1_048_576,
+    costUsdPer1M: { in: 1.5, out: 7.5 },
+    notes:
+      'GŁOWA PIRAMIDY (właściciel 2026-12-16: „z głową poprawić piramidę"): supervisor i sędzia zadań trudnych i kodowych. Zweryfikowane w oficjalnym cenniku Google (2026-12-16): model JEST w darmowym tierze (kolumna Free Tier: „Free of charge" dla wejścia, wyjścia i cache; cena katalogowa płatna $1.50/$7.50 za 1M tokenów), przy polityce treningu may_train jak cały darmowy Gemini („Used to improve our products: Yes") — zapora routera obowiązuje: bez danych klientów i osób. Karta modelu DeepMind (12.11.2026, wg właściciela): najszybszy Gemini 4, kontekst 1M, indeks AA 51 (high) / 54 (xhigh), Terminal-Bench ~55–57%. Limity: dokumentacja NIE publikuje statycznej tabeli dla tego modelu — limity projektu żyją w AI Studio; pomiar konsoli przykładowego projektu (listopad 2026) pokazał 5 RPM / 250 tys. TPM / 20 RPD, więc HARD STOP trzyma model na kapie 5 RPM i 20 RPD (src/free-quota.ts, limity per model) — głowa pracuje rzadko i tylko tam, gdzie warto. Mapowanie poziomów myślenia na role: low = szybkie sprawdzenia i klasyfikacje nadzorcze; medium = standardowy nadzór kroków; high = werdykty VERIFY i decyzje architektoniczne; xhigh = najtrudniejsze werdykty i architektura (poziom wybiera warstwa wywołująca; drabinka ról stawia wpis tam, gdzie werdykt waży najwięcej). Podstawy darmowej (Qwen3.8-27B) NIE zastępuje — siada nad nią. Po wklejeniu GEMINI_API_KEY przez właściciela: test bench-v1 tym samym protokołem co test porównawczy i wpis do kalibracji (kolejka właściciela).',
+  },
+  {
+    key: 'gemini-3.8-flash@gemini',
+    family: 'gemini',
+    provider: 'gemini',
+    model: 'gemini-3.8-flash',
+    roles: ['chat_fast', 'chat_quality', 'mission'],
+    license: 'Google Gemini API Terms (free tier)',
+    requiresSecret: 'GEMINI_API_KEY',
+    access: 'free',
+    contextTokens: 1_048_576,
+    costUsdPer1M: { in: 1.5, out: 7.5 },
+    notes:
+      'Szybki worker rodziny Google: oficjalna strona cennika Gemini API (czytana 2026-12-16) pokazuje dla tego modelu kolumnę Free Tier „Free of charge" — i jednocześnie „Used to improve our products: Yes" dla tieru darmowego, stąd polityka treningu dostawcy may_train (jak cały darmowy Gemini): tylko zadania bez danych klientów i osób, co router egzekwuje zaporą. Limity free tier to okna RPM/TPM/RPD per projekt (reset RPD o północy czasu pacyficznego), NIE miesięczna pula tokenów — dokładne liczby projektu żyją w AI Studio; strażnik limitów CORE trzyma własne, ostrożne kapy (src/free-quota.ts). Klasa Pro NIE jest w free tier (Gemini 4 Carbon/Neon i 3.1 Pro Preview mają w cenniku „Not available" w kolumnie Free) — dlatego kolektyw nie ma darmowego wpisu Pro i nie udaje, że ma. Wpis ożywa po wklejeniu GEMINI_API_KEY na Workerze (klucz jest w sejfie Muse; sejf jest jednokierunkowy).',
+  },
+  {
+    key: 'gemini-3.6-flash@gemini',
+    family: 'gemini',
+    provider: 'gemini',
+    model: 'gemini-3.6-flash',
+    roles: ['chat_fast'],
+    license: 'Google Gemini API Terms (free tier)',
+    requiresSecret: 'GEMINI_API_KEY',
+    access: 'free',
+    contextTokens: 1_048_576,
+    costUsdPer1M: { in: 1.5, out: 7.5 },
+    reserve: true,
+    notes:
+      'Poprzednia generacja Flash — również „Free of charge" w oficjalnym cenniku (2026-12-16), rezerwa za 3.8 Flash. Ta sama polityka treningu may_train co cały darmowy Gemini.',
+  },
+  // ---- Groq: reszta żywego katalogu konta (11 modeli) ----
+  {
+    key: 'gpt-oss-safeguard-20b@groq',
+    family: 'gpt-oss',
+    provider: 'groq',
+    model: 'openai/gpt-oss-safeguard-20b',
+    roles: ['safety'],
+    license: 'Apache 2.0',
+    requiresSecret: 'GROQ_API_KEY',
+    access: 'free',
+    contextTokens: 131_072,
+    costUsdPer1M: { in: 0.17, out: 0.36 },
+    notes:
+      'Specjalista bezpieczeństwa treści rodziny gpt-oss (klasyfikacja polityk bezpieczeństwa) na koncie Groq właściciela — żywy wpis katalogu 2026-12-16. Rola strażnicza, nie czat ogólny.',
+  },
+  {
+    key: 'llama-prompt-guard-2-86m@groq',
+    family: 'llama',
+    provider: 'groq',
+    model: 'meta-llama/llama-prompt-guard-2-86m',
+    roles: ['safety', 'pii_scan'],
+    license: 'Llama Community License',
+    requiresSecret: 'GROQ_API_KEY',
+    access: 'free',
+    contextTokens: null,
+    costUsdPer1M: null,
+    reserve: true,
+    notes:
+      'Klasyfikator wstrzyknięć promptu (prompt injection / jailbreak) — warstwa strażnicza przed wejściem do modeli, nie model rozmowny. Żywy wpis katalogu Groq 2026-12-16.',
+  },
+  {
+    key: 'llama-prompt-guard-2-22m@groq',
+    family: 'llama',
+    provider: 'groq',
+    model: 'meta-llama/llama-prompt-guard-2-22m',
+    roles: ['safety'],
+    license: 'Llama Community License',
+    requiresSecret: 'GROQ_API_KEY',
+    access: 'free',
+    contextTokens: null,
+    costUsdPer1M: null,
+    reserve: true,
+    notes: 'Mniejszy wariant klasyfikatora wstrzyknięć promptu — rezerwa za 86M, gdy liczy się wyłącznie czas.',
+  },
+  {
+    key: 'whisper-large-v3@groq',
+    family: 'whisper',
+    provider: 'groq',
+    model: 'whisper-large-v3',
+    roles: ['speech_to_text'],
+    license: 'Apache 2.0',
+    requiresSecret: 'GROQ_API_KEY',
+    access: 'free',
+    contextTokens: null,
+    costUsdPer1M: null,
+    notes:
+      'Transkrypcja mowy (pełna jakość) — ścieżka wykonawcza egress transcribeAudio już go niesie (GROQ_STT_MODELS). Żywy wpis katalogu 2026-12-16.',
+  },
+  {
+    key: 'whisper-large-v3-turbo@groq',
+    family: 'whisper',
+    provider: 'groq',
+    model: 'whisper-large-v3-turbo',
+    roles: ['speech_to_text'],
+    license: 'Apache 2.0',
+    requiresSecret: 'GROQ_API_KEY',
+    access: 'free',
+    contextTokens: null,
+    costUsdPer1M: null,
+    notes: 'Transkrypcja mowy (wariant szybki) — pierwszy w kolejce STT egress; HALO i notatki głosowe jadą na nim, gdy jakość v3 nie jest krytyczna.',
+  },
+  {
+    key: 'orpheus-v1-english@groq',
+    family: 'orpheus',
+    provider: 'groq',
+    model: 'canopylabs/orpheus-v1-english',
+    roles: ['text_to_speech'],
+    license: 'Apache 2.0',
+    requiresSecret: 'GROQ_API_KEY',
+    access: 'free',
+    contextTokens: null,
+    costUsdPer1M: null,
+    reserve: true,
+    notes:
+      'Synteza mowy EN (Canopy Labs) — wpis rejestru z rolą; ścieżka TTS przez egress dla Groq nie jest jeszcze podpięta (HALO mówi dziś głosem Google/Zadarma), więc wpis jest rezerwą wykonawczą, nie obietnicą.',
+  },
+  {
+    key: 'orpheus-arabic-saudi@groq',
+    family: 'orpheus',
+    provider: 'groq',
+    model: 'canopylabs/orpheus-arabic-saudi',
+    roles: ['text_to_speech'],
+    license: 'Apache 2.0',
+    requiresSecret: 'GROQ_API_KEY',
+    access: 'free',
+    contextTokens: null,
+    costUsdPer1M: null,
+    reserve: true,
+    notes: 'Synteza mowy AR (wariant saudyjski) — rezerwa językowa TTS, jak wpis angielski.',
+  },
+  {
+    key: 'allam-2-7b@groq',
+    family: 'allam',
+    provider: 'groq',
+    model: 'allam-2-7b',
+    roles: ['translate'],
+    license: 'Apache 2.0',
+    requiresSecret: 'GROQ_API_KEY',
+    access: 'free',
+    contextTokens: 4096,
+    costUsdPer1M: null,
+    reserve: true,
+    notes: 'Model arabski SDAIA (ALLaM) — specjalista językowy AR w rezerwie; mały kontekst (4096), więc wyłącznie krótkie zadania językowe.',
+  },
+  // ---- Workers AI: żywy katalog konta (podłoga i rezerwa) ----
+  {
+    key: 'llama-3.3-70b@workers-ai',
+    family: 'llama',
+    provider: 'workers-ai',
+    model: '@cf/meta/llama-3.3-70b-instruct-fp8-fast',
+    roles: ['mission', 'verify', 'forecast'],
+    license: 'Llama Community License',
+    requiresSecret: null,
+    access: 'free',
+    contextTokens: 131_072,
+    costUsdPer1M: null,
+    notes:
+      'SUPERVISOR piramidy misji od 2026-12-16 (przyrost potwora): najmocniejszy zweryfikowany w żywym katalogu Workers AI generalista; zastępuje wycofanego qwq-32b. Inna rodzina wag niż worker Qwen — weryfikacja krzyżowa z definicji. Bez klucza, jak cała platforma.',
+  },
+  {
+    key: 'gpt-oss-20b@workers-ai',
+    family: 'gpt-oss',
+    provider: 'workers-ai',
+    model: '@cf/openai/gpt-oss-20b',
+    roles: ['chat_fast', 'verify'],
+    license: 'Apache 2.0',
+    requiresSecret: null,
+    access: 'free',
+    contextTokens: 131_072,
+    costUsdPer1M: null,
+    reserve: true,
+    notes: 'Szybki szczebel rodziny gpt-oss na platformie — rezerwa czatu i drobnej weryfikacji bez klucza. Żywy wpis katalogu 2026-12-16.',
+  },
+  {
+    key: 'llama-4-scout@workers-ai',
+    family: 'llama',
+    provider: 'workers-ai',
+    model: '@cf/meta/llama-4-scout-17b-16e-instruct',
+    roles: ['vision', 'chat_quality'],
+    license: 'Llama Community License',
+    requiresSecret: null,
+    access: 'free',
+    contextTokens: 131_072,
+    costUsdPer1M: null,
+    reserve: true,
+    notes: 'Model multimodalny (wizja) na platformie — rezerwa wzrokowa bez klucza. Żywy wpis katalogu 2026-12-16.',
+  },
+  {
+    key: 'llama-3.2-11b-vision@workers-ai',
+    family: 'llama',
+    provider: 'workers-ai',
+    model: '@cf/meta/llama-3.2-11b-vision-instruct',
+    roles: ['vision'],
+    license: 'Llama Community License',
+    requiresSecret: null,
+    access: 'free',
+    contextTokens: 131_072,
+    costUsdPer1M: null,
+    reserve: true,
+    notes: 'Mniejszy model wizyjny platformy — szybkie odczyty obrazów w rezerwie.',
+  },
+  {
+    key: 'llama-guard-3@workers-ai',
+    family: 'llama',
+    provider: 'workers-ai',
+    model: '@cf/meta/llama-guard-3-8b',
+    roles: ['safety'],
+    license: 'Llama Community License',
+    requiresSecret: null,
+    access: 'free',
+    contextTokens: 131_072,
+    costUsdPer1M: null,
+    reserve: true,
+    notes: 'Klasyfikator bezpieczeństwa treści na platformie — strażnik bez klucza, rezerwa za strażnikami NVIDIA/Groq.',
+  },
+  {
+    key: 'qwen2.5-coder-32b@workers-ai',
+    family: 'qwen3',
+    provider: 'workers-ai',
+    model: '@cf/qwen/qwen2.5-coder-32b-instruct',
+    roles: ['code'],
+    license: 'Apache 2.0',
+    requiresSecret: null,
+    access: 'free',
+    contextTokens: 131_072,
+    costUsdPer1M: null,
+    reserve: true,
+    notes: 'Specjalista kodu rodziny Qwen na platformie — rezerwa roli code bez klucza. Żywy wpis katalogu 2026-12-16.',
+  },
+  {
+    key: 'qwen3-embedding@workers-ai',
+    family: 'qwen3',
+    provider: 'workers-ai',
+    model: '@cf/qwen/qwen3-embedding-0.6b',
+    roles: ['embed'],
+    license: 'Apache 2.0',
+    requiresSecret: null,
+    access: 'free',
+    contextTokens: null,
+    costUsdPer1M: null,
+    reserve: true,
+    notes: 'Embeddingi platformy (0.6B) — pierwszy kandydat roli embed, bo bez klucza i z polityką no_train; ścieżka wykonawcza embed w egress do podpięcia, wpis jest wiedzą routingu.',
+  },
+  // ---- NVIDIA: reszta żywego katalogu (33 endpointy) ----
+  // WSZYSTKIE wpisy NVIDIA: warunki API Trial = may_train, tylko
+  // testy, zero danych klientów i osób (zapora routera).
+  {
+    key: 'qwen4-35b@nvidia',
+    family: 'qwen3',
+    provider: 'nvidia',
+    model: 'qwen/qwen4-35b-a3b',
+    roles: ['mission', 'chat_quality'],
+    license: 'Apache 2.0',
+    requiresSecret: 'NVIDIA_API_KEY',
+    access: 'free',
+    contextTokens: null,
+    costUsdPer1M: null,
+    reserve: true,
+    notes:
+      'REZERWA (democja właściciela 2026-12-16): w benchmarku bench-v1 17/25 protokołu (68%) przy treściowym 25/25 — wszystkie straty to dyscyplina formatu. Kopia zapasowa rodziny Qwen na drugim kanale, nie rola główna.',
+  },
+  {
+    key: 'kimi-k3.1-pro@nvidia',
+    family: 'kimi',
+    provider: 'nvidia',
+    model: 'moonshotai/kimi-k3.1-pro',
+    roles: ['agent_long'],
+    license: 'Modified MIT',
+    requiresSecret: 'NVIDIA_API_KEY',
+    access: 'free',
+    contextTokens: null,
+    costUsdPer1M: null,
+    reserve: true,
+    notes:
+      'REZERWA (democja właściciela 2026-12-16): benchmark 16/25 (64%), śr. 39,7 s/zadanie i niestabilny kanał (5/25 wywołań 503/429, naprawa trwała ~18 min). Poza rolami głównymi do czasu retestu na pełnym zestawie 50 zadań.',
+  },
+  {
+    key: 'gemma-3-12b@nvidia',
+    family: 'gemma',
+    provider: 'nvidia',
+    model: 'google/gemma-3-12b-it',
+    roles: ['chat_quality', 'vision'],
+    license: 'Gemma Terms',
+    requiresSecret: 'NVIDIA_API_KEY',
+    access: 'free',
+    contextTokens: null,
+    costUsdPer1M: null,
+    reserve: true,
+    notes: 'Multimodalna Gemma 3 12B — rezerwa jakościowa i wzrokowa rodziny Google na kanale NVIDIA (Trial: tylko testy).',
+  },
+  {
+    key: 'gemma-3-4b@nvidia',
+    family: 'gemma',
+    provider: 'nvidia',
+    model: 'google/gemma-3-4b-it',
+    roles: ['chat_fast'],
+    license: 'Gemma Terms',
+    requiresSecret: 'NVIDIA_API_KEY',
+    access: 'free',
+    contextTokens: null,
+    costUsdPer1M: null,
+    reserve: true,
+    notes: 'Mała Gemma 3 4B — szybka rezerwa czatu na kanale NVIDIA (Trial: tylko testy).',
+  },
+  {
+    key: 'minimax-m3.1-flash@nvidia',
+    family: 'minimax',
+    provider: 'nvidia',
+    model: 'minimaxai/minimax-m3.1-flash',
+    roles: ['chat_fast', 'agent_tools'],
+    license: 'MiniMax Terms',
+    requiresSecret: 'NVIDIA_API_KEY',
+    access: 'free',
+    contextTokens: null,
+    costUsdPer1M: null,
+    reserve: true,
+    notes: 'Szybki model agentowy MiniMax — rezerwa narzędziowa na kanale NVIDIA (Trial: tylko testy).',
+  },
+  {
+    key: 'glm-5.3-flash@nvidia',
+    family: 'glm',
+    provider: 'nvidia',
+    model: 'z-ai/glm-5.3-flash',
+    roles: ['agent_tools', 'chat_fast'],
+    license: 'MIT',
+    requiresSecret: 'NVIDIA_API_KEY',
+    access: 'free',
+    contextTokens: null,
+    costUsdPer1M: null,
+    reserve: true,
+    notes: 'GLM 5.3 Flash na kanale NVIDIA — drugi kanał rodziny GLM obok wpisu OpenRouter (Trial: tylko testy).',
+  },
+  {
+    key: 'step-5-preview@nvidia',
+    family: 'stepfun',
+    provider: 'nvidia',
+    model: 'stepfun-ai/step-5-preview',
+    roles: ['chat_quality'],
+    license: 'StepFun Terms',
+    requiresSecret: 'NVIDIA_API_KEY',
+    access: 'free',
+    contextTokens: null,
+    costUsdPer1M: null,
+    reserve: true,
+    notes: 'Step-5 Preview (StepFun) — rezerwa jakościowa; status preview = pojemność bonusowa, nie fundament.',
+  },
+  {
+    key: 'laguna-xs-2.1@nvidia',
+    family: 'poolside',
+    provider: 'nvidia',
+    model: 'poolside/laguna-xs-2.1',
+    roles: ['code'],
+    license: 'Poolside Terms',
+    requiresSecret: 'NVIDIA_API_KEY',
+    access: 'free',
+    contextTokens: null,
+    costUsdPer1M: null,
+    reserve: true,
+    notes: 'Laguna XS 2.1 (Poolside) — specjalista kodu w rezerwie na kanale NVIDIA.',
+  },
+  {
+    key: 'inkling-2-mini@nvidia',
+    family: 'inkling',
+    provider: 'nvidia',
+    model: 'thinkingmachines/inkling-2-mini',
+    roles: ['chat_fast'],
+    license: 'Thinking Machines Terms',
+    requiresSecret: 'NVIDIA_API_KEY',
+    access: 'free',
+    contextTokens: null,
+    costUsdPer1M: null,
+    reserve: true,
+    notes: 'Inkling 2 Mini — lekka rezerwa czatu na kanale NVIDIA.',
+  },
+  {
+    key: 'inkling-2-small@nvidia',
+    family: 'inkling',
+    provider: 'nvidia',
+    model: 'thinkingmachines/inkling-2-small',
+    roles: ['chat_quality'],
+    license: 'Thinking Machines Terms',
+    requiresSecret: 'NVIDIA_API_KEY',
+    access: 'free',
+    contextTokens: null,
+    costUsdPer1M: null,
+    reserve: true,
+    notes: 'Inkling 2 Small (MoE) — rezerwa jakościowa na kanale NVIDIA.',
+  },
+  {
+    key: 'starcoder2-15b@nvidia',
+    family: 'starcoder',
+    provider: 'nvidia',
+    model: 'bigcode/starcoder2-15b',
+    roles: ['code'],
+    license: 'BigCode OpenRAIL-M',
+    requiresSecret: 'NVIDIA_API_KEY',
+    access: 'free',
+    contextTokens: null,
+    costUsdPer1M: null,
+    reserve: true,
+    notes: 'StarCoder2 15B — klasyczny specjalista uzupełniania kodu w rezerwie.',
+  },
+  {
+    key: 'nemotron-3-nano-omni@nvidia',
+    family: 'nemotron',
+    provider: 'nvidia',
+    model: 'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning',
+    roles: ['vision', 'chat_quality'],
+    license: 'NVIDIA Open Model License',
+    requiresSecret: 'NVIDIA_API_KEY',
+    access: 'free',
+    contextTokens: null,
+    costUsdPer1M: null,
+    reserve: true,
+    notes: 'Nemotron 3 Nano Omni (multimodalny, rozumujący) — rezerwa wzrokowa rodziny Nemotron.',
+  },
+  {
+    key: 'nemotron-3.5-lightning@nvidia',
+    family: 'nemotron',
+    provider: 'nvidia',
+    model: 'nvidia/nemotron-3.5-lightning-30b-a3b',
+    roles: ['chat_fast', 'mission'],
+    license: 'NVIDIA Open Model License',
+    requiresSecret: 'NVIDIA_API_KEY',
+    access: 'free',
+    contextTokens: null,
+    costUsdPer1M: null,
+    reserve: true,
+    notes: 'Nemotron 3.5 Lightning — szybki szczebel rodziny Nemotron; był w liście czatu egress jeszcze przed przyrostem potwora.',
+  },
+  {
+    key: 'nemotron-3.5-bolt@nvidia',
+    family: 'nemotron',
+    provider: 'nvidia',
+    model: 'nvidia/nemotron-3.5-bolt-e4b',
+    roles: ['chat_fast'],
+    license: 'NVIDIA Open Model License',
+    requiresSecret: 'NVIDIA_API_KEY',
+    access: 'free',
+    contextTokens: null,
+    costUsdPer1M: null,
+    reserve: true,
+    notes: 'Nemotron 3.5 Bolt (mały, szybki) — najniższy szczebel rodziny Nemotron w rezerwie.',
+  },
+  {
+    key: 'nemotron-3.5-decision@nvidia',
+    family: 'nemotron',
+    provider: 'nvidia',
+    model: 'nvidia/nemotron-3.5-decision-8b',
+    roles: ['verify'],
+    license: 'NVIDIA Open Model License',
+    requiresSecret: 'NVIDIA_API_KEY',
+    access: 'free',
+    contextTokens: null,
+    costUsdPer1M: null,
+    reserve: true,
+    notes: 'Nemotron 3.5 Decision — model decyzyjny rodziny; rezerwa sędziowska (inna rodzina niż Qwen/gpt-oss z definicji).',
+  },
+  {
+    key: 'ising-calibration@nvidia',
+    family: 'nemotron',
+    provider: 'nvidia',
+    model: 'nvidia/ising-calibration-1.5-31b',
+    roles: ['forecast'],
+    license: 'NVIDIA Open Model License',
+    requiresSecret: 'NVIDIA_API_KEY',
+    access: 'free',
+    contextTokens: null,
+    costUsdPer1M: null,
+    reserve: true,
+    notes: 'Ising Calibration 1.5 — specjalista kalibracji/prognoz rodziny NVIDIA; rezerwa roli forecast zgodna z piramidą kalibracji CF-26.',
+  },
+  {
+    key: 'pplx-decider@nvidia',
+    family: 'perplexity',
+    provider: 'nvidia',
+    model: 'perplexity-ai/pplx-decider-v1.3',
+    roles: ['verify'],
+    license: 'Perplexity Terms',
+    requiresSecret: 'NVIDIA_API_KEY',
+    access: 'free',
+    contextTokens: null,
+    costUsdPer1M: null,
+    reserve: true,
+    notes: 'PPLX Decider (Perplexity) — sędzia-decyzyjny w rezerwie; rodzina obca wszystkim producentom czołówki.',
+  },
+  {
+    key: 'nemotron-3.5-embed-1b@nvidia',
+    family: 'nemotron',
+    provider: 'nvidia',
+    model: 'nvidia/nemotron-3.5-embed-1b',
+    roles: ['embed'],
+    license: 'NVIDIA Open Model License',
+    requiresSecret: 'NVIDIA_API_KEY',
+    access: 'free',
+    contextTokens: null,
+    costUsdPer1M: null,
+    reserve: true,
+    notes: 'Embeddingi Nemotron 3.5 (1B) — specjalista embed; ścieżka wykonawcza embed w egress do podpięcia (wpis = wiedza routingu + polityka Trial).',
+  },
+  {
+    key: 'nemotron-3.5-embed-8b@nvidia',
+    family: 'nemotron',
+    provider: 'nvidia',
+    model: 'nvidia/nemotron-3.5-embed-8b',
+    roles: ['embed'],
+    license: 'NVIDIA Open Model License',
+    requiresSecret: 'NVIDIA_API_KEY',
+    access: 'free',
+    contextTokens: null,
+    costUsdPer1M: null,
+    reserve: true,
+    notes: 'Embeddingi Nemotron 3.5 (8B, mocniejsze) — drugi szczebel embed na kanale NVIDIA.',
+  },
+  {
+    key: 'embed-qa-4@nvidia',
+    family: 'nemotron',
+    provider: 'nvidia',
+    model: 'nvidia/embed-qa-4',
+    roles: ['embed', 'documents'],
+    license: 'NVIDIA Open Model License',
+    requiresSecret: 'NVIDIA_API_KEY',
+    access: 'free',
+    contextTokens: null,
+    costUsdPer1M: null,
+    reserve: true,
+    notes: 'Embed QA 4 — embeddingi pod pytania do dokumentów (RAG dokumentowy) w rezerwie.',
+  },
+  {
+    key: 'nv-embedqa-1b@nvidia',
+    family: 'nemotron',
+    provider: 'nvidia',
+    model: 'nvidia/llama-3.2-nv-embedqa-1b-v1',
+    roles: ['embed', 'documents'],
+    license: 'NVIDIA Open Model License',
+    requiresSecret: 'NVIDIA_API_KEY',
+    access: 'free',
+    contextTokens: null,
+    costUsdPer1M: null,
+    reserve: true,
+    notes: 'NV-EmbedQA 1B (baza Llama 3.2) — lekki embed dokumentowy w rezerwie.',
+  },
+  {
+    key: 'nv-embedqa-mistral-7b@nvidia',
+    family: 'nemotron',
+    provider: 'nvidia',
+    model: 'nvidia/nv-embedqa-mistral-7b-v2',
+    roles: ['embed', 'documents'],
+    license: 'NVIDIA Open Model License',
+    requiresSecret: 'NVIDIA_API_KEY',
+    access: 'free',
+    contextTokens: null,
+    costUsdPer1M: null,
+    reserve: true,
+    notes: 'NV-EmbedQA Mistral 7B v2 — mocniejszy embed dokumentowy w rezerwie.',
+  },
+  {
+    key: 'arctic-embed-l@nvidia',
+    family: 'snowflake',
+    provider: 'nvidia',
+    model: 'snowflake/arctic-embed-l',
+    roles: ['embed'],
+    license: 'Apache 2.0',
+    requiresSecret: 'NVIDIA_API_KEY',
+    access: 'free',
+    contextTokens: null,
+    costUsdPer1M: null,
+    reserve: true,
+    notes: 'Arctic Embed L (Snowflake) — embed z obcej rodziny w rezerwie (dywersyfikacja dostawcy tej samej roli).',
+  },
+  {
+    key: 'riva-translate-4b@nvidia',
+    family: 'riva',
+    provider: 'nvidia',
+    model: 'nvidia/riva-translate-4b-instruct-v2',
+    roles: ['translate'],
+    license: 'NVIDIA Open Model License',
+    requiresSecret: 'NVIDIA_API_KEY',
+    access: 'free',
+    contextTokens: null,
+    costUsdPer1M: null,
+    reserve: true,
+    notes:
+      'Riva Translate 4B — specjalista tłumaczeń działu lokalizacji; tor testowy obok DeepL Free (polityka Trial: tylko testy, bez treści klientów). Ścieżka wykonawcza translate w egress do podpięcia.',
+  },
+  {
+    key: 'nemotron-safety-guard@nvidia',
+    family: 'nemotron',
+    provider: 'nvidia',
+    model: 'nvidia/llama-3.1-nemotron-safety-guard-8b-v3',
+    roles: ['safety'],
+    license: 'NVIDIA Open Model License',
+    requiresSecret: 'NVIDIA_API_KEY',
+    access: 'free',
+    contextTokens: null,
+    costUsdPer1M: null,
+    notes: 'Nemotron Safety Guard 8B v3 — strażnik treści wejścia/wyjścia; pierwszy kandydat roli safety (kanał Trial: treść testowa).',
+  },
+  {
+    key: 'nemoguard-topic-control@nvidia',
+    family: 'nemotron',
+    provider: 'nvidia',
+    model: 'nvidia/llama-3.1-nemoguard-8b-topic-control',
+    roles: ['safety'],
+    license: 'NVIDIA Open Model License',
+    requiresSecret: 'NVIDIA_API_KEY',
+    access: 'free',
+    contextTokens: null,
+    costUsdPer1M: null,
+    reserve: true,
+    notes: 'NeMo Guard Topic Control 8B — kontrola tematu rozmowy (sekretarka HALO nie schodzi z tematu) w rezerwie strażniczej.',
+  },
+  {
+    key: 'gliner2-pii@nvidia',
+    family: 'gliner',
+    provider: 'nvidia',
+    model: 'fastino/gliner2-pii',
+    roles: ['pii_scan'],
+    license: 'Fastino Terms',
+    requiresSecret: 'NVIDIA_API_KEY',
+    access: 'free',
+    contextTokens: null,
+    costUsdPer1M: null,
+    notes:
+      'GLiNER2 PII — wykrywanie danych osobowych w tekście: kandydat do zapory danych (skan przed wysyłką do dostawców may_train). UWAGA uczciwa: sam skan na kanale Trial wysyłałby treść do NVIDIA, więc dla danych prawdziwych skan musi iść torem lokalnym/platformowym — wpis służy testom i ewaluacji skuteczności wykrywania, nie produkcji na danych osób.',
+  },
+  {
+    key: 'nemoretriever-vlm@nvidia',
+    family: 'nemotron',
+    provider: 'nvidia',
+    model: 'nvidia/llama-3.2-nemoretriever-1b-vlm-embed-v1',
+    roles: ['documents', 'embed'],
+    license: 'NVIDIA Open Model License',
+    requiresSecret: 'NVIDIA_API_KEY',
+    access: 'free',
+    contextTokens: null,
+    costUsdPer1M: null,
+    reserve: true,
+    notes: 'NeMo Retriever VLM Embed 1B — embeddingi wizualno-tekstowe dokumentów i skanów w rezerwie dokumentowej.',
+  },
+  {
+    key: 'nemotron-super-vl@nvidia',
+    family: 'nemotron',
+    provider: 'nvidia',
+    model: 'nvidia/nemotron-3.5-super-vl-120b-a12b',
+    roles: ['vision', 'documents'],
+    license: 'NVIDIA Open Model License',
+    requiresSecret: 'NVIDIA_API_KEY',
+    access: 'free',
+    contextTokens: null,
+    costUsdPer1M: null,
+    reserve: true,
+    notes: 'Nemotron 3.5 Super VL 120B — ciężki model wizyjny do dokumentów/skanów w rezerwie (Trial: tylko testy).',
+  },
+  {
+    key: 'nvclip@nvidia',
+    family: 'nemotron',
+    provider: 'nvidia',
+    model: 'nvidia/nvclip',
+    roles: ['vision', 'embed'],
+    license: 'NVIDIA Open Model License',
+    requiresSecret: 'NVIDIA_API_KEY',
+    access: 'free',
+    contextTokens: null,
+    costUsdPer1M: null,
+    reserve: true,
+    notes: 'NVCLIP — dopasowanie obraz↔tekst (klasyfikacja i wyszukiwanie wizualne) w rezerwie.',
+  },
+  {
+    key: 'cosmos-reason2@nvidia',
+    family: 'cosmos',
+    provider: 'nvidia',
+    model: 'nvidia/cosmos-reason2-8b',
+    roles: ['vision'],
+    license: 'NVIDIA Open Model License',
+    requiresSecret: 'NVIDIA_API_KEY',
+    access: 'free',
+    contextTokens: null,
+    costUsdPer1M: null,
+    notes: 'Cosmos Reason 2 8B — rozumowanie wizyjne (świat fizyczny, wideo) — pierwszy kandydat roli vision na kanale NVIDIA (Trial: tylko testy).',
+  },
+  {
+    key: 'ai-synthetic-video-detector@nvidia',
+    family: 'nemotron',
+    provider: 'nvidia',
+    model: 'nvidia/ai-synthetic-video-detector',
+    roles: ['video_check'],
+    license: 'NVIDIA Open Model License',
+    requiresSecret: 'NVIDIA_API_KEY',
+    access: 'free',
+    contextTokens: null,
+    costUsdPer1M: null,
+    reserve: true,
+    notes: 'Detektor syntetycznego wideo (deepfake) — specjalista weryfikacji wideo w rezerwie; rola niszowa, wpis kompletności katalogu.',
+  },
 ];
 
 const ENTRY_BY_KEY = new Map(MODEL_COLLECTIVE.map((e) => [e.key, e]));
@@ -257,6 +1072,23 @@ export function familyOfModel(provider: string, model: string): ModelFamily | nu
   if (id.includes('deepseek')) return 'deepseek';
   if (id.includes('glm')) return 'glm';
   if (id.includes('kimi')) return 'kimi';
+  if (id.includes('nemotron')) return 'nemotron';
+  if (id.includes('gemini')) return 'gemini';
+  if (id.includes('gemma')) return 'gemma';
+  if (id.includes('llama')) return 'llama';
+  if (id.includes('minimax')) return 'minimax';
+  if (id.includes('starcoder')) return 'starcoder';
+  if (id.includes('whisper')) return 'whisper';
+  if (id.includes('orpheus')) return 'orpheus';
+  if (id.includes('inkling')) return 'inkling';
+  if (id.includes('laguna')) return 'poolside';
+  if (id.includes('step-')) return 'stepfun';
+  if (id.includes('arctic')) return 'snowflake';
+  if (id.includes('pplx')) return 'perplexity';
+  if (id.includes('allam')) return 'allam';
+  if (id.includes('gliner')) return 'gliner';
+  if (id.includes('cosmos')) return 'cosmos';
+  if (id.includes('riva')) return 'riva';
   return null;
 }
 
@@ -266,14 +1098,34 @@ export function familyOfModel(provider: string, model: string): ModelFamily | nu
  * calibration. Every list ends at the foundation or the platform
  * reserve, so a plan always contains the emergency floor. */
 export const ROLE_TABLE: Record<ModelTaskType, readonly string[]> = {
-  chat_fast: ['gpt-oss-120b@groq', 'gpt-oss-20b@groq', BASE_MODEL_KEY, 'gpt-oss-120b@workers-ai'],
-  chat_quality: ['qwen3-32b@groq', 'qwen3-32b@openrouter', 'gpt-oss-120b@groq', 'gpt-oss-120b@workers-ai', BASE_MODEL_KEY],
-  mission: [BASE_MODEL_KEY, 'qwq-32b@workers-ai', 'gpt-oss-120b@workers-ai', 'qwen3-32b@groq', 'qwen3-235b@openrouter', 'deepseek-r1@openrouter', 'glm-4.5-air@openrouter'],
-  verify: ['gpt-oss-120b@workers-ai', 'gpt-oss-120b@groq', 'qwen3-235b@openrouter', 'qwq-32b@workers-ai', BASE_MODEL_KEY],
-  forecast: [BASE_MODEL_KEY, 'qwq-32b@workers-ai', 'qwen3-235b@openrouter', 'deepseek-r1@openrouter', 'qwen3-32b@openrouter', 'gpt-oss-120b@workers-ai'],
-  code: ['qwen3-32b@groq', 'qwq-32b@workers-ai', 'qwen3-235b@openrouter', BASE_MODEL_KEY],
-  agent_tools: ['glm-4.5-air@openrouter', 'kimi-k2@openrouter', 'qwen3-32b@groq', BASE_MODEL_KEY],
-  agent_long: ['kimi-k2@openrouter', 'glm-4.5-air@openrouter', 'qwen3-235b@openrouter', BASE_MODEL_KEY],
+  // Układ właściciela 2026-12-16 po teście porównawczym bench-v1:
+  // podstawa darmowa = Qwen3.8-27B (Groq, 25/25), worker szybki =
+  // gpt-oss-120b (Groq, 88%, 1,3 s), supervisor i zadania trudne =
+  // Nemotron 3 Ultra (92%, wolny — poziom nadzoru, nie każdego
+  // kroku), sędzia = zawsze inna rodzina niż producent (router
+  // wymusza to w planModelRoute; kolejność poniżej stawia
+  // Nemotrona przed producentami Qwen/gpt-oss, a gpt-oss przed
+  // producentami NVIDIA). Podłoga Workers AI zamyka każdą listę.
+  chat_fast: ['gpt-oss-120b@groq', 'qwen3.8-27b@groq', 'gpt-oss-20b@groq', 'gemini-3.8-flash@gemini', BASE_MODEL_KEY, 'gpt-oss-120b@workers-ai'],
+  chat_quality: ['qwen3.8-27b@groq', 'nemotron-3-ultra@nvidia', 'gpt-oss-120b@groq', 'gemini-3.8-flash@gemini', 'qwen3-32b@openrouter', 'gpt-oss-120b@workers-ai', BASE_MODEL_KEY],
+  mission: ['qwen3.8-27b@groq', 'nemotron-3-ultra@nvidia', BASE_MODEL_KEY, 'gpt-oss-120b@groq', 'llama-3.3-70b@workers-ai', 'gpt-oss-120b@workers-ai', 'qwen3-235b@openrouter', 'deepseek-r1@openrouter', 'glm-4.5-air@openrouter'],
+  verify: ['gemini-4-hydrogen@gemini', 'nemotron-3-ultra@nvidia', 'gpt-oss-120b@groq', 'gpt-oss-120b@workers-ai', 'qwen3-235b@openrouter', 'llama-3.3-70b@workers-ai', BASE_MODEL_KEY],
+  forecast: ['gemini-4-hydrogen@gemini', 'nemotron-3-ultra@nvidia', 'qwen3.8-27b@groq', BASE_MODEL_KEY, 'llama-3.3-70b@workers-ai', 'qwen3-235b@openrouter', 'deepseek-r1@openrouter', 'qwen3-32b@openrouter', 'gpt-oss-120b@workers-ai'],
+  code: ['gemini-4-hydrogen@gemini', 'qwen3.8-27b@groq', 'nemotron-3-ultra@nvidia', 'gpt-oss-120b@groq', 'qwen3-235b@openrouter', BASE_MODEL_KEY],
+  agent_tools: ['qwen3.8-27b@groq', 'gemini-4-hydrogen@gemini', 'nemotron-3-ultra@nvidia', 'glm-4.5-air@openrouter', 'kimi-k2@openrouter', 'gpt-oss-120b@groq', BASE_MODEL_KEY],
+  agent_long: ['gemini-4-hydrogen@gemini', 'nemotron-3-ultra@nvidia', 'kimi-k2@openrouter', 'glm-4.5-air@openrouter', 'qwen3-235b@openrouter', 'qwen3.8-27b@groq', BASE_MODEL_KEY],
+  // Specjaliści (przyrost potwora): role wąskie, modele dobrane
+  // do zadania, nie „do wszystkiego". Wpisy rezerwowe stoją za
+  // pierwszym kandydatem albo poza listą (sam wpis w rejestrze).
+  embed: ['qwen3-embedding@workers-ai', 'nemotron-3.5-embed-1b@nvidia', 'nemotron-3.5-embed-8b@nvidia', 'arctic-embed-l@nvidia'],
+  translate: ['riva-translate-4b@nvidia', 'qwen3.8-27b@groq', BASE_MODEL_KEY],
+  safety: ['nemotron-safety-guard@nvidia', 'gpt-oss-safeguard-20b@groq', 'llama-guard-3@workers-ai', 'llama-prompt-guard-2-86m@groq'],
+  pii_scan: ['gliner2-pii@nvidia', 'llama-prompt-guard-2-86m@groq'],
+  vision: ['cosmos-reason2@nvidia', 'nemotron-super-vl@nvidia', 'llama-4-scout@workers-ai', 'llama-3.2-11b-vision@workers-ai'],
+  documents: ['nemotron-super-vl@nvidia', 'embed-qa-4@nvidia', 'nv-embedqa-mistral-7b@nvidia', 'nemoretriever-vlm@nvidia'],
+  speech_to_text: ['whisper-large-v3-turbo@groq', 'whisper-large-v3@groq'],
+  text_to_speech: ['orpheus-v1-english@groq', 'orpheus-arabic-saudi@groq'],
+  video_check: ['ai-synthetic-video-detector@nvidia', 'cosmos-reason2@nvidia'],
 };
 
 // ------------------------------------------------------------ configuration
@@ -288,6 +1140,7 @@ export function entryConfigured(env: Env, entry: CollectiveModelEntry): boolean 
   if (entry.provider === 'workers-ai') return Boolean(env.AI);
   if (entry.requiresSecret === 'GROQ_API_KEY') return Boolean(env.GROQ_API_KEY);
   if (entry.requiresSecret === 'OPENROUTER_API_KEY') return Boolean(env.OPENROUTER_API_KEY);
+  if (entry.requiresSecret === 'NVIDIA_API_KEY') return Boolean(env.NVIDIA_API_KEY);
   return false;
 }
 
@@ -304,7 +1157,7 @@ export function entryStatus(env: Env, entry: CollectiveModelEntry): CollectiveEn
 export function modelCollectiveStatus(env: Env): {
   base: { key: string; provider: string; model: string; family: ModelFamily; status: CollectiveEntryStatus };
   emergency_mode_capable: boolean;
-  entries: { key: string; provider: string; model: string; family: ModelFamily; roles: readonly ModelTaskType[]; license: string; access: 'free' | 'paid'; disabled_reason: string | null; status: CollectiveEntryStatus }[];
+  entries: { key: string; provider: string; model: string; family: ModelFamily; roles: readonly ModelTaskType[]; license: string; access: 'free' | 'paid'; training_policy: TrainingPolicy; disabled_reason: string | null; status: CollectiveEntryStatus }[];
 } {
   const base = collectiveEntry(BASE_MODEL_KEY)!;
   const entries = MODEL_COLLECTIVE.map((e) => ({
@@ -315,6 +1168,7 @@ export function modelCollectiveStatus(env: Env): {
     roles: e.roles,
     license: e.license,
     access: e.access,
+    training_policy: trainingPolicyOf(e),
     disabled_reason: e.access === 'paid' ? (e.disabledReason ?? FREE_ONLY_RULE) : null,
     status: entryStatus(env, e),
   }));
@@ -568,6 +1422,10 @@ export interface RouteCandidate {
   demoted_in_domain: boolean;
   domain_failures: number;
   capital: number | null;
+  /** Zapora danych: the provider's training policy, and whether
+   * it bars this candidate from serving the plan's data class. */
+  training_policy: TrainingPolicy;
+  firewall_blocked: boolean;
   reasons: string[];
 }
 
@@ -611,6 +1469,12 @@ export async function planModelRoute(
     taskType: ModelTaskType;
     producerModel?: { provider: string; model: string };
     plane?: 'mission' | 'any';
+    /** The class of data this task would send to the model.
+     * Anything above 'public' may only ride a no_train route
+     * (zapora danych przed treningiem, właściciel 2026-12-16).
+     * Absent = 'public' (the historical behaviour for callers
+     * that carry no client or people data). */
+    dataClass?: 'public' | 'confidential' | 'people';
   },
 ): Promise<ModelRoutePlan> {
   const taskType = input.taskType;
@@ -695,11 +1559,19 @@ export async function planModelRoute(
     degradationReasons.push(`failure_memory: model podstawowy dla zadania zdegradowany w domenie '${taskType}'`);
   }
 
+  const dataClass = input.dataClass ?? 'public';
   const candidates: RouteCandidate[] = working.map((w) => {
     const count = failures.get(`${w.entry.provider}/${w.entry.model}`) ?? 0;
     const configured = entryConfigured(env, w.entry);
+    const policy = trainingPolicyOf(w.entry);
+    const blocked = firewallBlocks(w.entry, dataClass);
     if (w.entry.access === 'paid') note(w.entry.key, `disabled: ${w.entry.disabledReason ?? FREE_ONLY_RULE} — wpis płatny wyłączony z wykonania`);
     else if (!configured) note(w.entry.key, 'unconfigured: brak sekretu/bindingu — pomijany w wykonaniu');
+    if (blocked) {
+      note(w.entry.key, `data_firewall: polityka treningu dostawcy '${policy}' — dane klasy '${dataClass}' nigdy na trasę, która może trenować (tylko testy, zero danych klientów i osób)`);
+    } else if (policy !== 'no_train' && dataClass === 'public') {
+      note(w.entry.key, `data_firewall: polityka treningu '${policy}' — trasa dopuszczona tylko dla danych publicznych i testów`);
+    }
     if (w.entry.base) note(w.entry.key, 'foundation: podłoga awaryjna rodziny (Workers AI, bez klucza)');
     return {
       key: w.entry.key,
@@ -710,11 +1582,16 @@ export async function planModelRoute(
       demoted_in_domain: demotedKeys.has(w.entry.key),
       domain_failures: count,
       capital: w.capital,
+      training_policy: policy,
+      firewall_blocked: blocked,
       reasons: reasons.get(w.entry.key) ?? [],
     };
   });
 
-  const serving = candidates.find((c) => c.configured) ?? null;
+  const serving = candidates.find((c) => c.configured && !c.firewall_blocked) ?? null;
+  if (dataClass !== 'public' && candidates.some((c) => c.firewall_blocked)) {
+    degradationReasons.push(`data_firewall: trasy may_train/unknown wykluczone dla danych klasy '${dataClass}'`);
+  }
   if (serving && primaryKey && serving.key !== primaryKey && !degradationReasons.some((r) => r.startsWith('cross_verification'))) {
     const primary = candidates.find((c) => c.key === primaryKey);
     if (primary && !primary.configured) degradationReasons.push(`primary_unconfigured: ${primaryKey} niedostępny — ruch schodzi drabinką do ${serving.key}`);

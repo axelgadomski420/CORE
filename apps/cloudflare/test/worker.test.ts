@@ -3523,7 +3523,7 @@ describe('CF audit (whole edition)', () => {
       const freshDb = await fresh.getD1Database('DB');
       const migrationsDir = join(appDir, 'migrations');
       const files = readdirSync(migrationsDir).filter((f) => f.endsWith('.sql')).sort();
-      expect(files.length).toBe(31); // CF-15 added 0015, CF-16 added 0016, CF-10 added 0017-0019, CF-17 added 0020, CF-18 added 0021, CF-19 added 0022, CF-20 added 0023 (stripe_events), CF-21 added 0024 (ecosystem), CF-23 added 0025 (test plan), CF-22 added 0026 (applink tokens), CF-24 added 0027 (strategies + forecasts + context cache), CF-25 added 0028 (intent_requests), CF-26 added 0029 (model_forecasts), UI-UNIF added 0030 (user_theme_prefs), CF-27 added 0031 (failsafe: circuit_breakers, brain_mode_events, app_outbox, chat_response_cache)
+      expect(files.length).toBe(33); // CF-15 added 0015, CF-16 added 0016, CF-10 added 0017-0019, CF-17 added 0020, CF-18 added 0021, CF-19 added 0022, CF-20 added 0023 (stripe_events), CF-21 added 0024 (ecosystem), CF-23 added 0025 (test plan), CF-22 added 0026 (applink tokens), CF-24 added 0027 (strategies + forecasts + context cache), CF-25 added 0028 (intent_requests), CF-26 added 0029 (model_forecasts), UI-UNIF added 0030 (user_theme_prefs), CF-27 added 0031 (failsafe: circuit_breakers, brain_mode_events, app_outbox, chat_response_cache), PIRAMIDA added 0032 (error_guardians), POTWÓR added 0033 (free_quota windows+state)
       for (const file of files) {
         for (const statement of splitSqlStatements(readFileSync(join(migrationsDir, file), 'utf8'))) {
           await freshDb.prepare(statement).run();
@@ -3723,13 +3723,13 @@ describe('agent pyramid CF-7', () => {
     const steps = await loadSteps(db, mission.id);
     const research = steps.find((s) => s.step_key === 'research')!;
     const output = JSON.parse(research.output!) as Record<string, unknown>;
-    expect(output['model']).toBe('@cf/qwen/qwen3-30b-a3b-fp8');
+    expect(output['model']).toBe('@cf/qwen/qwen3.8-27b');
     expect(output['tier']).toBe('worker');
     const verification = output['verification'] as Record<string, unknown>;
     expect(verification['method']).toBe('model');
     expect(verification['verifier_tier']).toBe('supervisor'); // strictly above the worker producer
     expect(verification['verdict']).toBe('pass');
-    expect(research.model_id).toBe('@cf/qwen/qwen3-30b-a3b-fp8');
+    expect(research.model_id).toBe('@cf/qwen/qwen3.8-27b');
 
     const calls = await modelCallsFor(mission.id);
     expect(calls.filter((c) => c['status'] === 'ok')).toHaveLength(2); // producer + verifier
@@ -3766,7 +3766,7 @@ describe('agent pyramid CF-7', () => {
     expect((output['verification'] as Record<string, unknown>)['verdict']).toBe('fail');
     expect(output['escalated_after_rejection']).toBe(true);
     expect(output['tier']).toBe('supervisor');
-    expect(output['model']).toBe('@cf/qwen/qwq-32b');
+    expect(output['model']).toBe('@cf/meta/llama-3.3-70b-instruct-fp8-fast');
     const failure = await db
       .prepare("SELECT id FROM failures WHERE org_id = 'org-a' AND error_class = 'validation_rejected' LIMIT 1")
       .first<{ id: string }>();
@@ -4849,7 +4849,7 @@ describe('CORE CF-11 (talking assistant in the CF edition)', () => {
     expect(turn.status).toBe(200);
     expect(turn.body['status']).toBe('completed');
     expect(turn.body['provider']).toBe('groq');
-    expect(turn.body['model']).toBe('llama-3.3-70b-versatile');
+    expect(turn.body['model']).toBe('openai/gpt-oss-120b');
     expect(turn.body['reply']).toBe('groq-fixture-reply');
     expect(groqChatCount).toBe(groqBefore + 1);
     // The API key reached ONLY the registered Groq host, injected by
@@ -4930,7 +4930,8 @@ describe('CORE CF-11 (talking assistant in the CF edition)', () => {
     // NVIDIA: the registered free catalog models, Nemotron first.
     expect(CHAT_MODELS.nvidia).toBe('nvidia/nemotron-3-ultra-550b-a55b');
     expect(NVIDIA_CHAT_MODELS).toContain('nvidia/nemotron-3-ultra-550b-a55b');
-    expect(NVIDIA_CHAT_MODELS).toContain('meta/muse-glimmer-30b');
+    expect(NVIDIA_CHAT_MODELS).toContain('qwen/qwen4-35b-a3b');
+    expect(NVIDIA_CHAT_MODELS).not.toContain('meta/muse-glimmer-30b');
   });
 
   it('nvidia free endpoint serves the turn when Groq and Mistral are rate-limited and Workers AI is unconfigured', async () => {
@@ -6643,12 +6644,12 @@ describe('CORE CF-17 (llmOptimizer: pools, run guard, telemetry, admin view)', (
   const today = new Date().toISOString().slice(0, 10);
 
   it('pool config: free entries cost 0 but carry list-price value; paid entries are priced; the sanitizer strips secrets', () => {
-    const free = poolEntry('groq', 'llama-3.3-70b-versatile', 'free');
+    const free = poolEntry('groq', 'openai/gpt-oss-120b', 'free');
     expect(free).not.toBeNull();
-    expect(optimizerEstimate(free, 1_000_000, 1_000_000)).toBeCloseTo(1.38, 5);
-    const paid = poolEntry('gemini', 'gemini-2.5-flash-lite', 'paid');
+    expect(optimizerEstimate(free, 1_000_000, 1_000_000)).toBeCloseTo(0.75, 5);
+    const paid = poolEntry('gemini', 'gemini-3.6-flash', 'paid');
     expect(paid?.paidFallback).toBe(true);
-    expect(optimizerEstimate(paid, 1_000_000, 0)).toBeCloseTo(0.1, 6);
+    expect(optimizerEstimate(paid, 1_000_000, 0)).toBeCloseTo(1.5, 6);
     const dirty = 'HTTP 401 Bearer abc.def-123 api_key=supersecret nvapi-xyz123 tail';
     const clean = sanitizeErrorMessage(dirty);
     expect(clean).not.toContain('abc.def-123');
@@ -6686,7 +6687,7 @@ describe('CORE CF-17 (llmOptimizer: pools, run guard, telemetry, admin view)', (
     await recordUsage(db, {
       organizationId: 'org-opt',
       provider: 'gemini',
-      model: 'gemini-2.5-flash-lite',
+      model: 'gemini-3.6-flash',
       billingType: 'paid',
       agentName: 'unit-test',
       inputTokens: 1_000_000,
@@ -6697,7 +6698,7 @@ describe('CORE CF-17 (llmOptimizer: pools, run guard, telemetry, admin view)', (
       .prepare("SELECT * FROM llm_usage_daily WHERE organization_id = 'org-opt' AND provider = 'gemini' AND billing_type = 'paid' AND day = ?")
       .bind(today)
       .first<{ est_cost_usd: number }>();
-    expect(paidDaily?.est_cost_usd).toBeCloseTo(0.1, 6);
+    expect(paidDaily?.est_cost_usd).toBeCloseTo(1.5, 6);
   });
 
   it('run guard: a run stops at maxStepsPerRun, the stop persists, and later checks stay stopped', async () => {
@@ -6720,7 +6721,7 @@ describe('CORE CF-17 (llmOptimizer: pools, run guard, telemetry, admin view)', (
     await db
       .prepare(
         `INSERT INTO llm_usage_daily (organization_id, day, provider, model, billing_type, calls, ok_calls, error_calls, input_tokens, output_tokens, est_cost_usd, est_value_usd)
-         VALUES ('org-opt', ?, 'groq', 'llama-3.3-70b-versatile', 'free', 950, 950, 0, 0, 0, 0, 0)
+         VALUES ('org-opt', ?, 'groq', 'openai/gpt-oss-120b', 'free', 950, 950, 0, 0, 0, 0, 0)
          ON CONFLICT (organization_id, day, provider, model, billing_type) DO UPDATE SET calls = 950`,
       )
       .bind(today)
@@ -6779,12 +6780,12 @@ describe('CORE CF-17 (llmOptimizer: pools, run guard, telemetry, admin view)', (
     expect(planOff.skip.get('mistral')).toBe('cooldown');
     expect(planOff.paid).toBeNull();
     const planOn = await planChatRoute(db, 'org-opt2', envOpt({ LLM_PAID_FALLBACK_ENABLED: '1' }));
-    expect(planOn.paid?.model).toBe('gemini-2.5-flash-lite');
+    expect(planOn.paid?.model).toBe('gemini-3.6-flash');
     // Exhaust the monthly paid budget for org-opt2 -> no candidate.
     await db
       .prepare(
         `INSERT INTO llm_usage_daily (organization_id, day, provider, model, billing_type, calls, ok_calls, error_calls, input_tokens, output_tokens, est_cost_usd, est_value_usd)
-         VALUES ('org-opt2', ?, 'gemini', 'gemini-2.5-flash-lite', 'paid', 5, 5, 0, 0, 0, 10.5, 0)`,
+         VALUES ('org-opt2', ?, 'gemini', 'gemini-3.6-flash', 'paid', 5, 5, 0, 0, 0, 10.5, 0)`,
       )
       .bind(today)
       .run();
@@ -6802,7 +6803,7 @@ describe('CORE CF-17 (llmOptimizer: pools, run guard, telemetry, admin view)', (
     expect(groq?.status).toBe('critical');
     const costs = res.body['costs'] as { today: { free: { calls: number }; paid: { costUsd: number } }; paid_budget: { enabled: boolean; monthly_limit_usd: number } };
     expect(costs.today.free.calls).toBeGreaterThanOrEqual(1);
-    expect(costs.today.paid.costUsd).toBeCloseTo(0.1, 6);
+    expect(costs.today.paid.costUsd).toBeCloseTo(1.5, 6);
     expect(costs.paid_budget.enabled).toBe(false);
     expect(costs.paid_budget.monthly_limit_usd).toBe(10);
     const agents = res.body['agents'] as { activity: { agent_name: string }[]; stopped_runs: { run_id: string }[] };
