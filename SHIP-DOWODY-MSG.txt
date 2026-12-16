@@ -1,0 +1,60 @@
+CORE — integracje dowodowe Tavily + Firecrawl: krok EVIDENCE misji i pakiety dowodów z cytowaniami (DOWODY)
+
+Zakres przyrostu (polecenie właściciela 2026-12-16 „dodać API w workflow
+CORE"; zastosowanie na drzewo główne po aktywacji Karty Wolnej Ręki
+2026-12-16, gdy przyczyna wstrzymania — prace 0.34.0 w tym samym drzewie —
+już zniknęła, a audyt potwierdził 0.34.1 na żywo):
+
+1. Rejestr integracji — migracja 0035_evidence_integrations.sql dokłada dwa
+   presety CF-12: evidence_tavily (narzędzie evidence_search, POST
+   https://api.tavily.com/search) i evidence_firecrawl (narzędzie
+   evidence_extract, POST https://api.firecrawl.dev/v2/scrape — wyłącznie
+   v2, bo v1 zwraca HTTP 410). Endpointy są stałe, więc szablon niesie je w
+   config_json, a aktywacja (src/presets.ts) bierze endpoint z config, gdy
+   właściciel nie poda własnego — właściciel podaje tylko NAZWĘ sekretu.
+   Żadnych nowych bytów ani nowych ścieżek sieciowych: wywołania idą
+   istniejącą bramką egress (audyt przed połączeniem, Bearer z nazwanego
+   sekretu Workera, breaker CF-27 per integracja), a odpowiedzi są
+   kształtowane w executorze (src/core.ts + kształtowanie w
+   src/presets.ts) do formy cytowań w księdze core_tool_calls.
+
+2. Krok misji EVIDENCE — nowy wbudowany krok w silniku (src/missions.ts) +
+   moduł src/evidence.ts (gatherEvidence): zapytanie → wyniki Tavily →
+   opcjonalna ekstrakcja Firecrawl dla top źródeł → pakiet dowodów z
+   cytowaniami [n] tytuł — URL jako output kroku (VERIFY liczy go jako
+   dowód typu source, REPORT i kroki modelowe czytają go jako kontekst).
+   Szablon misji evidence-brief v1 (plan → evidence → verify → report)
+   dołożony w tej samej migracji. Zadania Brain korzystają z tych samych
+   integracji przez istniejący mechanizm function-calling.
+
+3. Degradacja uczciwa: brak integracji / aktywacja bez sekretu / brak
+   sekretu Workera / otwarty breaker / wyczerpany limit → pakiet z
+   degraded: true i nazwaną listą missing/errors; misja idzie dalej bez
+   źródeł, nic nie jest fabrykowane, błąd dostawcy nigdy nie zabija
+   zadania.
+
+4. Limity i bezpieczeństwo: kapy free tierów (Tavily 1 000 kredytów/mies.
+   — basic 1, advanced 2; Firecrawl 1 000/mies. — 1 za scrape) liczone
+   deterministycznie z księgi core_tool_calls, kap z config preseta;
+   przekroczenie = pominięcie wywołania i degradacja
+   free_quota_exhausted. Strażnik zapytań screenEvidenceQuery: Tavily
+   przechowuje zapytania i może na nich trenować, więc zapytanie z
+   wzorcem e-maila albo ciągiem 9+ cyfr (PESEL/telefon) jest blokowane, a
+   jego treść nigdy nie trafia do żadnego outputu. Kluczy z sejfu Muse
+   nie użyto — Worker ich nie widzi.
+
+Weryfikacja: nowe test/evidence.test.ts (lokalny serwer fixture HTTP,
+prawdziwe D1 z Miniflare, wszystkie migracje) — presety i szablon,
+unconfigured bez nazwy sekretu, degradacja bez sekretu Workera, pakiet z
+cytowaniami i ekstrakcją, strażnik danych osobowych, kap kredytów,
+breaker po 5× HTTP 500, misja evidence-brief done w obu wariantach.
+Pełna suita i typecheck przed shipem; po deployu weryfikacja na żywo:
+healthz oraz presety evidence_* widoczne jako unconfigured.
+
+Ograniczenia uczciwie: aktywacja wymaga sekretów Workera TAVILY_API_KEY
+i FIRECRAWL_API_KEY, które właściciel wklei w panelu Cloudflare podczas
+sesji dostępu (sejf Muse jest jednokierunkowy) — do tego czasu
+integracje zgłaszają się jako unconfigured, a kroki EVIDENCE degradują
+się uczciwie, bez udawanych wyników. Historia przyrostu: zbudowany i
+przetestowany w kopii roboczej core-dowody-work (suita kopii 351/351),
+zastosowany jako zweryfikowany patch po zwolnieniu drzewa głównego.

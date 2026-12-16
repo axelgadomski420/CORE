@@ -100,7 +100,24 @@ export async function activatePreset(
   const db = env.DB;
   const preset = await db.prepare('SELECT * FROM core_presets WHERE preset_key = ?').bind(presetKey).first<CorePresetRow>();
   if (!preset) throw new HttpError(404, 'not_found', `Preset '${presetKey}' does not exist`);
-  const endpointUrl = typeof body['endpoint_url'] === 'string' && body['endpoint_url'].length > 0 ? body['endpoint_url'] : null;
+  // DOWODY presets: the endpoint of a fixed-endpoint service
+  // (Tavily / Firecrawl) is data of the template — config_json
+  // carries `endpoint_url` and activation falls back to it when
+  // the owner does not supply their own. Owner-supplied values
+  // still win and are validated exactly as before.
+  const presetConfig = (() => {
+    try {
+      return JSON.parse(preset.config_json) as Record<string, unknown>;
+    } catch {
+      return {} as Record<string, unknown>;
+    }
+  })();
+  const endpointUrl =
+    typeof body['endpoint_url'] === 'string' && body['endpoint_url'].length > 0
+      ? body['endpoint_url']
+      : typeof presetConfig['endpoint_url'] === 'string' && (presetConfig['endpoint_url'] as string).length > 0
+        ? (presetConfig['endpoint_url'] as string)
+        : null;
   if (endpointUrl) {
     let parsed: URL;
     try {
@@ -255,6 +272,70 @@ export function parseIcsEvents(text: string, limit = 50): IcsEvent[] {
   }
   events.sort((a, b) => String(a.starts_at ?? '').localeCompare(String(b.starts_at ?? '')));
   return events.slice(0, limit);
+}
+
+// ------------------------------------------------------------ evidence response shaping (DOWODY presets)
+/** Shape a Tavily search response into the evidence excerpt the
+ * tool-call ledger stores: citations first (title + URL + score),
+ * then a short content excerpt per source. The full provider
+ * response is NOT stored — the ledger excerpt is capped at 2 000
+ * chars by the executor, so this shaping spends that budget on
+ * provenance, not on raw JSON noise. Returns null when the body
+ * is not the expected JSON shape (the executor then keeps the
+ * raw excerpt — shaping never invents structure). */
+export function shapeTavilySearchResult(text: string): string | null {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    return null;
+  }
+  if (!parsed || typeof parsed !== 'object') return null;
+  const body = parsed as Record<string, unknown>;
+  const results = Array.isArray(body['results']) ? body['results'] : [];
+  const sources = results.slice(0, 5).map((r) => {
+    const row = (r ?? {}) as Record<string, unknown>;
+    return {
+      title: typeof row['title'] === 'string' ? row['title'].slice(0, 160) : '',
+      url: typeof row['url'] === 'string' ? row['url'] : '',
+      score: typeof row['score'] === 'number' ? row['score'] : null,
+      excerpt: typeof row['content'] === 'string' ? row['content'].slice(0, 220) : '',
+    };
+  });
+  const shaped: Record<string, unknown> = {
+    format: 'evidence_search',
+    provider: 'tavily',
+    query: typeof body['query'] === 'string' ? body['query'] : null,
+    sources,
+  };
+  if (typeof body['answer'] === 'string' && body['answer']) shaped['answer'] = body['answer'].slice(0, 400);
+  return JSON.stringify(shaped);
+}
+
+/** Shape a Firecrawl v2 scrape response into the evidence
+ * excerpt: the page URL/title plus the head of the extracted
+ * markdown. Returns null on an unexpected shape (see above). */
+export function shapeFirecrawlScrapeResult(text: string): string | null {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    return null;
+  }
+  if (!parsed || typeof parsed !== 'object') return null;
+  const body = parsed as Record<string, unknown>;
+  if (body['success'] === false) return null;
+  const data = (body['data'] ?? {}) as Record<string, unknown>;
+  const metadata = (data['metadata'] ?? {}) as Record<string, unknown>;
+  const markdown = typeof data['markdown'] === 'string' ? data['markdown'] : '';
+  if (!markdown) return null;
+  return JSON.stringify({
+    format: 'evidence_extract',
+    provider: 'firecrawl',
+    url: typeof metadata['sourceURL'] === 'string' ? metadata['sourceURL'] : typeof metadata['url'] === 'string' ? metadata['url'] : null,
+    title: typeof metadata['title'] === 'string' ? metadata['title'].slice(0, 160) : null,
+    markdown_excerpt: markdown.slice(0, 1400),
+  });
 }
 
 // ------------------------------------------------------------ CRM field mapping

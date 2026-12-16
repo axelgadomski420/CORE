@@ -874,3 +874,60 @@ sequentially reused pool; at monthly billing every test loses
   `prefers-reduced-motion` = static). The 3-step mini guide
   ("wybierasz numer → zatwierdzasz zakup → numer działa") sits in
   the purchase flow (Potwierdzenia + the test card) and in Pomoc.
+
+## Evidence integrations — Tavily + Firecrawl (DOWODY)
+
+Owner directive 2026-12-16: „dodać API w workflow CORE".
+Migration `0035_evidence_integrations.sql`. No version bump in
+this increment (it lands on top of the in-flight 0.34.0 tree).
+
+- **Registry presets, not new entities**: `evidence_tavily`
+  (tool `evidence_search`, POST `https://api.tavily.com/search`)
+  and `evidence_firecrawl` (tool `evidence_extract`, POST
+  `https://api.firecrawl.dev/v2/scrape` — API v2 only; v1 was
+  retired by the provider and answers HTTP 410). Both are
+  ordinary CF-12 presets: they ride the existing egress gateway
+  (audit-first, Bearer from the named Worker secret, CF-27
+  circuit breaker per integration) and the tool-call ledger.
+  Their endpoints are fixed, so the template carries
+  `endpoint_url` in `config_json` and activation falls back to
+  it — the owner supplies only the secret NAME.
+- **The EVIDENCE mission step** (`agent_id: 'EVIDENCE'`,
+  `src/evidence.ts` + `src/missions.ts`): search -> optional
+  extraction of the top sources -> ONE evidence package with
+  citations (`[n] title — url`) stored as the step output, so
+  VERIFY counts it as source evidence and REPORT/model steps
+  read it as prior context. Template `evidence-brief` v1:
+  plan -> evidence -> verify -> report.
+- **Honest degradation**: no integration, an `unconfigured`
+  activation, a missing Worker secret, an open breaker or an
+  exhausted free tier all return `degraded: true` with a named
+  `missing`/`errors` list; the mission continues WITHOUT
+  external sources and nothing is fabricated. A provider
+  failure never fails the mission.
+- **Free-tier caps, accounted deterministically**: Tavily
+  1 000 credits/month (basic search 1, advanced 2), Firecrawl
+  1 000 credits/month (1 per scrape). The cap lives in the
+  preset config (`monthly_credit_cap`) and is counted from the
+  `core_tool_calls` ledger (`monthToDateCredits` in
+  `src/evidence.ts`); a call that would cross the cap is
+  skipped and the package degrades with
+  `free_quota_exhausted`.
+- **Data policy guard**: Tavily stores queries and may train
+  on them, so every query passes `screenEvidenceQuery` first —
+  an e-mail-shaped token or a 9+ digit run (PESEL/phone) blocks
+  the query, and the blocked text is never echoed into any
+  output. Firecrawl fetches only public URLs returned by the
+  search (or named by the step input).
+- **Activation (owner, Cloudflare panel)**: Workers & Pages ->
+  `core` -> Settings -> Variables and Secrets -> add secrets
+  `TAVILY_API_KEY` and `FIRECRAWL_API_KEY` (the same values as
+  pasted into Muse's vault — the vault is one-way, the Worker
+  cannot read it). Then activate per organization:
+  `POST /v1/core/presets/evidence_tavily/activate` with
+  `{"auth_secret_name": "TAVILY_API_KEY"}` and likewise
+  `evidence_firecrawl` with `FIRECRAWL_API_KEY`. Until then the
+  integrations report `unconfigured` and evidence steps degrade
+  honestly. Tests: `test/evidence.test.ts` (fixture HTTP
+  provider; unconfigured paths, package with citations, data
+  screen, credit cap, breaker, both mission outcomes).

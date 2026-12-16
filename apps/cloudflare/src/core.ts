@@ -6,7 +6,7 @@ import { buildCoreSystemPrompt, runChatTurn, type ChatTurnResult } from './core-
 import { getActiveTestPlan, assertTestQueryBudget } from './testplan.js';
 import { assembleContextPack } from './context.js';
 import type { ChatToolCall, ChatToolDef } from './egress.js';
-import { applyFieldMapping, parseIcsEvents } from './presets.js';
+import { applyFieldMapping, parseIcsEvents, shapeFirecrawlScrapeResult, shapeTavilySearchResult } from './presets.js';
 import type { BrainApplicationRow } from './people.js';
 
 /**
@@ -867,6 +867,18 @@ export async function executeToolCallNow(
     if (integration.preset_key === 'calendar_ics' && result.httpStatus >= 200 && result.httpStatus < 300) {
       const events = parseIcsEvents(result.text);
       responseExcerpt = JSON.stringify({ format: 'ics', events }).slice(0, 2000);
+    }
+    // DOWODY presets (migration 0035): the ledger excerpt is
+    // shaped into the evidence form (citations first) that
+    // src/evidence.ts assembles into evidence packages — the
+    // raw provider JSON is not stored.
+    if (integration.preset_key === 'evidence_tavily' && result.httpStatus >= 200 && result.httpStatus < 300) {
+      const shaped = shapeTavilySearchResult(result.text);
+      if (shaped) responseExcerpt = shaped.slice(0, 2000);
+    }
+    if (integration.preset_key === 'evidence_firecrawl' && result.httpStatus >= 200 && result.httpStatus < 300) {
+      const shaped = shapeFirecrawlScrapeResult(result.text);
+      if (shaped) responseExcerpt = shaped.slice(0, 2000);
     }
     await settleToolCall(db, call.id, {
       status: result.httpStatus >= 200 && result.httpStatus < 300 ? 'completed' : 'failed',

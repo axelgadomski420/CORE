@@ -25,6 +25,7 @@ import {
   strategyKeyFor,
 } from './learning.js';
 import { checkGuardians } from './error-once.js';
+import { gatherEvidence } from './evidence.js';
 import { isQuotaDeferrableBlock, nextUtcMidnight, recordQuotaExhaustionIncident } from './quota-degradation.js';
 
 /** Workflow wyczerpania, szczebel (c) (właściciel 2026-12-16,
@@ -856,6 +857,62 @@ async function executeModelStep(
   return output;
 }
 
+/** DOWODY step (owner directive 2026-12-16: evidence APIs in the
+ * CORE workflow): fetches external evidence for the mission goal
+ * through the registry integrations (Tavily search, optional
+ * Firecrawl extraction — src/evidence.ts) and returns the
+ * evidence package as the step output, so VERIFY sees it as a
+ * 'source' and REPORT/model steps read it as prior context.
+ *
+ * The step NEVER fails the mission for a provider problem:
+ * unconfigured integrations, a missing Worker secret, an open
+ * circuit breaker or an exhausted free tier all come back as
+ * `degraded: true` with a named `missing`/`errors` list and the
+ * mission continues without external sources. Queries come from
+ * the step input (`queries` array or `query`), then the mission
+ * input (`evidence_query`), then the mission goal itself. */
+async function executeEvidenceStep(
+  env: Env,
+  mission: MissionRow,
+  step: MissionStepRow,
+  ctx: StepExecutionContext,
+): Promise<Record<string, unknown>> {
+  const input = (() => {
+    try {
+      return JSON.parse(step.input) as Record<string, unknown>;
+    } catch {
+      return {} as Record<string, unknown>;
+    }
+  })();
+  const missionInput = ctx.missionInput;
+  const queries: string[] = [];
+  if (Array.isArray(input['queries'])) {
+    for (const q of input['queries']) if (typeof q === 'string' && q.trim()) queries.push(q);
+  }
+  if (typeof input['query'] === 'string' && input['query'].trim()) queries.push(input['query']);
+  if (typeof missionInput['evidence_query'] === 'string' && (missionInput['evidence_query'] as string).trim()) {
+    queries.push(missionInput['evidence_query'] as string);
+  }
+  if (queries.length === 0) queries.push(ctx.goal);
+  const pkg = await gatherEvidence(env, {
+    organizationId: mission.organization_id,
+    actorId: `mission:${mission.id}`,
+    sessionId: step.id,
+    queries: queries.slice(0, 3),
+    maxResults: typeof input['max_results'] === 'number' ? input['max_results'] : 5,
+    searchDepth: input['search_depth'] === 'advanced' ? 'advanced' : 'basic',
+    extractTop: typeof input['extract_top'] === 'number' ? input['extract_top'] : 0,
+  });
+  return {
+    evidence: pkg,
+    sources_count: pkg.sources.length,
+    degraded: pkg.degraded,
+    note: pkg.degraded
+      ? 'evidence degraded: the mission continues without (full) external sources — see evidence.missing / evidence.errors; nothing was fabricated'
+      : 'evidence package with citations attached for downstream steps',
+  };
+}
+
 /** VERIFY step: the deterministic verification module (design §4.7 —
  * the named fallback that is also a first-class path here). Every
  * still-`new` finding of the mission is checked: it verifies when it
@@ -992,6 +1049,8 @@ async function executeStep(env: Env, mission: MissionRow, step: MissionStepRow, 
   switch (step.agent_id) {
     case 'VERIFY':
       return executeVerifyStep(env, mission, ctx);
+    case 'EVIDENCE':
+      return executeEvidenceStep(env, mission, step, ctx);
     case 'ORCHESTRATOR':
       return executeCeoStep(env, mission);
     case 'REPORT':
