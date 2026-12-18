@@ -716,9 +716,11 @@ beforeAll(async () => {
           }
         } else if (req.url === '/openrouter/v1/chat/completions') {
           // OpenRouter fixture (owner rule: free endpoints only) —
-          // answers only the registered free Muse Ember model;
-          // any other model id gets a 404, like the real service
-          // answers an unknown model.
+          // answers only the registered free primary model
+          // (GLM-5.3 :free since the 0.40.0 cleanup; the previous
+          // Muse Ember id left the real catalog — 404); any other
+          // model id gets a 404, like the real service answers an
+          // unknown model.
           openrouterChatCount++;
           openrouterLastAuthorization = req.headers.authorization;
           let model: string | undefined;
@@ -727,7 +729,7 @@ beforeAll(async () => {
           } catch {
             /* not JSON */
           }
-          if (model === 'meta/muse-ember-1.1:free') {
+          if (model === 'z-ai/glm-5.3:free') {
             res.writeHead(200, { 'content-type': 'application/json' });
             res.end(JSON.stringify({ choices: [{ message: { role: 'assistant', content: 'openrouter-fixture-reply' } }], usage: { prompt_tokens: 8, completion_tokens: 5 } }));
           } else {
@@ -4955,7 +4957,7 @@ describe('CORE CF-11 (talking assistant in the CF edition)', () => {
   it('openrouter registry is free-only and sits last in the chat chain (owner rule 2026-12-15)', () => {
     expect(CHAT_CHAIN).toEqual(['groq', 'mistral', 'gemini', 'workers-ai', 'nvidia', 'openrouter']);
     expect(CHAT_CHAIN[CHAT_CHAIN.length - 1]).toBe('openrouter');
-    expect(CHAT_MODELS.openrouter).toBe('meta/muse-ember-1.1:free');
+    expect(CHAT_MODELS.openrouter).toBe('z-ai/glm-5.3:free');
     expect(OPENROUTER_CHAT_MODELS.length).toBeGreaterThan(0);
     for (const m of OPENROUTER_CHAT_MODELS) {
       expect(m.endsWith(':free')).toBe(true);
@@ -4989,7 +4991,7 @@ describe('CORE CF-11 (talking assistant in the CF edition)', () => {
     expect(attempts[attempts.length - 1]).toMatchObject({ provider: 'nvidia', status: 'ok' });
   });
 
-  it('last resort: Groq 429 + Mistral 429 + NVIDIA 429 with Workers AI unconfigured — the free Muse Ember endpoint serves the turn', async () => {
+  it('last resort: Groq 429 + Mistral 429 + NVIDIA 429 with Workers AI unconfigured — the free GLM-5.3 endpoint serves the turn (0.40.0)', async () => {
     const orBefore = openrouterChatCount;
     const turn = await api(`/v1/core/sessions/${sessionA}/turns`, KEY_CORE_A, {
       method: 'POST',
@@ -4998,7 +5000,7 @@ describe('CORE CF-11 (talking assistant in the CF edition)', () => {
     expect(turn.status).toBe(200);
     expect(turn.body['status']).toBe('completed');
     expect(turn.body['provider']).toBe('openrouter');
-    expect(turn.body['model']).toBe('meta/muse-ember-1.1:free');
+    expect(turn.body['model']).toBe('z-ai/glm-5.3:free');
     expect(turn.body['reply']).toBe('openrouter-fixture-reply');
     expect(openrouterChatCount).toBe(orBefore + 1);
     expect(openrouterLastAuthorization).toBe('Bearer test-openrouter-key');
@@ -5009,7 +5011,7 @@ describe('CORE CF-11 (talking assistant in the CF edition)', () => {
     // The status surface names OpenRouter last, with the free model.
     const status = await api('/v1/core/status', KEY_CORE_A);
     const providers = status.body['providers'] as { provider: string; model: string }[];
-    expect(providers[providers.length - 1]).toMatchObject({ provider: 'openrouter', model: 'meta/muse-ember-1.1:free' });
+    expect(providers[providers.length - 1]).toMatchObject({ provider: 'openrouter', model: 'z-ai/glm-5.3:free' });
   });
 
   it('barge-in discards the in-flight generation: the slow answer never enters the history', async () => {

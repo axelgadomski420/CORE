@@ -940,14 +940,25 @@ export const MISTRAL_CHAT_MODELS: readonly string[] = ['mistral-small-latest', '
 export const GEMINI_CHAT_MODELS: readonly string[] = ['gemini-4-hydrogen', 'gemini-3.8-flash', 'gemini-3.6-flash'];
 /** Owner rule (2026-12-15): OpenRouter carries FREE endpoints
  * only. Every id here MUST end in `:free` — enforced again in
- * callChatCompletion. Muse Ember 1.1 free is Meta's endpoint for
- * cheap agent work (listed on OpenRouter 2026-12-08). */
+ * callChatCompletion. */
 export const OPENROUTER_CHAT_MODELS: readonly string[] = [
-  'meta/muse-ember-1.1:free',
+  // Przyrost porządkowy 0.40.0 (2026-12-18): rotacja katalogu
+  // :free (skan rejestru 0.39.0) usunęła wszystkie dotychczasowe
+  // adresowane trasy, a test dymny po paczce kluczy potwierdził
+  // śmierć jedynego adresowanego modelu — meta/muse-ember-1.1:free
+  // zwraca HTTP 404 przy działającym kluczu. Poniżej stoją ŻYWE
+  // trasy :free ze skanu 0.39.0: Gemma 4 31B (lekki model czatu),
+  // GLM-5.3 (główny model czatu) i Nemotron 3 Ultra (kanał
+  // zapasowy tych samych wag, co kanał NVIDIA Trial).
+  'google/gemma-4-31b-it:free',
+  'z-ai/glm-5.3:free',
+  'nvidia/nemotron-3-ultra-550b-a55b:free',
   // CF-26: the Qwen3 family's free rungs on OpenRouter (quality
   // 32B and the 235B ceiling) plus the collective's specialists.
   // `:free` endpoints rotate every few weeks — bonus capacity,
-  // never the foundation (docs/MODEL_COLLECTIVE.md §4).
+  // never the foundation (docs/MODEL_COLLECTIVE.md §4). Ids
+  // absent from the current catalog fail honestly at the
+  // provider and the ladder moves on.
   'qwen/qwen3-32b:free',
   'qwen/qwen3-235b-a22b:free',
   'deepseek/deepseek-r1:free',

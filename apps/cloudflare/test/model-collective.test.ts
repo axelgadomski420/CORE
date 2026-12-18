@@ -290,7 +290,7 @@ describe('CF-26 free-only rule (właściciel 2026-12-16)', () => {
 });
 
 describe('Meta Muse najtaniej przez OpenRouter (właściciel 2026-12-16 07:16)', () => {
-  it('the free Muse Ember 1.1 is the chat last resort: free, :free id, tail of both chat tables', () => {
+  it('the free Muse Ember 1.1 is a HISTORICAL entry since 0.40.0: out of the catalog (404) and out of chat addressing', () => {
     const e = collectiveEntry('muse-ember-1.1@openrouter');
     expect(e).not.toBeNull();
     expect(e!.provider).toBe('openrouter');
@@ -299,10 +299,12 @@ describe('Meta Muse najtaniej przez OpenRouter (właściciel 2026-12-16 07:16)',
     expect(e!.access).toBe('free');
     expect(e!.requiresSecret).toBe('OPENROUTER_API_KEY');
     expect(e!.costUsdPer1M).toEqual({ in: 0, out: 0 });
-    // Last resort means LAST: nothing routes to it before the
-    // foundation and the platform reserve have had their turn.
-    expect(ROLE_TABLE.chat_fast[ROLE_TABLE.chat_fast.length - 1]).toBe('muse-ember-1.1@openrouter');
-    expect(ROLE_TABLE.chat_quality[ROLE_TABLE.chat_quality.length - 1]).toBe('muse-ember-1.1@openrouter');
+    // Przyrost porządkowy 0.40.0: martwy identyfikator nie jest
+    // już adresowany przez ŻADNĄ tabelę czatu; ogony przejęły
+    // żywe trasy :free (Gemma lekka / GLM-5.3 jakościowy).
+    for (const list of Object.values(ROLE_TABLE)) expect(list).not.toContain('muse-ember-1.1@openrouter');
+    expect(ROLE_TABLE.chat_fast[ROLE_TABLE.chat_fast.length - 1]).toBe('gemma-4-31b@openrouter');
+    expect(ROLE_TABLE.chat_quality[ROLE_TABLE.chat_quality.length - 1]).toBe('glm-5.3@openrouter');
     // The provider's training policy stays unknown = may_train:
     // the last resort never carries people data either.
     expect(firewallBlocks(e!, 'people')).toBe(true);
@@ -745,7 +747,7 @@ describe('Skan katalogów 2026-12-18 — nowe darmowe modele (0.39.0-skan-modeli
 
   it('Workers AI: ogony tabel — szybkie platformowe przed ostatnią deską czatu, BGE-M3 drugi w embed, Whisper Turbo zamyka STT', () => {
     const fast = ROLE_TABLE.chat_fast;
-    expect(fast[fast.length - 1]).toBe('muse-ember-1.1@openrouter');
+    expect(fast[fast.length - 1]).toBe('gemma-4-31b@openrouter');
     expect(fast.indexOf('glm-4.7-flash@workers-ai')).toBeGreaterThan(fast.indexOf('gpt-oss-120b@workers-ai'));
     expect(fast.indexOf('gemma-4-26b-a4b@workers-ai')).toBeLessThan(fast.length - 1);
     expect(ROLE_TABLE.embed[1]).toBe('bge-m3@workers-ai');
@@ -768,13 +770,12 @@ describe('Skan katalogów 2026-12-18 — nowe darmowe modele (0.39.0-skan-modeli
     for (const list of Object.values(ROLE_TABLE)) expect(list).not.toContain(e.key);
   });
 
-  it('OpenRouter po rotacji: następcy :free są darmową rezerwą z właściwymi rolami; bez sekretu unconfigured', () => {
+  it('OpenRouter po rotacji: następcy :free — Gemma i GLM aktywni w tabelach czatu od 0.40.0, Nemotron zostaje rezerwą tabel ról', () => {
     for (const key of ['glm-5.3@openrouter', 'nemotron-3-ultra@openrouter', 'gemma-4-31b@openrouter']) {
       const e = entry(key);
       expect(e.provider, key).toBe('openrouter');
       expect(e.access, key).toBe('free');
       expect(e.model.endsWith(':free'), key).toBe(true);
-      expect(e.reserve, key).toBe(true);
       expect(e.requiresSecret, key).toBe('OPENROUTER_API_KEY');
       expect(entryStatus({} as Env, e), key).toBe('unconfigured');
       // Polityka unknown: zapora trzyma trasę z dala od danych
@@ -782,12 +783,33 @@ describe('Skan katalogów 2026-12-18 — nowe darmowe modele (0.39.0-skan-modeli
       expect(firewallBlocks(e, 'confidential'), key).toBe(true);
       expect(firewallBlocks(e, 'people'), key).toBe(true);
       expect(firewallBlocks(e, 'public'), key).toBe(false);
-      for (const list of Object.values(ROLE_TABLE)) expect(list, key).not.toContain(key);
     }
+    // 0.40.0: sekret stoi na Workerze (paczka kluczy), więc dwie
+    // trasy czatu wyszły z rezerwy do tabel; Nemotron czeka na
+    // bench jako rezerwa tabel ról (kanał zapasowy w egress).
+    expect(entry('gemma-4-31b@openrouter').reserve).toBeUndefined();
+    expect(entry('glm-5.3@openrouter').reserve).toBeUndefined();
+    expect(entry('nemotron-3-ultra@openrouter').reserve).toBe(true);
+    expect(ROLE_TABLE.chat_fast).toContain('gemma-4-31b@openrouter');
+    expect(ROLE_TABLE.chat_quality).toContain('glm-5.3@openrouter');
+    for (const list of Object.values(ROLE_TABLE)) expect(list).not.toContain('nemotron-3-ultra@openrouter');
     expect(entry('glm-5.3@openrouter').roles).toContain('verify');
+    expect(entry('glm-5.3@openrouter').roles).toContain('chat_quality');
     expect(entry('glm-5.3@openrouter').contextTokens).toBe(1_048_576);
     expect(entry('nemotron-3-ultra@openrouter').family).toBe('nemotron');
     expect(entry('gemma-4-31b@openrouter').license).toBe('Gemma Terms');
+  });
+
+  it('przyrost porządkowy 0.40.0: wpisy Gemini raportują konfigurację z GEMINI_API_KEY (gałąź entryConfigured)', () => {
+    const e = entry('gemini-3.8-flash@gemini');
+    expect(e.requiresSecret).toBe('GEMINI_API_KEY');
+    expect(entryStatus({} as Env, e)).toBe('unconfigured');
+    expect(entryStatus({ GEMINI_API_KEY: 'present-but-must-not-matter' } as Env, e)).toBe('unverified_live');
+    // Każdy wpis Gemini z sekretem GEMINI_API_KEY raportuje tak samo.
+    for (const key of ['gemini-4-hydrogen@gemini', 'gemini-3.6-flash@gemini', 'gemini-3.5-flash-lite@gemini']) {
+      expect(entryStatus({ GEMINI_API_KEY: 'present-but-must-not-matter' } as Env, entry(key)), key).toBe('unverified_live');
+      expect(entryStatus({} as Env, entry(key)), key).toBe('unconfigured');
+    }
   });
 
   it('Gemini 3.5 Flash-Lite: darmowy wpis rezerwowy klasy chat_fast, polityka may_train jak cała rodzina', () => {

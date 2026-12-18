@@ -137,7 +137,12 @@ export const LLM_POOL: readonly LlmModelEntry[] = [
   // potwora): absent from the live NVIDIA catalog (33 endpoints
   // fetched with the owner's key the same day).
   { provider: 'nvidia', model: 'nvidia/nemotron-3.5-lightning-30b-a3b', billingType: 'free', priceInPer1M: null, priceOutPer1M: null, dailyRequests: 10_000, dailyTokens: null },
-  { provider: 'openrouter', model: 'meta/muse-ember-1.1:free', billingType: 'free', priceInPer1M: 0.07, priceOutPer1M: 0.35, dailyRequests: 50, dailyTokens: null, chatPrimary: true },
+  // 0.40.0 (przyrost porządkowy): głównym modelem OpenRouter jest
+  // GLM-5.3 :free (muse-ember-1.1:free wyszedł z katalogu — 404 w
+  // teście dymnym 2026-12-18); kap 50 zap./dobę to pula :free
+  // KONTA, wspólna dla wszystkich tras :free tego dostawcy.
+  { provider: 'openrouter', model: 'z-ai/glm-5.3:free', billingType: 'free', priceInPer1M: 0, priceOutPer1M: 0, dailyRequests: 50, dailyTokens: null, chatPrimary: true },
+  { provider: 'openrouter', model: 'google/gemma-4-31b-it:free', billingType: 'free', priceInPer1M: 0, priceOutPer1M: 0, dailyRequests: 50, dailyTokens: null },
   // ---- voice pools (metered, no configured daily cap)
   { provider: 'groq', model: 'whisper-large-v3-turbo', billingType: 'free', priceInPer1M: null, priceOutPer1M: null, dailyRequests: null, dailyTokens: null },
   { provider: 'google', model: 'google-cloud-speech-recognize', billingType: 'free', priceInPer1M: null, priceOutPer1M: null, dailyRequests: null, dailyTokens: null },

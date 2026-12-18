@@ -116,9 +116,14 @@ export const CHAT_MODELS: Record<Exclude<ChatProviderId, 'workers-ai'>, string> 
    * OpenRouter stays the ultimate last resort. */
   nvidia: 'nvidia/nemotron-3-ultra-550b-a55b',
   /** Owner decision 2026-12-15: OpenRouter FREE endpoints only,
-   * Meta Muse Ember, last resort — the chain reaches it only when
-   * every earlier provider failed or is unconfigured. */
-  openrouter: 'meta/muse-ember-1.1:free',
+   * last resort — the chain reaches it only when every earlier
+   * provider failed or is unconfigured. Przyrost porządkowy
+   * 0.40.0 (2026-12-18): poprzedni identyfikator
+   * meta/muse-ember-1.1:free zniknął z katalogu przy rotacji
+   * :free (test dymny po paczce kluczy: HTTP 404 przy działającym
+   * kluczu), więc głównym modelem ostatniej instancji jest żywy
+   * flagowiec :free ze skanu rejestru 0.39.0 — GLM-5.3. */
+  openrouter: 'z-ai/glm-5.3:free',
 };
 /** CF-26: the chat plane's platform model IS the collective's
  * foundation — Qwen3-30B-A3B (docs/MODEL_COLLECTIVE.md). The
@@ -144,7 +149,10 @@ export const CHAT_LIGHT_MODELS: Partial<Record<ChatProviderId, string>> = {
   groq: 'openai/gpt-oss-20b',
   gemini: 'gemini-3.6-flash',
   nvidia: 'nvidia/nemotron-3.5-lightning-30b-a3b',
-  openrouter: 'qwen/qwen3-32b:free',
+  // 0.40.0: lekka tura ostatniej instancji idzie na żywą Gemmę
+  // 4 31B :free (poprzedni qwen/qwen3-32b:free wyszedł z
+  // katalogu przy tej samej rotacji, co muse-ember-1.1:free).
+  openrouter: 'google/gemma-4-31b-it:free',
 };
 
 // ------------------------------------------------------------ CORE system prompt
@@ -213,6 +221,13 @@ export async function ensureChatPolicies(db: D1Database, orgId: string): Promise
     ['openrouter', 'deepseek/deepseek-r1:free'],
     ['openrouter', 'z-ai/glm-4.5-air:free'],
     ['openrouter', 'moonshotai/kimi-k2:free'],
+    // Przyrost porządkowy 0.40.0: żywe trasy :free po rotacji
+    // katalogu — główna i lekka płaszczyzny czatu oraz kanał
+    // zapasowy Nemotrona (polityki jak cała płaszczyzna:
+    // public approved, confidential denied).
+    ['openrouter', 'z-ai/glm-5.3:free'],
+    ['openrouter', 'google/gemma-4-31b-it:free'],
+    ['openrouter', 'nvidia/nemotron-3-ultra-550b-a55b:free'],
   ];
   await db.batch(
     rows.flatMap(([provider, model]) => [

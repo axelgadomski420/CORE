@@ -1,0 +1,51 @@
+CORE 0.40.0-porzadek-tras: żywe trasy OpenRouter :free w adresowaniu czatu + gałąź GEMINI_API_KEY w rejestrze kolektywu
+
+Przyrost porządkowy po paczce kluczy właściciela (2026-12-18).
+Właściciel wkleił do Workera core sekrety GROQ_API_KEY,
+GEMINI_API_KEY, OPENROUTER_API_KEY i HF_TOKEN; testy dymne po
+paczce nazwały dwa defekty, które ten przyrost zamyka:
+
+1) OpenRouter adresował martwy model. Jedyny model czatu
+wskazany wprost, meta/muse-ember-1.1:free, zniknął z katalogu
+przy rotacji :free (skan rejestru 0.39.0); test dymny dostał
+HTTP 404 przy działającym kluczu (nie 401 — klucz jest dobry,
+martwa jest trasa). Żywe trasy :free ze skanu (google/gemma-4-31b-it:free,
+z-ai/glm-5.3:free, nvidia/nemotron-3-ultra-550b-a55b:free)
+stały w rejestrze jako rezerwa — bez białej listy egress i bez
+tabel czatu, więc ostatnia instancja czatu była nieosiągalna.
+
+2) Rejestr kolektywu kłamał o Gemini: entryConfigured() w
+src/model-collective.ts nie miało gałęzi GEMINI_API_KEY, więc
+wpisy Gemini raportowały unconfigured mimo ustawionego sekretu.
+
+Zakres zmian:
+- src/model-collective.ts: gałąź GEMINI_API_KEY w
+  entryConfigured(); wpisy gemma-4-31b@openrouter i
+  glm-5.3@openrouter wychodzą z rezerwy do tabel czatu
+  (Gemma zamyka chat_fast, GLM-5.3 zamyka chat_quality z rolą
+  dopisaną do wpisu); nemotron-3-ultra@openrouter zostaje
+  rezerwą tabel ról (kanał zapasowy w egress, bez bench nie
+  wchodzi do tabel misyjnych); wpis muse-ember-1.1@openrouter
+  zostaje jako zapis historyczny z notą o śmierci trasy,
+  zdjęty ze wszystkich tabel.
+- src/egress.ts: biała lista OPENROUTER_CHAT_MODELS zaczyna
+  się od trzech żywych tras :free; historyczne szczeble CF-26
+  zostają niżej zgodnie z konwencją rotacji.
+- src/core-models.ts: CHAT_MODELS.openrouter =
+  z-ai/glm-5.3:free; CHAT_LIGHT_MODELS.openrouter =
+  google/gemma-4-31b-it:free (poprzedni qwen/qwen3-32b:free
+  wyszedł z katalogu przy tej samej rotacji); polityki
+  startowe dopisują trzy żywe identyfikatory.
+- src/llm-optimizer.ts: wiersz puli OpenRouter podąża za
+  głównym modelem czatu (kap 50/dobę = pula :free konta,
+  cena 0) + wiersz lekkiej Gemmy.
+- docs/MODEL_COLLECTIVE.md: sekcja 17 z pełnym opisem.
+- Testy: zaktualizowane oczekiwania tabel i fikstura
+  OpenRouter w worker.test.ts; blok 0.39 w
+  model-collective.test.ts przepisany na stan aktywny + nowy
+  test gałęzi GEMINI_API_KEY.
+
+Zasady bez zmian: tylko darmowe trasy (każdy identyfikator
+OpenRouter z końcówką :free, wymuszone w egress), zapora
+may_train/unknown bez zmian, hard stop puli Workers AI bez
+zmian, ceny i pule minut bez zmian.

@@ -950,3 +950,60 @@ robocze tej samej linii), `Bielik-SPLADE-*` (licencja „gemma"
 na karcie przy modelu retrievalowym — do wyjaśnienia u źródła,
 a kanał retrieval ma już mmlw i BGE-M3), `Llama-PLLuM-70B-*`
 (licencja Llama — dyscyplina wydań Apache z §15 bez zmian).
+
+## 17. Przyrost porządkowy 2026-12-18 (0.40.0-porzadek-tras): żywe trasy :free w adresowaniu czatu + gałąź GEMINI_API_KEY
+
+Kontekst: paczka kluczy właściciela (2026-12-18 po południu)
+postawiła na Workerze `core` sekrety GROQ_API_KEY,
+GEMINI_API_KEY, OPENROUTER_API_KEY i HF_TOKEN. Testy dymne po
+paczce nazwały dwa defekty, które ten przyrost zamyka:
+
+1. **OpenRouter adresował martwy model.** Jedyny model czatu
+   wskazany wprost — `meta/muse-ember-1.1:free` — zniknął
+   z katalogu przy rotacji :free (skan §16); test dymny dostał
+   HTTP 404 przy działającym kluczu (nie 401, więc klucz jest
+   dobry, martwa jest trasa). Żywe trasy :free ze skanu stały
+   w rejestrze jako rezerwa bez białej listy egress i bez
+   tabel czatu, więc ostatnia instancja czatu była konstrukcyjnie
+   nieosiągalna.
+2. **Wpisy Gemini raportowały `unconfigured` mimo sekretu.**
+   `entryConfigured()` nie miało gałęzi `GEMINI_API_KEY` —
+   rejestr kłamał o stanie, który płaszczyzna czatu widziała
+   poprawnie.
+
+Zmiany:
+
+- `src/model-collective.ts`: gałąź `GEMINI_API_KEY`
+  w `entryConfigured()` (wpisy Gemini raportują teraz
+  `unverified_live` przy ustawionym sekrecie). Wpisy
+  `gemma-4-31b@openrouter` i `glm-5.3@openrouter` wyszły
+  z rezerwy: Gemma zamyka tabelę `chat_fast`, GLM-5.3 zamyka
+  `chat_quality` (rola dopisana do wpisu). Wpis
+  `nemotron-3-ultra@openrouter` zostaje rezerwą tabel ról —
+  jego identyfikator wszedł do białej listy egress jako kanał
+  zapasowy, ale bez pomiaru bench nie wchodzi do tabel
+  misyjnych; operacyjną drogą tych wag zostaje kanał NVIDIA
+  Trial. Wpis `muse-ember-1.1@openrouter` zostaje w rejestrze
+  jako zapis historyczny z notą o śmierci trasy (404), zdjęty
+  ze wszystkich tabel.
+- `src/egress.ts`: biała lista `OPENROUTER_CHAT_MODELS`
+  zaczyna się od trzech żywych tras :free
+  (`google/gemma-4-31b-it:free`, `z-ai/glm-5.3:free`,
+  `nvidia/nemotron-3-ultra-550b-a55b:free`); historyczne
+  szczeble CF-26 zostają niżej zgodnie z konwencją rotacji
+  (nieobecny id pada uczciwie u dostawcy, drabina idzie dalej).
+- `src/core-models.ts`: `CHAT_MODELS.openrouter` =
+  `z-ai/glm-5.3:free` (główna ostatniej instancji),
+  `CHAT_LIGHT_MODELS.openrouter` =
+  `google/gemma-4-31b-it:free` (lekka — poprzedni
+  `qwen/qwen3-32b:free` wyszedł z katalogu przy tej samej
+  rotacji); polityki startowe dopisują trzy żywe identyfikatory
+  (public approved / confidential denied, jak cała płaszczyzna).
+- `src/llm-optimizer.ts`: wiersz puli OpenRouter podąża za
+  głównym modelem czatu (GLM-5.3 :free, kap 50 zap./dobę =
+  pula :free konta, cena 0) + wiersz lekkiej Gemmy.
+
+Zasady bez zmian: tylko darmowe trasy (każdy identyfikator
+OpenRouter kończy się na `:free`, wymuszone w egress), zapora
+may_train/unknown bez zmian (OpenRouter = unknown: bez danych
+klientów i osób), hard stop puli Workers AI bez zmian.

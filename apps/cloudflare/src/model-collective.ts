@@ -370,7 +370,7 @@ export const MODEL_COLLECTIVE: readonly CollectiveModelEntry[] = [
     contextTokens: 1_048_576,
     costUsdPer1M: { in: 0, out: 0 },
     notes:
-      'OSTATNIA INSTANCJA CZATU (decyzja właściciela 2026-12-15: OpenRouter wyłącznie :free, wyłącznie Muse Ember, na końcu łańcucha). Płaszczyzna czatu zna ten model od CF-26 (core-models.ts: główny identyfikator dostawcy openrouter; egress.ts: biała lista OPENROUTER_CHAT_MODELS) — ten wpis dopisuje go do rejestru kolektywu, żeby Router v2 widział go w tabelach czatu (ogon chat_fast i chat_quality), z polityką treningu dostawcy (unknown = traktowane jak may_train: bez danych klientów i osób). Zweryfikowany na żywo 2026-12-16 kluczem z sejfu Muse: HTTP 200, koszt $0, zadanie z monetami z benchmarku CORE rozwiązane poprawnie po polsku („maksymalnie dwóch ważeń", ~3,9 s). UWAGA TECHNICZNA: model jest ciężki rozumowaniem (659 z 715 tokenów wyjścia to reasoning) — przy małym budżecie wyjścia widoczna odpowiedź nie zdąży powstać; trasa czatu musi dawać mu hojny limit tokenów.',
+      'WPIS HISTORYCZNY (przyrost porządkowy 0.40.0, 2026-12-18): model był ostatnią instancją czatu od decyzji właściciela 2026-12-15 (OpenRouter wyłącznie :free) i zweryfikowano go na żywo 2026-12-16 (HTTP 200, $0, zadanie z monetami rozwiązane po polsku). Rotacja katalogu OpenRouter (skan 0.39.0) usunęła go z oferty :free, a test dymny po paczce kluczy 2026-12-18 potwierdził śmierć trasy: HTTP 404 przy działającym kluczu (nie 401). Przyrost 0.40.0 zdjął identyfikator z adresowania czatu (CHAT_MODELS, biała lista egress, tabele chat_fast/chat_quality); rolę ostatniej instancji przejęły żywe trasy :free — GLM-5.3 (główna) i Gemma 4 31B (lekka). Wpis zostaje w rejestrze jako zapis historyczny; polityka dostawcy unknown = zapora bez zmian.',
   },
   {
     key: 'muse-ember@openrouter',
@@ -386,7 +386,7 @@ export const MODEL_COLLECTIVE: readonly CollectiveModelEntry[] = [
     contextTokens: 1_048_576,
     costUsdPer1M: { in: 0.1, out: 0.5 },
     notes:
-      'Wpis ewidencyjny najtańszego płatnego szczebla rodziny Muse (pozostałe szczeble z katalogu 2026-12-16, bez osobnych wpisów: Glimmer 30B $0.13/$0.90, Spark 1.1–1.3 $1.25/$4.25, Wonder $4.00/$20.00 za 1M). Nigdy nie konfiguruje się i nigdy nie serwuje: zasada free-only wyłącza go konstrukcyjnie w entryConfigured, a forteca egress i tak odrzuca każdy identyfikator OpenRouter bez końcówki :free — nawet błędna konfiguracja nie może go osiągnąć. Darmowy bliźniak (muse-ember-1.1:free) pokrywa tę samą rolę ostatniej instancji czatu.',
+      'Wpis ewidencyjny najtańszego płatnego szczebla rodziny Muse (pozostałe szczeble z katalogu 2026-12-16, bez osobnych wpisów: Glimmer 30B $0.13/$0.90, Spark 1.1–1.3 $1.25/$4.25, Wonder $4.00/$20.00 za 1M). Nigdy nie konfiguruje się i nigdy nie serwuje: zasada free-only wyłącza go konstrukcyjnie w entryConfigured, a forteca egress i tak odrzuca każdy identyfikator OpenRouter bez końcówki :free — nawet błędna konfiguracja nie może go osiągnąć. Darmowy bliźniak (muse-ember-1.1:free) wyszedł z katalogu OpenRouter przy rotacji :free (potwierdzone 404 w teście dymnym 2026-12-18); rolę ostatniej instancji czatu przejęły żywe trasy :free (GLM-5.3, Gemma 4 31B) — przyrost porządkowy 0.40.0.',
   },
   // ---- OpenRouter: rotacja katalogu :free (skan 2026-12-18,
   // 0.39.0). Żywy katalog (441 modeli) niesie już TYLKO 13
@@ -403,15 +403,14 @@ export const MODEL_COLLECTIVE: readonly CollectiveModelEntry[] = [
     family: 'glm',
     provider: 'openrouter',
     model: 'z-ai/glm-5.3:free',
-    roles: ['mission', 'verify', 'agent_long'],
+    roles: ['mission', 'verify', 'agent_long', 'chat_quality'],
     license: 'MIT',
     requiresSecret: 'OPENROUTER_API_KEY',
     access: 'free',
     contextTokens: 1_048_576,
     costUsdPer1M: { in: 0, out: 0 },
-    reserve: true,
     notes:
-      'Skan 2026-12-18: GLM-5.3 (Z.ai) — flagowy model rozumujący z kontekstem 1M — jest na OpenRouter jako :free; to jedyna darmowa trasa wykonawcza do tych wag (bliźniak na Workers AI stoi wyłączony za bramką require_workers_paid). Następca roli po glm-4.5-air, którego :free zniknęło z katalogu. Licencja wag GLM-5.3 License (formuła MIT z klauzulą przeglądu bezpieczeństwa dla MaaS >10 mld USD; plik LICENSE w repo zai-org/GLM-5.3, odczyt 2026-12-18). Rezerwa: trasa OpenRouter nieskonfigurowana na Workerze (sekret właściciela) i model niezmierzony bench-em — bez tabel ról do konfiguracji i pomiaru.',
+      'Skan 2026-12-18: GLM-5.3 (Z.ai) — flagowy model rozumujący z kontekstem 1M — jest na OpenRouter jako :free; to jedyna darmowa trasa wykonawcza do tych wag (bliźniak na Workers AI stoi wyłączony za bramką require_workers_paid). Następca roli po glm-4.5-air, którego :free zniknęło z katalogu. Licencja wag GLM-5.3 License (formuła MIT z klauzulą przeglądu bezpieczeństwa dla MaaS >10 mld USD; plik LICENSE w repo zai-org/GLM-5.3, odczyt 2026-12-18). AKTYWACJA 2026-12-18 (przyrost porządkowy 0.40.0, po paczce kluczy właściciela): sekret OPENROUTER_API_KEY stoi na Workerze, więc wpis wyszedł z rezerwy — jest głównym modelem OpenRouter płaszczyzny czatu (CHAT_MODELS) i zamyka tabelę chat_quality jako ostatnia instancja jakościowa. Pomiar bench-v1 nadal przed nim; tabele misyjne bez zmian.',
   },
   {
     key: 'nemotron-3-ultra@openrouter',
@@ -426,7 +425,7 @@ export const MODEL_COLLECTIVE: readonly CollectiveModelEntry[] = [
     costUsdPer1M: { in: 0, out: 0 },
     reserve: true,
     notes:
-      'Skan 2026-12-18: najmocniejszy model kolektywu (Nemotron 3 Ultra 550B-A55B, głowa nadzoru przez kanał NVIDIA Trial) ma drugi, darmowy kanał: :free na OpenRouter z kontekstem 1M. Wartość wpisu to redundancja trasy dla sędziego — gdy jeden kanał padnie lub wyczerpie pulę, drugi niesie te same wagi; polityka OpenRouter unknown (zapora) zamiast trialowego may_train kanału NVIDIA. Rezerwa jak wpis GLM-5.3: bez tabel ról do konfiguracji trasy i pomiaru.',
+      'Skan 2026-12-18: najmocniejszy model kolektywu (Nemotron 3 Ultra 550B-A55B, głowa nadzoru przez kanał NVIDIA Trial) ma drugi, darmowy kanał: :free na OpenRouter z kontekstem 1M. Wartość wpisu to redundancja trasy dla sędziego — gdy jeden kanał padnie lub wyczerpie pulę, drugi niesie te same wagi; polityka OpenRouter unknown (zapora) zamiast trialowego may_train kanału NVIDIA. STAN 2026-12-18 (przyrost porządkowy 0.40.0): sekret OPENROUTER_API_KEY stoi na Workerze i identyfikator wszedł do białej listy egress płaszczyzny czatu jako kanał zapasowy, ale wpis ZOSTAJE rezerwą tabel ról — bez pomiaru bench nie wchodzi do tabel misyjnych; kanał NVIDIA Trial pozostaje jego operacyjną drogą.',
   },
   {
     key: 'gemma-4-31b@openrouter',
@@ -439,9 +438,8 @@ export const MODEL_COLLECTIVE: readonly CollectiveModelEntry[] = [
     access: 'free',
     contextTokens: 262_144,
     costUsdPer1M: { in: 0, out: 0 },
-    reserve: true,
     notes:
-      'Skan 2026-12-18: Gemma 4 31B (gęsty, multimodalny, kontekst 262k, wywoływanie narzędzi) jako :free — szczebel jakościowy rodziny Gemma powyżej platformowej 26B A4B, na kanale zapasowym. Licencja Gemma Terms. Rezerwa: trasa nieskonfigurowana, model niezmierzony.',
+      'Skan 2026-12-18: Gemma 4 31B (gęsty, multimodalny, kontekst 262k, wywoływanie narzędzi) jako :free — szczebel jakościowy rodziny Gemma powyżej platformowej 26B A4B, na kanale zapasowym. Licencja Gemma Terms. AKTYWACJA 2026-12-18 (przyrost porządkowy 0.40.0, po paczce kluczy właściciela): sekret OPENROUTER_API_KEY stoi na Workerze, więc wpis wyszedł z rezerwy — jest LEKKIM modelem OpenRouter płaszczyzny czatu (CHAT_LIGHT_MODELS: lekkie tury ostatniej instancji nie palą puli flagowca) i zamyka tabelę chat_fast. Pomiar bench-v1 nadal przed nim.',
   },
   // ============================================================
   // PRZYROST POTWORA (właściciel 2026-12-16 05:41: „dodaj więcej
@@ -1563,8 +1561,8 @@ export const ROLE_TABLE: Record<ModelTaskType, readonly string[]> = {
   // wymusza to w planModelRoute; kolejność poniżej stawia
   // Nemotrona przed producentami Qwen/gpt-oss, a gpt-oss przed
   // producentami NVIDIA). Podłoga Workers AI zamyka każdą listę.
-  chat_fast: ['gpt-oss-120b@groq', 'qwen3.8-27b@groq', 'gpt-oss-20b@groq', 'gemini-3.8-flash@gemini', BASE_MODEL_KEY, 'gpt-oss-120b@workers-ai', 'glm-4.7-flash@workers-ai', 'gemma-4-26b-a4b@workers-ai', 'muse-ember-1.1@openrouter'],
-  chat_quality: ['qwen3.8-27b@groq', 'nemotron-3-ultra@nvidia', 'gpt-oss-120b@groq', 'gemini-3.8-flash@gemini', 'qwen3-32b@openrouter', 'gpt-oss-120b@workers-ai', BASE_MODEL_KEY, 'muse-ember-1.1@openrouter'],
+  chat_fast: ['gpt-oss-120b@groq', 'qwen3.8-27b@groq', 'gpt-oss-20b@groq', 'gemini-3.8-flash@gemini', BASE_MODEL_KEY, 'gpt-oss-120b@workers-ai', 'glm-4.7-flash@workers-ai', 'gemma-4-26b-a4b@workers-ai', 'gemma-4-31b@openrouter'],
+  chat_quality: ['qwen3.8-27b@groq', 'nemotron-3-ultra@nvidia', 'gpt-oss-120b@groq', 'gemini-3.8-flash@gemini', 'qwen3-32b@openrouter', 'gpt-oss-120b@workers-ai', BASE_MODEL_KEY, 'glm-5.3@openrouter'],
   mission: ['qwen3.8-27b@groq', 'nemotron-3-ultra@nvidia', BASE_MODEL_KEY, 'gpt-oss-120b@groq', 'llama-3.3-70b@workers-ai', 'gpt-oss-120b@workers-ai', 'qwen3-235b@openrouter', 'deepseek-r1@openrouter', 'glm-4.5-air@openrouter'],
   verify: ['gemini-4-hydrogen@gemini', 'nemotron-3-ultra@nvidia', 'gpt-oss-120b@groq', 'gpt-oss-120b@workers-ai', 'qwen3-235b@openrouter', 'llama-3.3-70b@workers-ai', BASE_MODEL_KEY],
   forecast: ['gemini-4-hydrogen@gemini', 'nemotron-3-ultra@nvidia', 'qwen3.8-27b@groq', BASE_MODEL_KEY, 'llama-3.3-70b@workers-ai', 'qwen3-235b@openrouter', 'deepseek-r1@openrouter', 'qwen3-32b@openrouter', 'gpt-oss-120b@workers-ai'],
@@ -1604,6 +1602,7 @@ export function entryConfigured(env: Env, entry: CollectiveModelEntry): boolean 
   if (env.CF_TEST_MODE === '1') return true; // deterministic fakes serve every slot in tests
   if (entry.provider === 'workers-ai') return Boolean(env.AI);
   if (entry.requiresSecret === 'GROQ_API_KEY') return Boolean(env.GROQ_API_KEY);
+  if (entry.requiresSecret === 'GEMINI_API_KEY') return Boolean(env.GEMINI_API_KEY);
   if (entry.requiresSecret === 'OPENROUTER_API_KEY') return Boolean(env.OPENROUTER_API_KEY);
   if (entry.requiresSecret === 'NVIDIA_API_KEY') return Boolean(env.NVIDIA_API_KEY);
   if (entry.requiresSecret === 'HF_TOKEN') return Boolean(env.HF_TOKEN);
