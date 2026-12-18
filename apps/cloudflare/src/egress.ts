@@ -1724,7 +1724,7 @@ export function resolveGoogleTtsVoices(
 export async function synthesizeSpeechGoogle(
   env: Env,
   ctx: EgressContext,
-  request: { text: string; language?: string; voice?: string; persona?: GoogleTtsPersona },
+  request: { text: string; language?: string; voice?: string; persona?: GoogleTtsPersona; ssml?: string },
 ): Promise<{ audio: Uint8Array; contentType: string; voice: string }> {
   const destinationBase = base(env.GOOGLE_TTS_BASE_URL, 'https://texttospeech.googleapis.com');
   const beginBase: BeginEgressInput = {
@@ -1743,7 +1743,8 @@ export async function synthesizeSpeechGoogle(
     }
     throw new ChatProviderError(code, message, null, true);
   };
-  if (request.text.trim().length === 0 || new TextEncoder().encode(request.text).byteLength > GOOGLE_TTS_MAX_TEXT_BYTES) {
+  const payloadText = request.ssml ?? request.text;
+  if (payloadText.trim().length === 0 || new TextEncoder().encode(payloadText).byteLength > GOOGLE_TTS_MAX_TEXT_BYTES) {
     return fail('egress_payload_denied', `text must be 1..${GOOGLE_TTS_MAX_TEXT_BYTES} UTF-8 bytes (Google's documented per-request cap is 5,000 bytes)`);
   }
   const apiKey = env.GOOGLE_CLOUD_API_KEY;
@@ -1759,6 +1760,7 @@ export async function synthesizeSpeechGoogle(
         beginBase,
         apiKey,
         text: request.text,
+        ...(request.ssml ? { ssml: request.ssml } : {}),
         language: request.language ?? env.GOOGLE_TTS_LANGUAGE ?? 'pl-PL',
         voiceName,
       });
@@ -1786,12 +1788,18 @@ async function synthesizeSpeechGoogleOnce(
     beginBase: BeginEgressInput;
     apiKey: string;
     text: string;
+    /** Warstwa C (tryb pisany): SSML z pauzami — Chirp 3: HD
+     * przyjmuje <break>/<prosody> wyłącznie w syntezie
+     * synchronicznej, a tryb pisany syntetyzuje całe krótkie
+     * wypowiedzi, więc to wystarcza. Gdy pole jest obecne,
+     * jedzie jako input.ssml zamiast input.text. */
+    ssml?: string;
     language: string;
     voiceName: string;
   },
 ): Promise<Uint8Array> {
   const body = JSON.stringify({
-    input: { text: attempt.text },
+    input: attempt.ssml ? { ssml: attempt.ssml } : { text: attempt.text },
     voice: {
       languageCode: attempt.language,
       name: attempt.voiceName,

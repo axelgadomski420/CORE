@@ -158,6 +158,7 @@ import { resolveSessionAccount } from './accounts.js';
 import { getWriteBudget, wrapEnvDb } from './governor.js';
 import { activatePreset, listPresets, presetMissingRequirements, type CorePresetRow } from './presets.js';
 import { voiceProvider } from './voice.js';
+import { TYPED_SPEECH_BACKCHANNELS, TYPED_SPEECH_REPAIRS, TypedSpeechError, expandTypedSpeech } from './typed-speech.js';
 import {
   PUBLIC_APP_JS,
   PUBLIC_ICON_SVG,
@@ -2124,6 +2125,11 @@ async function handleFetch(req: Request, env: Env, ctx?: ExecutionContext): Prom
           // speech for the female secretary voice (Chirp 3: HD
           // Kore); 'core' (or absent) is CORE's own male voice.
           ...(body['persona'] === 'halo' || body['persona'] === 'core' ? { persona: body['persona'] as 'core' | 'halo' } : {}),
+          // Warstwa C trybu pisanego: opcjonalny SSML z pauzami
+          // (buduje go POST /v1/core/voice/expand-typed). Adapter
+          // Google wysyła go jako input.ssml; inne adaptery go
+          // ignorują i mówią zwykły tekst.
+          ...(typeof body['ssml'] === 'string' && body['ssml'].trim() ? { ssml: String(body['ssml']) } : {}),
         },
       );
       if (result.status === 'unconfigured') {
@@ -2140,6 +2146,46 @@ async function handleFetch(req: Request, env: Env, ctx?: ExecutionContext): Prom
           ...(result.voice ? { 'x-voice-name': result.voice } : {}),
         },
       });
+    }
+
+    // ------------------------------------------ tryb „Piszesz — system mówi": warstwa C
+    // Lekka trasa rozwinięcia skrótu właściciela: JEDNO wywołanie
+    // małego modelu robi rozwinięcie I przepisanie na język mówiony,
+    // a deterministyczne straże (src/typed-speech.ts) gwarantują
+    // werbalizację liczb i twarde reguły dysfluencji. Odpowiedź
+    // niesie trzy postacie: zdanie pisane (surowe wyjście modelu),
+    // tekst mówiony (po strażach — to słyszy rozmówca) i SSML
+    // z pauzami dla syntezatora. Czas etapu jest mierzony i zwracany
+    // wprost (expandMs) — cel lekkiej trasy to ≤1,5 s.
+    if (path === '/v1/core/voice/expand-typed' && method === 'POST') {
+      const { key } = await requireBrain(env, req, 'core:write');
+      const body = (await req.json().catch(() => ({}))) as Record<string, unknown>;
+      const shortcut = typeof body['text'] === 'string' ? body['text'] : '';
+      if (!shortcut.trim()) {
+        throw new HttpError(400, 'invalid_text', 'a non-empty text (the typed shortcut) is required');
+      }
+      const started = Date.now();
+      try {
+        const expansion = await expandTypedSpeech(env, {
+          organizationId: key.organizationId,
+          actorId: key.keyId,
+          shortcut,
+          ...(typeof body['caller'] === 'string' ? { callerText: String(body['caller']) } : {}),
+        });
+        return json({ status: 'ok', ...expansion, ms: Date.now() - started });
+      } catch (e) {
+        if (e instanceof TypedSpeechError) {
+          return json({ status: 'failed', error: e.message, attempts: e.attempts ?? [], ms: Date.now() - started }, 502);
+        }
+        throw e;
+      }
+    }
+    // Zestawy fraz trybu pisanego (backchannele + frazy naprawcze):
+    // stałe teksty, które klient syntetyzuje Z GÓRY przy starcie
+    // rozmowy i odtwarza natychmiast — bez LLM i bez syntezy na żywo.
+    if (path === '/v1/core/voice/typed-speech/phrases' && method === 'GET') {
+      await requireBrain(env, req, 'core:read');
+      return json({ status: 'ok', backchannels: TYPED_SPEECH_BACKCHANNELS, repairs: TYPED_SPEECH_REPAIRS });
     }
 
     // ---------------------------------------------------------- CF-9 telephony status (honest)

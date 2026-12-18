@@ -78,7 +78,7 @@ export interface VoiceProvider {
   synthesize(
     env: Env,
     ctx: { organizationId: string; actorId: string },
-    input: { text: string; language?: string; voice?: string; persona?: GoogleTtsPersona },
+    input: { text: string; language?: string; voice?: string; persona?: GoogleTtsPersona; ssml?: string },
   ): Promise<VoiceSynthesisResult>;
   transcribeStatus(env: Env): VoiceStatus;
   synthesizeStatus(env: Env): VoiceStatus;
@@ -185,7 +185,7 @@ export class CoreVoiceProvider implements VoiceProvider {
   async synthesize(
     env: Env,
     ctx: { organizationId: string; actorId: string },
-    input: { text: string; language?: string; voice?: string; persona?: GoogleTtsPersona },
+    input: { text: string; language?: string; voice?: string; persona?: GoogleTtsPersona; ssml?: string },
   ): Promise<VoiceSynthesisResult> {
     const errors: string[] = [];
     if (env.GOOGLE_CLOUD_API_KEY) {

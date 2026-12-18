@@ -1,0 +1,116 @@
+CORE 0.43.0-warstwa-mowiona — darmowa warstwa realizmu (warstwa C) trybu „Piszesz — system mówi"
+
+Decyzja właściciela (2026-12-18): „Wdrażaj darmową warstwę realizmu
+do trybu pisanego" — po researchu
+~/workspace/proactivity/TTS-REALIZM-I-JEZYK-research-2026-12-18.md.
+Werdykt researchu: nie ma jednego „programu do realizmu"; realizm
+dokłada się warstwami, a najwięcej za 0 zł daje warstwa C, czyli
+przepisanie wypowiedzi na język MÓWIONY przez LLM, zanim trafi do
+syntezatora — bo to „pisane", zbyt gładkie i kompletne zdania
+zdradzają maszynę, nie barwa głosu (na linii telefonicznej Zadarmy
+pasmo 300–3400 Hz i tak ucina wierność barwy; przeżywają rytm,
+pauzy i zachowanie konwersacyjne). Ten przyrost wdraża warstwę C
+w CORE, nad głosami Chirp 3: HD z shipa 044 (tamtej pracy nie
+duplikuje — dokłada się do niej przez opcjonalny SSML w adapterze
+Google).
+
+CO POWSTAŁO
+
+1. Lekka trasa rozwinięcia (src/typed-speech.ts +
+   POST /v1/core/voice/expand-typed, scope core:write):
+   - rozwinięcie skrótu właściciela NIE idzie już pełną trasą
+     czatu (pomiar prototypu: ~5,6 s), tylko dedykowanym lekkim
+     wywołaniem runChatTurn (sesja typed-speech:*, voiceMode):
+     krótki wsad klasyfikuje się jako lekki, więc każdy dostawca
+     obsługuje go swoim małym modelem (CHAT_LIGHT_MODELS)
+     z budżetem wyjścia klasy lekkiej; cel etapu ≤1,5 s, a czas
+     jest mierzony i zwracany w odpowiedzi (expandMs oraz ms
+     całości) — bez zgadywania;
+   - JEDNO wywołanie robi rozwinięcie I przepisanie na mówiony
+     (reguły promptu z researchu sekcja 5): krótkie zdania
+     (jedno = jedna myśl), liczby/daty/godziny/kwoty słownie,
+     formy rozmowy zamiast urzędowych, zakaz dopowiadania faktów;
+   - odpowiedź drabiny zapasowej (cache/reguły) jest ODRZUCANA —
+     wypowiedź do rozmowy musi pochodzić z modelu; inaczej
+     endpoint zwraca uczciwe 502 z listą prób, zamiast czytać
+     rozmówcy cudzą albo regułową odpowiedź;
+   - odpowiedź niesie trzy postacie: writtenText (surowe zdanie
+     pisane modelu), spokenText (po strażach deterministycznych —
+     to słyszy rozmówca) i ttsSsml (bliźniak SSML z pauzami).
+
+2. Deterministyczne straże warstwy C (czysty kod, bez modelu):
+   - polska werbalizacja liczb (verbalizeNumbersPl): daty ISO
+     i kropkowe (dzień słownie w dopełniaczu + miesiąc + rok),
+     godziny (liczebnik porządkowy + minuty), kwoty zł/gr i EUR
+     z poprawną odmianą paucalną, procenty, liczby dziesiętne
+     („przecinek" + cyfry), tysiące z separatorami, telefony
+     9-cyfrowe cyfra po cyfrze, minus. Model jest proszony
+     o liczby słownie w prompcie, a ta warstwa GWARANTUJE, że
+     żadna cyfra nie dojedzie do syntezatora;
+   - TWARDE reguły dysfluencji (applySpokenGuards) — egzekwowane
+     kodem, nie uznaniem modelu: co najwyżej JEDNA drobna
+     dysfluencja (wypełniacz yyy/eee albo fałszywy start „no, …")
+     na całą wypowiedź; ZERO dysfluencji w zdaniach CHRONIONYCH,
+     czyli zawierających liczby, daty, godziny, kwoty, procenty
+     albo decyzje (wykrywane deterministycznie: cyfry, liczebniki
+     słowne, waluty, nazwy miesięcy/dni, czasowniki decyzyjne);
+     gdy model nie dał żadnej, a wypowiedź ma dość długie zdanie
+     niechronione, straż wstawia dokładnie jeden łagodny fałszywy
+     start — zmierzony w badaniach zysk spontaniczności bez
+     dotykania faktów i decyzji. Zdania krótkie i w całości
+     chronione zostają bez dysfluencji.
+
+3. Prozodia dla syntezatora: buildTypedSpeechSsml dokłada pauzy
+   (<break> 350 ms między zdaniami, 200 ms przy myślniku).
+   Chirp 3: HD przyjmuje SSML wyłącznie w syntezie synchronicznej —
+   tryb pisany syntetyzuje całe krótkie wypowiedzi, więc to
+   wystarcza i streamingu nie potrzeba (research sekcja 3.3).
+   Plumbing: POST /v1/core/voice/synthesize przyjmuje opcjonalne
+   pole ssml; adapter Google wysyła je jako input.ssml (kap
+   bajtowy liczony od ładunku SSML), pozostałe adaptery je
+   ignorują i mówią zwykły tekst; pole voice wyniku bez zmian.
+
+4. Zestawy fraz z jednego źródła (GET /v1/core/voice/typed-speech/
+   phrases, scope core:read): backchannele (Mhm / Jasne / Rozumiem /
+   Aha / Dobrze / No tak) i pełny repertuar fraz naprawczych
+   z projektu trybu (nie dosłyszałem / kupowanie czasu /
+   potwierdzenie) — stałe teksty, które klient syntetyzuje Z GÓRY
+   przy starcie rozmowy i odtwarza natychmiast, bez LLM i bez
+   syntezy na żywo. Backchannel z zasady nie przerywa rozmówcy:
+   gra wyłącznie przyciskiem właściciela w naturalnej pauzie.
+
+5. Prototyp (~/workspace/prototyp-piszesz-mowi/) przepisany na
+   warstwę C: serwer woła expand-typed zamiast sesji czatu
+   (koniec pomiarów 5,6 s jako ścieżki), strona pokazuje trzy
+   etapy każdej wymiany (skrót → pisane → mówione) wraz
+   z raportem straży (ile dysfluencji zachowano/usunięto/
+   wstawiono, ile zdań chronionych), ma osobny rząd przycisków
+   backchanneli obok fraz naprawczych (oba zestawy z endpointu
+   fraz CORE, wstępnie syntezowane do cache) i przekazuje
+   ttsSsml do syntezy. README prototypu zaktualizowane.
+
+TESTY
+- Nowy plik test/typed-speech.test.ts: 20 testów czystych —
+  liczebniki i odmiana paucalna, werbalizacja (kwoty z groszami,
+  daty ISO/kropkowe, godziny, procenty, dziesiętne, telefon,
+  minus), wykrywanie zdań chronionych (liczby/daty/kwoty/decyzje),
+  reguły dysfluencji (usuwanie z chronionych, kap jednej
+  na wypowiedź, wstawianie tylko na zdaniu bezpiecznym, brak
+  wstawiania przy samych chronionych i przy krótkich zdaniach),
+  SSML (pauzy + escaping), zestawy fraz.
+- Pełna suita: 497/497 PASS (19 plików; w tym przyrosty 044
+  i Profilu rozmówcy już obecne w drzewie), typecheck czysty.
+
+GRANICE DOTRZYMANE
+- Tylko darmowe trasy (lekka trasa jedzie na tych samych pulach
+  free co czat; zapora may_train i hard stop pul bez zmian).
+- TTS na produkcji nadal uczciwie unconfigured — brak
+  GOOGLE_CLOUD_API_KEY na Workerze (krok właściciela wg
+  instrukcji z shipa 044); warstwa C działa mimo to w pełni
+  po stronie tekstu, a SSML zadziała od pierwszej syntezy
+  po wklejeniu klucza. To nie jest defekt tego przyrostu.
+- Numeru Zadarmy nie zamawiano; mostek mediowy etapu 2 bez zmian
+  (osobna decyzja); ceny i pule minut bez zmian.
+- Konwersja głosu (RVC) i tagi emocji ElevenLabs świadomie poza
+  zakresem — werdykt researchu: etap 2 / tylko decyzją właściciela
+  o pakiecie płatnym.
