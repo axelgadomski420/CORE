@@ -26,6 +26,7 @@ import {
 } from './llm-optimizer.js';
 import { forecastPoolSkips } from './forecast.js';
 import {
+  budgetForServingModel,
   classifyTaskWeight,
   estimateTextTokens,
   historyBudgetForClass,
@@ -418,6 +419,12 @@ class FakeChatAdapter implements ChatAdapter {
     if (lastUser.includes(`FAIL:${this.provider}`)) {
       throw new ChatProviderError('http_error', `fake ${this.provider} rate limited (test marker)`, 429, true);
     }
+    if (lastUser.includes(`EMPTY:${this.provider}`)) {
+      // NAPRAWA 0.38.2 test marker: the provider completes with
+      // EMPTY text (the silent light-class outcome) — the ladder
+      // must move on within the turn, not serve the emptiness.
+      return { text: '', inputTokens: 10, outputTokens: 0 };
+    }
     if (lastUser.includes('SLOW_TURN')) {
       for (let i = 0; i < 12; i++) {
         await new Promise((resolve) => setTimeout(resolve, 50));
@@ -791,6 +798,14 @@ export async function runChatTurn(
     // name the EFFECTIVE model, so the record never claims the
     // primary answered when the small model did.
     const effectiveModel = (weightClass === 'light' ? CHAT_LIGHT_MODELS[providerId] : undefined) ?? adapter.model;
+    // NAPRAWA 0.38.2 (weryfikacja na żywo 0.38.1): podłoga
+    // budżetu modelu rozumującego także na płaszczyźnie czatu.
+    // Lekka tura na podłodze Workers AI (Qwen3, model
+    // rozumujący) przy budżecie 192 zwracała na żywo PUSTĄ
+    // odpowiedź ze statusem ok — budżet zjadało rozumowanie,
+    // dokładnie jak w krokach misji (naprawa 0.38.0b). Budżet
+    // próby liczy więc model EFEKTYWNY tej próby.
+    const attemptOutputBudget = budgetForServingModel(outputBudget, effectiveModel, 'chat');
     attemptStart = Date.now();
     if (input.isCancelled && (await input.isCancelled())) {
       attempts.push({ provider: providerId, model: effectiveModel, status: 'interrupted', error_code: 'barge_in' });
@@ -866,7 +881,7 @@ export async function runChatTurn(
           isCancelled: input.isCancelled,
           ...(toolsForAdapter ? { tools: toolsForAdapter } : {}),
           ...(effectiveModel !== adapter.model ? { modelOverride: effectiveModel } : {}),
-          maxOutputTokens: outputBudget,
+          maxOutputTokens: attemptOutputBudget,
         },
       );
       await settleRunStep(db, { organizationId: input.organizationId, runId, inputTokens: completion.inputTokens, outputTokens: completion.outputTokens });
@@ -918,7 +933,7 @@ export async function runChatTurn(
             isCancelled: input.isCancelled,
             tools: toolsForAdapter,
             ...(effectiveModel !== adapter.model ? { modelOverride: effectiveModel } : {}),
-            maxOutputTokens: outputBudget,
+            maxOutputTokens: attemptOutputBudget,
           },
         );
         await settleRunStep(db, { organizationId: input.organizationId, runId, inputTokens: completion.inputTokens, outputTokens: completion.outputTokens });
@@ -927,6 +942,28 @@ export async function runChatTurn(
         attempts.push({ provider: providerId, model: effectiveModel, status: 'interrupted', error_code: 'barge_in' });
         await finishRun('failed');
         return { status: 'interrupted', attempts, toolsUsed, toolTurns };
+      }
+      // NAPRAWA 0.38.2 (weryfikacja na żywo 0.38.1): PUSTA
+      // odpowiedź modelu (pusty/whitespace-only tekst bez
+      // wywołań narzędzi) NIE jest udaną turą — to ten sam
+      // objaw klasy lekkiej co w misjach (budżet zjedzony
+      // rozumowaniem albo model milczący). Próba jest
+      // odnotowana jako failed/empty_response, a drabina idzie
+      // dalej w tej samej turze; dopiero wyczerpanie drabiny
+      // oddaje turę szczeblom cache/rules, które pustki nie
+      // zwracają. Wcześniej tura kończyła się completed z
+      // pustym reply — na żywo dokładnie tak odpowiedziała
+      // podłoga przy budżecie 192 (patrz podłoga wyżej).
+      if (!(completion.text ?? '').trim() && !(completion.toolCalls && completion.toolCalls.length > 0)) {
+        const attempt: ChatAttempt = { provider: providerId, model: effectiveModel, status: 'failed', error_code: 'empty_response', http_status: null };
+        attempts.push(attempt);
+        await ledger(attempt, {
+          inputTokens: completion.inputTokens,
+          outputTokens: completion.outputTokens,
+          latencyMs: Date.now() - attemptStart,
+          errorMessage: 'empty_response: provider completed with empty text; the ladder moves on within the same turn',
+        });
+        continue;
       }
       const attempt: ChatAttempt = { provider: providerId, model: effectiveModel, status: 'ok' };
       attempts.push(attempt);

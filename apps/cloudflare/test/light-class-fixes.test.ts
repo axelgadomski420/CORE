@@ -256,6 +256,32 @@ describe('naprawa 0.38.0 (a): błąd HTTP primary nie kończy tury czatu', () =>
   }, 60_000);
 });
 
+describe('naprawa 0.38.2 (weryfikacja na żywo 0.38.1): pusta odpowiedź czatu nie jest udaną turą', () => {
+  it('podłoga budżetu czatu: lekka tura na modelu rozumującym dostaje 1024 zamiast 192', () => {
+    expect(budgetForServingModel(192, '@cf/qwen/qwen3.8-27b', 'chat')).toBe(1024);
+    expect(budgetForServingModel(192, 'openai/gpt-oss-20b', 'chat')).toBe(1024);
+    expect(budgetForServingModel(512, '@cf/meta/llama-3.3-70b-instruct-fp8-fast', 'chat')).toBe(512);
+  });
+
+  it('pusta odpowiedź dostawcy → drabina idzie dalej w tej samej turze i odpowiada z następnej trasy', async () => {
+    const result = await runChatTurn(envBase(), {
+      organizationId: 'org-fix-chat-empty',
+      sessionId: 'session-fix-chat-empty',
+      generation: 1,
+      messages: [
+        { role: 'system', content: 'Jesteś CORE.' },
+        { role: 'user', content: 'EMPTY:groq Krótkie pytanie testowe.' },
+      ],
+    });
+    expect(result.status).toBe('completed');
+    expect(result.provider).toBe('mistral');
+    expect((result.text ?? '').trim().length).toBeGreaterThan(0);
+    const groqAttempt = result.attempts.find((a) => a.provider === 'groq');
+    expect(groqAttempt?.status).toBe('failed');
+    expect(groqAttempt?.error_code).toBe('empty_response');
+  }, 60_000);
+});
+
 describe('naprawa 0.38.0 (c): potwierdzony 402 = billing_unavailable, trasa pomijana w drabinie', () => {
   it('najnowsze zdarzenie 402 stawia stan; plan trasy pomija dostawcę; późniejszy sukces stan zdejmuje', async () => {
     const org = 'org-fix-billing';

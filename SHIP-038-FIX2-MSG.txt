@@ -1,0 +1,11 @@
+CORE 0.38.2-czat-pustka: pusta odpowiedź na płaszczyźnie CZATU — podłoga budżetu modelu rozumującego w turze + pustka jako próba nieudana w drabinie (rozszerzenie naprawy klasy lekkiej wymuszone weryfikacją na żywo 0.38.1)
+
+Drugi przyrost naprawczy do 0.38.0, wymuszony WERYFIKACJĄ NA ŻYWO 0.38.1 (2026-12-18 ~06:35 CET). Po deployu 0.38.1 status nazwał degradację Mistrala poprawnie (billing_unavailable, skipped), a lekka tura czatu przeszła HTTP 200 z próbą mistral=blocked_policy/llm_billing_unavailable i obsługą przez podłogę Workers AI — ale pole reply było PUSTE: podłoga (Qwen3.8-27B, model rozumujący) przy lekkim budżecie czatu 192 tokenów zwróciła pusty tekst ze statusem ok, bo budżet zjadło rozumowanie. Ten sam korzeń co naprawa (b) dla misji, druga płaszczyzna: ekonomia 0.37.0 dała czatowi budżety bez podłogi rozumowania, a router czatu traktował pustą odpowiedź jak udaną turę.
+
+ZMIANY (src/core-models.ts, runChatTurn):
+1. Podłoga budżetu modelu rozumującego w turze czatu: budżet próby liczy model EFEKTYWNY tej próby (budgetForServingModel z src/token-economy.ts, kształt 'chat'): lekka tura na modelu rozumującym (podłoga Qwen3, lekki Groq gpt-oss-20b) dostaje sufit 1024 zamiast 192; modele nierozumujące zachowują budżety klasy bez zmian. Sufit, nie cel — koszt to tylko tokeny faktycznie wyemitowane.
+2. Pusta odpowiedź (pusty/whitespace-only tekst bez wywołań narzędzi) NIE kończy tury jako completed: próba jest odnotowana failed/empty_response w rejestrze prób i telemetrii, a drabina idzie dalej w TEJ SAMEJ turze; dopiero wyczerpanie drabiny oddaje turę szczeblom cache/rules, które pustki nie zwracają. Adapter testowy dostał marker EMPTY:<provider> (osprzęt testowy, nie zachowanie produktu).
+
+TESTY: 2 nowe testy w test/light-class-fixes.test.ts (podłoga czatu jako czysta funkcja; tura z pustą odpowiedzią pierwszej trasy kończy się niepustą odpowiedzią drugiej trasy z próbą failed/empty_response). Pełna suita + typecheck przed shipem: patrz wpis w PROGRESS.md.
+
+ZASADY ZACHOWANE: tylko darmowe trasy; ceny i pule minut bez zmian; weryfikacja na żywo w małej skali na danych publicznych.
