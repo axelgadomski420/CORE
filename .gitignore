@@ -11,3 +11,10 @@ apps/web/dev-dist/
 coverage/
 test-results/
 apps/cloudflare/.test-dist/
+
+# Dopisek przy założeniu lokalnego repozytorium (2026-12-18):
+# experiments/ to dane treningowe i venv (~7,3 GB), nie kod źródłowy
+# CORE — zostają na dysku, poza historią git.
+experiments/
+.wrangler/
+*.ship-state.json*

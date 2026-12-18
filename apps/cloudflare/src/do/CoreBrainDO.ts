@@ -118,7 +118,11 @@ export class CoreBrainDO extends DurableObject<Env> {
     } catch (e) {
       const status = typeof (e as { status?: unknown }).status === 'number' ? ((e as { status: number }).status) : 500;
       const code = typeof (e as { code?: unknown }).code === 'string' ? ((e as { code: string }).code) : 'internal_error';
-      return json({ error: { code, message: e instanceof Error ? e.message : String(e) } }, status);
+      // Szczegół wyjątku zostaje po stronie serwera (log), nigdy u klienta —
+      // stała koperta błędu jak w standardzie rodziny (LEGAL: {error:'internal'}).
+      // Wcześniej odpowiedź niosła e.message (analiza kodu 2026-12-18, pozycja 9).
+      console.error('core_brain_do_error', e instanceof Error ? e.message : String(e));
+      return json({ error: { code, message: 'Internal error' } }, status);
     }
   }
 

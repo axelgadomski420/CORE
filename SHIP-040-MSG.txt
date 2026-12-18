@@ -1,0 +1,28 @@
+CORE 0.39.1-koperta-do: stała koperta błędu CoreBrainDO + pierwsze lokalne repozytorium git
+
+Przyrost ze wzmocnienia najsłabszych punktów rodziny (analiza kodu
+2026-12-18, pozycje 9 i 1 rankingu długu technicznego).
+
+1) CoreBrainDO — koniec treści wyjątku w odpowiedzi błędu.
+Catch-all Durable Object sesji (apps/cloudflare/src/do/CoreBrainDO.ts)
+jako jedyne miejsce w rodzinie zwracał w kopercie błędu e.message,
+czyli treść wyjątku mogła trafić do klienta. Teraz — zgodnie ze
+standardem rodziny (LEGAL zwraca stałe {error:'internal'} i ma na to
+test SEC) — odpowiedź niesie stały komunikat 'Internal error', a kod
+i status błędu zostają bez zmian; szczegół wyjątku trafia wyłącznie
+do logu serwera (console.error 'core_brain_do_error'), więc
+diagnostyka nie ginie, a wnętrze aplikacji nie wycieka.
+
+2) Pierwsze lokalne repozytorium git drzewa CORE.
+CORE nie miało lokalnego .git — historia istniała tylko w mechanizmie
+ship/snapshot. Założono repozytorium na zweryfikowanym stanie
+0.39.0 (commit lokalny 241b99d, bez pusha — push idzie jak dotąd
+mechanizmem shipa): 391 plików, .gitignore rozszerzony o experiments/
+(dane i venv ~7,3 GB poza historią), .wrangler/ i *.ship-state.json*;
+skan wzorców sekretów po zawartości commita: zero trafień.
+
+Weryfikacja przed shipem: typecheck czysty; pełna suita Cloudflare
+423/423 PASS w dwóch osobnych biegach (pierwszy bieg 422/423 to
+znany flake czasowy testu evidence pod obciążeniem — w izolacji 9/9,
+drugi bieg kompletny 423/423). Zakres delty: wyłącznie
+CoreBrainDO.ts i wrangler.toml (APP_VERSION 0.39.1-koperta-do).
