@@ -593,12 +593,16 @@ function refreshApprovals() {
     var items = r.body.items || [];
     refreshApprovalPill();
     if (items.length === 0) { $('apprList').innerHTML = '<span class="empty">Brak akcji oczekujących na potwierdzenie.</span>'; return; }
-    var html = '<table><tr><th>Akcja</th><th>Rodzaj</th><th>Szczegóły</th><th>Decyzja</th></tr>';
+    // Wybór sędziego CORE (pokaz AXUI, 2026-12-18): karta decyzji wariant A
+    // „Wniosek na górze" — najpierw wniosek (tytuł akcji), potem rodzaj
+    // i szczegóły, na dole przyciski decyzji. Zastępuje tabelę decyzyjną.
+    var html = '';
     items.forEach(function (a) {
-      html += '<tr><td>' + esc(a.title) + '</td><td>' + esc(a.kind) + '</td><td>' + esc(fmtDetail(a.detail)) + '</td>' +
-        '<td><button class="act" data-approve="' + a.id + '">Zatwierdź</button> <button class="danger" data-reject="' + a.id + '">Odrzuć</button></td></tr>';
+      html += '<div class="decision-card"><p class="decision-conclusion">' + esc(a.title) + '</p>' +
+        '<p class="muted">' + esc(a.kind) + '</p><p>' + esc(fmtDetail(a.detail)) + '</p>' +
+        '<div class="row"><button class="act" data-approve="' + a.id + '">Zatwierdź</button> <button class="danger" data-reject="' + a.id + '">Odrzuć</button></div></div>';
     });
-    $('apprList').innerHTML = html + '</table>';
+    $('apprList').innerHTML = html;
     $('apprList').querySelectorAll('[data-approve]').forEach(function (b) {
       b.addEventListener('click', function () { resolveApproval(b.getAttribute('data-approve'), 'approved'); });
     });
@@ -1075,7 +1079,7 @@ function buildSignalShape(mc) {
       + Math.sin(x * 6.2832 * f2 + ph * 2) * amp * 0.4;
     pts.push(Math.max(0.04, Math.min(0.96, v)));
   }
-  return { hasData: true, points: pts, activity: activity, level: level, accuracy: accuracy };
+  return { hasData: true, points: pts, activity: activity, level: level, accuracy: accuracy, mc: mc };
 }
 // LUMEN-SIGNAL-END
 var signalState = { shape: null, phase: 0, timer: null, impulseUntil: 0, impulseTimer: null };
@@ -1109,11 +1113,26 @@ function drawSignal(canvas, shape) {
     if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
   }
   ctx.strokeStyle = shape.hasData ? sigColor : flatColor;
-  ctx.lineWidth = hc ? 3 : 1.6;
+  // Wybór sędziego CORE (pokaz AXUI, 2026-12-18): linia sygnatury wariant B
+  // „Po — węzeł sprawy": pełna grubość linii (2.2), wyraźny węzeł sprawy
+  // na środku przebiegu i etykieta węzła pod linią (patrz setSignalShape).
+  ctx.lineWidth = hc ? 3 : 2.2;
   ctx.shadowBlur = (!hc && shape.hasData && !reducedMotion()) ? 8 : 0;
   ctx.shadowColor = 'rgba(165,160,255,0.8)';
   ctx.stroke();
   ctx.shadowBlur = 0;
+  // Węzeł sprawy: środek linii = miejsce bieżącej sprawy/decyzji.
+  if (shape.hasData) {
+    var midIdx = Math.floor((pts.length - 1) / 2);
+    var midV = Math.max(0.02, Math.min(0.98, pts[midIdx]));
+    ctx.beginPath();
+    ctx.arc(w / 2, h - midV * h, hc ? 5 : 4.5, 0, 6.2832);
+    ctx.fillStyle = sigColor;
+    ctx.shadowBlur = hc ? 0 : 10;
+    ctx.shadowColor = 'rgba(165,160,255,0.9)';
+    ctx.fill();
+    ctx.shadowBlur = 0;
+  }
   // The leading point: the "now" end of the signal.
   var lastV = Math.max(0.02, Math.min(0.98, pts[pts.length - 1]));
   ctx.beginPath();
@@ -1146,7 +1165,11 @@ function drawSignals() {
 }
 function setSignalShape(shape) {
   signalState.shape = shape;
-  var label = shape.hasData ? '' : 'Spokojnie — na razie nic się nie dzieje.';
+  // Wariant B „Po — węzeł sprawy": etykieta węzła z wartością z rekordów
+  // Mission Control (sprawy czekające na decyzję), nie dekoracja.
+  var label = shape.hasData
+    ? 'Węzeł sprawy · sprawy do decyzji: ' + (((shape.mc && shape.mc.pyramid) || {}).steps_waiting_approval || 0)
+    : 'Spokojnie — na razie nic się nie dzieje.';
   if ($('sigChatState')) $('sigChatState').textContent = label;
   if ($('sigMissionState')) $('sigMissionState').textContent = label;
   drawSignals();
@@ -1866,7 +1889,7 @@ function renderAccountCard() {
   var card = $('accountCard');
   if (!card || !ecoAccount) return;
   card.hidden = false;
-  var links = 'CORE · SALDO · Halo';
+  var links = 'CORE · SALDO · HALO · LUMLIST · LEGAL · STORE';
   $('accountInfo').textContent = ecoAccount.display_name + ' · ' + ecoAccount.email + ' · organizacja ' + String(ecoAccount.organization_id || '').slice(0, 13) + '… · aplikacje: ' + links + ' (active)';
 }
 
@@ -2064,7 +2087,7 @@ $('btnGoLogin').addEventListener('click', function () { showView('login'); });
 
 // ------------------------------------------------------------ samouk „Na dzień dobry"
 var TUT_STEPS = [
-  { title: 'Na dzień dobry — witaj w ekosystemie', body: 'Masz jedno konto na wszystko. CORE to mózg i podstawa ekosystemu: na nim stoją SALDO (finanse i księgowość) oraz Halo (sekretarka głosowa). Nie musisz zakładać kolejnych kont ani niczego przepisywać — aplikacje rodziny rozpoznają Cię po tym koncie.', view: null },
+  { title: 'Na dzień dobry — witaj w ekosystemie', body: 'Masz jedno konto na wszystko. CORE to mózg i podstawa ekosystemu: na nim stoi cała rodzina: SALDO (finanse i księgowość), HALO (sekretarka głosowa), LUMLIST (przeglądarka i poczta), LEGAL (prawnik od kruczków w umowach) i STORE (sklep). Nie musisz zakładać kolejnych kont ani niczego przepisywać — aplikacje rodziny rozpoznają Cię po tym koncie.', view: null },
   { title: 'Krok 1: Rozmowa czatem', body: 'Na co dzień po prostu piszesz do CORE, jak do człowieka: „co mam dziś do zrobienia?", „ile mam minut?", „przygotuj podsumowanie". CORE odpowiada z Twoich danych i niczego nie robi po cichu — rzeczy ważne kładzie Ci do akceptacji.', view: 'chat' },
   { title: 'Krok 2: Przycisk telefonu', body: 'Duży przycisk telefonu w Rozmowie otwiera rozmowę głosową w aplikacji: mówisz, CORE odpowiada na głos, a zapis rozmowy i akcje widać w tle. Po 5 sekundach ciszy CORE sam się rozłączy. To rozmowa przez aplikację, nie połączenie operatorskie.', view: 'chat' },
   { title: 'Krok 3: Akceptacje', body: 'Każda akcja o skutkach — wywołanie integracji, zakup numeru, zmiana — najpierw czeka w „Potwierdzeniach" na Twoje „Zatwierdź". Odrzucenie niczego nie wykonuje. Decyzja zawsze należy do Ciebie.', view: 'approvals' },
@@ -2687,7 +2710,10 @@ function aetherPlay(shape) {
         setTimeout(aetherHide, 1400);
         return;
       }
-      aether.dur = shape === 'seal' ? 1500 : 3000;
+      // Wybór sędziego CORE (pokaz AXUI, 2026-12-18): ceremonia startu
+      // wariant B „Rysowanie linii" ~0,9 s — startowa sygnatura domyka się
+      // w 900 ms (wcześniej 3000 ms); pieczęć decyzji (seal) bez zmian.
+      aether.dur = shape === 'seal' ? 1500 : 900;
       aether.playing = true; aether.frames = 0; aether.ft = 0;
       aether.startT = performance.now(); aether.lastT = 0;
       if (aether.raf) cancelAnimationFrame(aether.raf);

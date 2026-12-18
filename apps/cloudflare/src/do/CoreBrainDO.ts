@@ -12,7 +12,9 @@ import {
   getCoreBalance,
   invokeIntegration,
   loadCoreSession,
+  minutesGateApplies,
   requireMinutes,
+  requireTurnMinutes,
   resolveCallType,
   toolCallDto,
   type CoreCallType,
@@ -140,11 +142,13 @@ export class CoreBrainDO extends DurableObject<Env> {
     }
     // Minutes are checked BEFORE the session exists (owner's rule:
     // no balance, no conversation — a hard 402, not a session that
-    // dies on its first turn), per call type since CF-12. The
+    // dies on its first turn), per call type since CF-12 — VOICE
+    // ONLY since the owner's 2026-12-16 decision: text sessions
+    // (the control-panel chat) are never gated by the pools. The
     // Worker addresses this object by the session id it generated,
     // so the D1 row carries that id.
     const callType = resolveCallType(mode, body['call_type']);
-    await requireMinutes(this.env.DB, organizationId, callType);
+    if (minutesGateApplies(mode)) await requireMinutes(this.env.DB, organizationId, callType);
     const requestedId = typeof body['session_id'] === 'string' && /^[0-9a-f-]{36}$/.test(body['session_id']) ? body['session_id'] : undefined;
     const session = await createCoreSession(this.env.DB, { organizationId, applicationId, apiKeyId, mode, callType, ...(requestedId ? { id: requestedId } : {}) });
     this.setMeta({ session_id: session.id, organization_id: organizationId, application_id: applicationId, api_key_id: apiKeyId, mode, call_type: callType, generation: 0, barge_generation: -1 });
@@ -178,9 +182,11 @@ export class CoreBrainDO extends DurableObject<Env> {
       return json({ error: { code: 'session_ended', message: 'This CORE session has ended; start a new one' } }, 409);
     }
     // Minutes BEFORE the turn (owner's hard rule), in the
-    // session's call type pools (CF-12).
+    // session's call type pools (CF-12) — voice turns only since
+    // 2026-12-16; text turns pass through the same seam ungated
+    // and only read the balance for the response.
     const callType: CoreCallType = meta.call_type ?? resolveCallType(meta.mode);
-    const balanceBefore = await requireMinutes(db, meta.organization_id, callType);
+    const balanceBefore = await requireTurnMinutes(db, meta.organization_id, meta.mode, callType);
     // CF-23: the test plan's daily query fuse (a no-op for every
     // organization without an active test plan).
     await assertTestQueryBudget(db, meta.organization_id);

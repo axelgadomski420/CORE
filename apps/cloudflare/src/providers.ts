@@ -89,6 +89,11 @@ export interface Env {
   STRIPE_PRICE_TEST_TOPUP?: string;
   STRIPE_BASE_URL?: string;
   ADMIN_EMAIL?: string;
+  /** POCZTA-AXUI (2026-12-18): domena pocztowa tożsamości ekosystemu
+   * (src/mail-identity.ts). Brak = domyślnie 'axui.pl' (decyzja
+   * właściciela 2026-12-17). Zmienna istnieje po to, żeby zmiana
+   * domeny tożsamości była konfiguracją, nie przebudową kodu. */
+  MAIL_DOMAIN?: string;
   /** CF-21: GUS BIR (REGON) registry for the ecosystem registration
    * auto-fill (pattern ported from SALDO). GUS_BIR_KEY is a SECRET
    * (`wrangler secret put GUS_BIR_KEY`) — the production key is free

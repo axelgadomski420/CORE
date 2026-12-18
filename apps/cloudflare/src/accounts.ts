@@ -3,6 +3,7 @@ import { appendAudit, newId, nowIso } from './db.js';
 import type { Env } from './providers.js';
 import { sha256Hex, timingSafeEqualHex } from './util.js';
 import { validateNip } from './gus.js';
+import { allocateMailAddress, mailDomainOf } from './mail-identity.js';
 
 /**
  * CF-21: ecosystem accounts — the identity home of the whole
@@ -285,6 +286,9 @@ export interface RegisterResult {
   account: EcosystemAccountRow;
   sessionToken: string;
   appLinks: { app_key: string; status: string; created_at: string }[];
+  /** POCZTA-AXUI: adres tożsamości @axui.pl przydzielony w tym samym
+   * batchu co konto (trójtożsamość) — patrz src/mail-identity.ts. */
+  mailAddress: string;
 }
 
 export async function registerAccount(env: Env, input: RegisterInput): Promise<RegisterResult> {
@@ -324,6 +328,11 @@ export async function registerAccount(env: Env, input: RegisterInput): Promise<R
   if (existing) {
     throw new HttpError(409, 'email_exists', 'Konto z tym adresem e-mail już istnieje — zaloguj się zamiast zakładać drugie.');
   }
+  // POCZTA-AXUI (trójtożsamość): adres imienazwisko@axui.pl liczony
+  // PRZED batchem i dokładany do TEGO SAMEGO batcha — błąd przydziału
+  // (nazwa bez liter) przerywa rejestrację, zanim cokolwiek powstanie,
+  // a awaria batcha cofa konto, klucz, AppLinki i adres razem.
+  const mailAddress = await allocateMailAddress(db, input.displayName, mailDomainOf(env));
   const now = nowIso();
   const accountId = newId();
   const organizationId = `org-${newId()}`;
@@ -368,6 +377,12 @@ export async function registerAccount(env: Env, input: RegisterInput): Promise<R
          VALUES (?, ?, ?, ?, ?, ?, 600, ?)`,
       )
       .bind(keyId, organizationId, 'ecosystem-account', keyMaterial.prefix, keyHash, JSON.stringify([...ECOSYSTEM_KEY_SCOPES]), now),
+    db
+      .prepare(
+        `INSERT INTO ecosystem_mail_addresses (address, account_id, organization_id, created_at)
+         VALUES (?, ?, ?, ?)`,
+      )
+      .bind(mailAddress, accountId, organizationId, now),
     ...appLinkRows.map((row) =>
       db
         .prepare(`INSERT INTO app_links (id, organization_id, app_key, status, created_at) VALUES (?, ?, ?, 'active', ?)`)
@@ -389,11 +404,11 @@ export async function registerAccount(env: Env, input: RegisterInput): Promise<R
     action: 'ecosystem.register',
     entityType: 'ecosystem_account',
     entityId: accountId,
-    metadata: { app_links: ['core', 'saldo', 'halo'], subject_type: input.subjectType, nip_present: nip !== null },
+    metadata: { app_links: ['core', 'saldo', 'halo'], subject_type: input.subjectType, nip_present: nip !== null, mail_address: mailAddress },
   });
   const account = await loadAccountById(db, accountId);
   if (!account) throw new HttpError(500, 'internal_error', 'Account creation failed');
-  return { account, sessionToken, appLinks: await listAppLinks(db, organizationId) };
+  return { account, sessionToken, appLinks: await listAppLinks(db, organizationId), mailAddress };
 }
 
 // ------------------------------------------------------------ sessions

@@ -1,0 +1,49 @@
+CORE 0.35.0-axui: motyw AXUI Wygląd 1 (wybory sędziego z pokazu) + czat tekstowy poza pulami minut + przyrost pocztowy 0036 (@axui.pl)
+
+Zakres przyrostu (polecenie właściciela 2026-12-18 02:09: „wgrywaj wszędzie
+zaakceptowany motyw" — bramka deployu wspólnego UI zdjęta):
+
+1. Motyw AXUI — trzy wiążące wybory sędziego CORE z pokazu jedynego stylu
+   (~/workspace/ts-spaces/axui-jedyny-styl-pokaz-wygladu; dokument stylu:
+   ~/workspace/proactivity/STYL-AXUI-jedyny-2026-12-18.md), doimplementowane
+   minimalnie w warstwie motywu CORE (public/app.js, public/style.css,
+   regeneracja src/public-assets.ts przez scripts/build-public.mjs):
+   - linia sygnatury wariant B „Po — węzeł sprawy": pełna grubość linii
+     sygnału (2.2), wyraźny węzeł sprawy na środku przebiegu oraz etykieta
+     węzła z wartością z rekordów Mission Control (sprawy czekające na
+     decyzję) — linia nadal rysowana wyłącznie z prawdziwych danych
+     agregatu Mission Control, bez danych płaska linia i nazwany pusty stan;
+   - ceremonia startu wariant B „Rysowanie linii": czas domknięcia sygnatury
+     startowej skrócony z 3000 ms do ~900 ms (pieczęć decyzji bez zmian,
+     ceremonia nadal pomijalna i zgodna z prefers-reduced-motion);
+   - karta decyzji wariant A „Wniosek na górze": lista Potwierdzeń renderuje
+     karty decyzji z wnioskiem (tytułem akcji) na górze, rodzajem
+     i szczegółami pod nim oraz przyciskami decyzji na dole (klasa
+     .decision-card / .decision-conclusion w style.css) — zastępuje tabelę
+     decyzyjną; logika zatwierdzania/odrzucania bez zmian.
+
+2. Patch W-5 z audytu: czat tekstowy poza pulami minut — bramka minut tylko
+   dla sesji głosowych (predykat minutesGateApplies / requireTurnMinutes),
+   sesje tekstowe rozliczane jako 0 minut bez wpisów ledger, status
+   /v1/core/status pokazuje blok minutes_gate; poprawka rozbioru intencji
+   (modelParseStatus: 'ready' oraz 'unverified_live'). Testy:
+   test/text-minutes.test.ts.
+
+3. Przyrost pocztowy POCZTA-AXUI: migracja 0036_mail_identity.sql (tabela
+   ecosystem_mail_addresses) + atomowy przydział adresu
+   imienazwisko@axui.pl przy rejestracji konta ekosystemu w tym samym
+   batchu D1 co konto (src/mail-identity.ts, src/accounts.ts) — awaria
+   przydziału cofa całą rejestrację; konta sprzed migracji mają adres null.
+   Migracja zastosowana na produkcyjnej bazie D1 przy tym deployu
+   i zweryfikowana zapytaniem o tabelę.
+
+Wersja: APP_VERSION 0.34.2 (na żywo 0.34.1-wiertlo-fix) -> 0.35.0-axui.
+Bez zmian cen, pul minut i funkcji poza powyższym zakresem. Zero publikacji
+mechanizmów objętych opisami wynalazków — kod źródłowy w repozytorium
+prywatnym właściciela, powierzchnia produkcyjna bez opisów mechanizmów.
+
+Weryfikacja: typecheck czysty; pełna suita vitest (w tym launch-gate:
+serwowane pliki JS parsują się i osadzona kopia public-assets jest zgodna
+z public/); po deployu: /healthz zwraca 0.35.0-axui, serwowany /app.js
+pobrany i sprawdzony node --check, tabela ecosystem_mail_addresses obecna
+w produkcyjnej D1.

@@ -3543,7 +3543,7 @@ describe('CF audit (whole edition)', () => {
       const freshDb = await fresh.getD1Database('DB');
       const migrationsDir = join(appDir, 'migrations');
       const files = readdirSync(migrationsDir).filter((f) => f.endsWith('.sql')).sort();
-      expect(files.length).toBe(35); // CF-15 added 0015, CF-16 added 0016, CF-10 added 0017-0019, CF-17 added 0020, CF-18 added 0021, CF-19 added 0022, CF-20 added 0023 (stripe_events), CF-21 added 0024 (ecosystem), CF-23 added 0025 (test plan), CF-22 added 0026 (applink tokens), CF-24 added 0027 (strategies + forecasts + context cache), CF-25 added 0028 (intent_requests), CF-26 added 0029 (model_forecasts), UI-UNIF added 0030 (user_theme_prefs), CF-27 added 0031 (failsafe: circuit_breakers, brain_mode_events, app_outbox, chat_response_cache), PIRAMIDA added 0032 (error_guardians), POTWÓR added 0033 (free_quota windows+state), ARCYDZIEŁO added 0034 (intent_app_handlers), DOWODY added 0035 (evidence presets tavily/firecrawl + evidence-brief template)
+      expect(files.length).toBe(36); // CF-15 added 0015, CF-16 added 0016, CF-10 added 0017-0019, CF-17 added 0020, CF-18 added 0021, CF-19 added 0022, CF-20 added 0023 (stripe_events), CF-21 added 0024 (ecosystem), CF-23 added 0025 (test plan), CF-22 added 0026 (applink tokens), CF-24 added 0027 (strategies + forecasts + context cache), CF-25 added 0028 (intent_requests), CF-26 added 0029 (model_forecasts), UI-UNIF added 0030 (user_theme_prefs), CF-27 added 0031 (failsafe: circuit_breakers, brain_mode_events, app_outbox, chat_response_cache), PIRAMIDA added 0032 (error_guardians), POTWÓR added 0033 (free_quota windows+state), ARCYDZIEŁO added 0034 (intent_app_handlers), DOWODY added 0035 (evidence presets tavily/firecrawl + evidence-brief template), POCZTA-AXUI added 0036 (ecosystem_mail_addresses)
       for (const file of files) {
         for (const statement of splitSqlStatements(readFileSync(join(migrationsDir, file), 'utf8'))) {
           await freshDb.prepare(statement).run();
@@ -4825,7 +4825,10 @@ describe('CORE CF-11 (talking assistant in the CF edition)', () => {
     expect(balance0.status).toBe(200);
     expect(balance0.body['agents_active']).toBe(0);
     expect(balance0.body['minutes_remaining']).toBe(0);
-    const refused = await api('/v1/core/sessions', KEY_CORE_B, { method: 'POST', body: JSON.stringify({ mode: 'text' }) });
+    // Owner decision 2026-12-16: the 402 gate applies to VOICE
+    // sessions (and telephony); a TEXT session is never gated —
+    // that half is covered by test/text-minutes.test.ts.
+    const refused = await api('/v1/core/sessions', KEY_CORE_B, { method: 'POST', body: JSON.stringify({ mode: 'voice' }) });
     expect(refused.status).toBe(402);
     expect((refused.body['error'] as Record<string, unknown>)['code']).toBe('minutes_exhausted');
     const bought = await api('/v1/core/agents', KEY_CORE_B, { method: 'POST', body: JSON.stringify({ label: 'Agent B1' }) });
@@ -5038,28 +5041,50 @@ describe('CORE CF-11 (talking assistant in the CF edition)', () => {
     await api(`/v1/core/sessions/${sessionId}/end`, KEY_CORE_A, { method: 'POST', body: '{}' });
   }, 30_000);
 
-  it('ends the session: minutes are charged once (idempotent), the summary goes to the queue', async () => {
+  it('ends the session: a TEXT session charges nothing (owner decision 2026-12-16); a VOICE session is charged once (idempotent); the summary goes to the queue', async () => {
     const before = await api('/v1/core/balance', KEY_CORE_A);
     const ended = await api(`/v1/core/sessions/${sessionA}/end`, KEY_CORE_A, { method: 'POST', body: '{}' });
     expect(ended.status).toBe(200);
     expect(ended.body['status']).toBe('ended');
     expect(ended.body['summary_mode']).toBe('queue');
     expect(ended.body['summary_status']).toBe('queued');
-    expect(Number(ended.body['charged_minutes'])).toBeGreaterThanOrEqual(1);
+    // sessionA is a TEXT session: outside the minute pools since
+    // 2026-12-16 — it settles at 0, writes no ledger rows and the
+    // balance does not move.
+    expect(Number(ended.body['charged_minutes'])).toBe(0);
     const after = await api('/v1/core/balance', KEY_CORE_A);
-    expect(Number(after.body['minutes_used_total'])).toBe(Number(before.body['minutes_used_total']) + Number(ended.body['charged_minutes']));
+    expect(Number(after.body['minutes_used_total'])).toBe(Number(before.body['minutes_used_total']));
     const again = await api(`/v1/core/sessions/${sessionA}/end`, KEY_CORE_A, { method: 'POST', body: '{}' });
     expect(again.body['charged_minutes']).toBe(ended.body['charged_minutes']);
-    const ledgerRows = await db
+    const textLedgerRows = await db
       .prepare('SELECT COUNT(*) AS n FROM core_minutes_ledger WHERE session_id = ?')
       .bind(sessionA)
       .first<{ n: number }>();
-    expect(ledgerRows?.n).toBe(1);
+    expect(textLedgerRows?.n).toBe(0);
     const turnAfterEnd = await api(`/v1/core/sessions/${sessionA}/turns`, KEY_CORE_A, {
       method: 'POST',
       body: JSON.stringify({ text: 'za późno' }),
     });
     expect(turnAfterEnd.status).toBe(409);
+
+    // The charging mechanism itself is unchanged — on a VOICE
+    // session: charged once, exactly one ledger row, idempotent.
+    const voiceCreated = await api('/v1/core/sessions', KEY_CORE_A, { method: 'POST', body: JSON.stringify({ mode: 'voice' }) });
+    expect(voiceCreated.status).toBe(201);
+    const voiceId = String(voiceCreated.body['id']);
+    const vBefore = await api('/v1/core/balance', KEY_CORE_A);
+    const vEnded = await api(`/v1/core/sessions/${voiceId}/end`, KEY_CORE_A, { method: 'POST', body: '{}' });
+    expect(vEnded.status).toBe(200);
+    expect(Number(vEnded.body['charged_minutes'])).toBeGreaterThanOrEqual(1);
+    const vAfter = await api('/v1/core/balance', KEY_CORE_A);
+    expect(Number(vAfter.body['minutes_used_total'])).toBe(Number(vBefore.body['minutes_used_total']) + Number(vEnded.body['charged_minutes']));
+    const vAgain = await api(`/v1/core/sessions/${voiceId}/end`, KEY_CORE_A, { method: 'POST', body: '{}' });
+    expect(vAgain.body['charged_minutes']).toBe(vEnded.body['charged_minutes']);
+    const voiceLedgerRows = await db
+      .prepare('SELECT COUNT(*) AS n FROM core_minutes_ledger WHERE session_id = ?')
+      .bind(voiceId)
+      .first<{ n: number }>();
+    expect(voiceLedgerRows?.n).toBe(1);
   });
 
   it('registers an integration and calls it ONLY through the egress gateway (schema first, filler returned)', async () => {
@@ -5922,7 +5947,10 @@ describe('CORE CF-12 (improvement package)', () => {
     expect(b0['pools']['mobile']['agent_limit']).toBe(120);
     expect(b0['pools']['landline']['pack_limit']).toBe(0);
 
-    const created = await api('/v1/core/sessions', KEY12_B, { method: 'POST', body: JSON.stringify({ mode: 'text', call_type: 'landline' }) });
+    // Pools are voice-only since 2026-12-16: a VOICE session with
+    // a declared landline call type is the PSTN pattern and is
+    // what charges (and is gated by) the landline pool.
+    const created = await api('/v1/core/sessions', KEY12_B, { method: 'POST', body: JSON.stringify({ mode: 'voice', call_type: 'landline' }) });
     expect(created.status).toBe(201);
     expect(created.body['call_type']).toBe('landline');
     const sessionId = String(created.body['id']);
@@ -5944,7 +5972,7 @@ describe('CORE CF-12 (improvement package)', () => {
       .prepare("INSERT INTO core_minutes_ledger (id, organization_id, session_id, kind, pool, call_type, minutes, created_at) VALUES (?, 'org-b', 'fake-exhaust-land', 'session_charge', 'agent', 'landline', ?, '2026-12-15T00:00:00.000Z')")
       .bind(crypto.randomUUID(), landRemaining)
       .run();
-    const refused = await api('/v1/core/sessions', KEY12_B, { method: 'POST', body: JSON.stringify({ mode: 'text', call_type: 'landline' }) });
+    const refused = await api('/v1/core/sessions', KEY12_B, { method: 'POST', body: JSON.stringify({ mode: 'voice', call_type: 'landline' }) });
     expect(refused.status).toBe(402);
     expect((refused.body['error'] as Record<string, unknown>)['code']).toBe('minutes_exhausted');
     const mobile = await api('/v1/core/sessions', KEY12_B, { method: 'POST', body: JSON.stringify({ mode: 'voice', call_type: 'mobile' }) });
@@ -5966,9 +5994,9 @@ describe('CORE CF-12 (improvement package)', () => {
     expect(b['pools']['mobile']['pack_limit']).toBe(200);
 
     // The landline agent pool is exhausted (previous test): a new
-    // landline session is covered by the PACK pool, and its charge
-    // lands there — never in the agent pool.
-    const created = await api('/v1/core/sessions', KEY12_B, { method: 'POST', body: JSON.stringify({ mode: 'text', call_type: 'landline' }) });
+    // landline VOICE session is covered by the PACK pool, and its
+    // charge lands there — never in the agent pool.
+    const created = await api('/v1/core/sessions', KEY12_B, { method: 'POST', body: JSON.stringify({ mode: 'voice', call_type: 'landline' }) });
     expect(created.status).toBe(201);
     const sessionId = String(created.body['id']);
     await api(`/v1/core/sessions/${sessionId}/end`, KEY12_B, { method: 'POST', body: '{}' });
@@ -5992,7 +6020,7 @@ describe('CORE CF-12 (improvement package)', () => {
       .run();
     const refusedMobile = await api('/v1/core/sessions', KEY12_B, { method: 'POST', body: JSON.stringify({ mode: 'voice', call_type: 'mobile' }) });
     expect(refusedMobile.status).toBe(402);
-    const landlineOk = await api('/v1/core/sessions', KEY12_B, { method: 'POST', body: JSON.stringify({ mode: 'text', call_type: 'landline' }) });
+    const landlineOk = await api('/v1/core/sessions', KEY12_B, { method: 'POST', body: JSON.stringify({ mode: 'voice', call_type: 'landline' }) });
     expect(landlineOk.status).toBe(201);
     await api(`/v1/core/sessions/${String(landlineOk.body['id'])}/end`, KEY12_B, { method: 'POST', body: '{}' });
 
@@ -7735,6 +7763,58 @@ describe('CORE CF-21 (DZIEŃ DOBRY: ecosystem registration, GUS auto-fill, conse
     expect(consents.find((c) => c.consent_key === 'klauzula_ai')).toBeUndefined();
   }, 60_000);
 
+  it('POCZTA-AXUI: registration allocates imienazwisko@axui.pl atomically, collisions get a suffix', async () => {
+    const first = await api('/v1/ecosystem/register', null, {
+      method: 'POST',
+      body: JSON.stringify({
+        subject_type: 'osoba_prywatna',
+        display_name: 'Łukasz Żółwik',
+        email: 'axui-lukasz1@example.pl',
+        password: 'silne-haslo-axui',
+        consents: PRIVATE_CONSENTS,
+      }),
+    });
+    expect(first.status).toBe(201);
+    expect(first.body['mail_address']).toBe('lukaszzolwik@axui.pl');
+    const firstAccount = first.body['account'] as { id: string };
+    const row = await db.prepare('SELECT address, account_id FROM ecosystem_mail_addresses WHERE address = ?')
+      .bind('lukaszzolwik@axui.pl').first<{ address: string; account_id: string }>();
+    expect(row?.account_id).toBe(firstAccount.id);
+    const me = await api('/v1/ecosystem/me', String(first.body['session_token']));
+    expect(me.body['mail_address']).toBe('lukaszzolwik@axui.pl');
+    // A second person with the same name gets suffix 2 — the base
+    // address stays with the first account (axui-identity rule).
+    const second = await api('/v1/ecosystem/register', null, {
+      method: 'POST',
+      body: JSON.stringify({
+        subject_type: 'osoba_prywatna',
+        display_name: 'Łukasz Żółwik',
+        email: 'axui-lukasz2@example.pl',
+        password: 'silne-haslo-axui',
+        consents: PRIVATE_CONSENTS,
+      }),
+    });
+    expect(second.status).toBe(201);
+    expect(second.body['mail_address']).toBe('lukaszzolwik2@axui.pl');
+    // A name with no letters cannot yield an address: the whole
+    // registration rolls back (no account row is left behind).
+    const noLetters = await api('/v1/ecosystem/register', null, {
+      method: 'POST',
+      body: JSON.stringify({
+        subject_type: 'osoba_prywatna',
+        display_name: '123',
+        email: 'axui-noletters@example.pl',
+        password: 'silne-haslo-axui',
+        consents: PRIVATE_CONSENTS,
+      }),
+    });
+    expect(noLetters.status).toBe(400);
+    expect((noLetters.body['error'] as { code: string }).code).toBe('mail_address_unavailable');
+    const orphan = await db.prepare('SELECT id FROM ecosystem_accounts WHERE email = ?')
+      .bind('axui-noletters@example.pl').first<{ id: string }>();
+    expect(orphan).toBeNull();
+  }, 60_000);
+
   it('login, tutorial progress and session scope: the eco token works in the PWA but is NOT admin', async () => {
     const wrong = await api('/v1/ecosystem/login', null, {
       method: 'POST',
@@ -7955,7 +8035,9 @@ describe('CORE CF-23 (test plan 15 PLN, top-up 5 PLN, monthly minute renewal, WO
     expect(new Date((st2.body['plan'] as { ends_at: string }).ends_at).getTime() - new Date(endsBefore).getTime()).toBe(7 * 86_400_000);
 
     // The test lets the organization talk with NO agent bought:
-    // session create would be a 402 minutes_exhausted without it.
+    // its turns run under the test's daily query cap (text session
+    // creation itself is ungated since 2026-12-16, but the cap —
+    // a separate mechanism — is what this test exercises).
     const session = await api('/v1/core/sessions', KEY_TEST_HTTP, { method: 'POST', body: JSON.stringify({ mode: 'text' }) });
     expect(session.status).toBe(201);
     const sessionId = session.body['id'] as string;

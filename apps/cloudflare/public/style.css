@@ -964,3 +964,10 @@ input[type="checkbox"], input[type="radio"] { accent-color: #7a74e8; width: 16px
    przejście. */
 td { vertical-align: top; }
 tbody tr { transition: background .12s ease; }
+
+/* 9. AXUI (2026-12-18): karta decyzji wariant A „Wniosek na górze"
+   (wybór sędziego CORE z pokazu AXUI) — wniosek pogrubiony na górze
+   karty, szczegóły pod nim, decyzja na dole. */
+.decision-card { border: 1px solid var(--border, #2a2f3a); border-radius: 12px; padding: 12px 14px; margin: 0 0 10px; }
+.decision-card .decision-conclusion { font-size: 1.05em; font-weight: 600; margin: 0.15em 0 0.35em; }
+.decision-card p { margin: 0.25em 0; }

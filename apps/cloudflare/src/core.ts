@@ -34,6 +34,18 @@ import type { BrainApplicationRow } from './people.js';
  * Exhaustion of a call type is a hard 402 with the buy-more offers
  * in the body.
  *
+ * Owner decision 2026-12-16 (supersedes the gating half of the
+ * model above): the minute pools gate VOICE ONLY — in-app voice
+ * sessions and PSTN telephony (the bridge declares the number's
+ * call type on a voice session). TEXT sessions (the in-app /
+ * browser chat) are NEVER gated by the pools and NEVER charged:
+ * since 2026-12-16 09:51 the conversation with CORE is the
+ * ecosystem's only control panel (there is no settings screen),
+ * so a text chat must not die on a telephony balance. The single
+ * seam is minutesGateApplies() + requireTurnMinutes() below; the
+ * test plan's daily query cap (src/testplan.ts) is a separate
+ * mechanism and still applies to text turns.
+ *
  * CF-23 monthly renewal (the owner's subscription truth, now true
  * in code, not just in the price list): AGENT pools are MONTHLY —
  * agent-pool charges count only from the start of the current
@@ -387,10 +399,24 @@ export async function buyMinutePack(
   return { pack: pack!, balance: await getCoreBalance(db, key.organizationId) };
 }
 
+/** Owner decision 2026-12-16: do the minute pools gate this
+ * session mode? Only VOICE draws from the pools (in-app voice and
+ * PSTN telephony alike); TEXT chat is outside the pools entirely —
+ * it is the ecosystem's control panel and is never gated or
+ * charged. Every gate/charge site goes through this predicate. */
+export function minutesGateApplies(mode: string): boolean {
+  return mode === 'voice';
+}
+
+/** The status surface's name for the gate, so apps and the PWA can
+ * show that text chat does not depend on the pools. */
+export const CORE_MINUTES_GATE = { text: 'not_required', voice: 'required', telephony: 'required' } as const;
+
 /** The per-call-type gate: a session/turn of `callType` needs a
  * positive remaining balance IN THAT TYPE's pools (agent first,
  * then pack). Exhaustion is a hard 402 naming the pool and both
- * buy-more offers. */
+ * buy-more offers. VOICE ONLY — call sites gate on
+ * minutesGateApplies() (or use requireTurnMinutes). */
 export async function requireMinutes(db: D1Database, organizationId: string, callType: CoreCallType = 'landline'): Promise<CoreBalance> {
   const balance = await getCoreBalance(db, organizationId);
   const poolBalance = balance.pools[callType];
@@ -409,6 +435,21 @@ export async function requireMinutes(db: D1Database, organizationId: string, cal
     );
   }
   return balance;
+}
+
+/** The before-a-turn balance seam for BOTH turn paths (DO and D1
+ * fallback): voice turns pass through the per-call-type gate
+ * (requireMinutes, hard 402 on exhaustion); text turns are never
+ * gated (owner decision 2026-12-16) — the balance is still read,
+ * because turn responses and the context pack report it. */
+export async function requireTurnMinutes(
+  db: D1Database,
+  organizationId: string,
+  mode: string,
+  callType: CoreCallType,
+): Promise<CoreBalance> {
+  if (!minutesGateApplies(mode)) return getCoreBalance(db, organizationId);
+  return requireMinutes(db, organizationId, callType);
 }
 
 // ------------------------------------------------------------ sessions
@@ -1223,7 +1264,11 @@ export async function endCoreSession(
   }
   const endedAt = nowIso();
   const durationMs = Math.max(0, new Date(endedAt).getTime() - new Date(session.started_at).getTime());
-  const chargedMinutes = durationMs === 0 ? 0 : Math.max(1, Math.ceil(durationMs / 60_000));
+  // Owner decision 2026-12-16: TEXT sessions never draw from the
+  // minute pools — they settle at 0 and write no ledger rows (the
+  // allocation below is skipped entirely when chargedMinutes is
+  // 0). Voice sessions (in-app voice + PSTN) charge as before.
+  const chargedMinutes = !minutesGateApplies(session.mode) || durationMs === 0 ? 0 : Math.max(1, Math.ceil(durationMs / 60_000));
   await db
     .prepare('UPDATE core_sessions SET status = ?, ended_at = ?, charged_minutes = ?, updated_at = ? WHERE id = ?')
     .bind('ended', endedAt, chargedMinutes, endedAt, session.id)
@@ -1321,7 +1366,7 @@ export async function runCoreTurnD1(
   const db = env.DB;
   const session = input.session;
   if (session.status !== 'open') throw new HttpError(409, 'session_ended', 'This CORE session has ended; start a new one');
-  const balance = await requireMinutes(db, session.organization_id, session.call_type === 'mobile' ? 'mobile' : 'landline');
+  const balance = await requireTurnMinutes(db, session.organization_id, session.mode, session.call_type === 'mobile' ? 'mobile' : 'landline');
   // CF-23: the test plan's daily query fuse (a no-op returning
   // null for every organization without an active test plan).
   await assertTestQueryBudget(db, session.organization_id);

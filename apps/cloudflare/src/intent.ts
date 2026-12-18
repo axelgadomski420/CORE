@@ -371,9 +371,20 @@ export function parseByRules(rawText: string): ParseOutcome {
   return { kind: 'unrecognized' };
 }
 
-/** Czy jakikolwiek dostawca czatu jest skonfigurowany (sekret Workera). */
+/** Czy jakikolwiek dostawca czatu jest skonfigurowany (sekret Workera).
+ * Poprawka 2026-12-16: dostawca SKONFIGUROWANY liczy się jako gotowy
+ * do rozbioru także przed pierwszą zweryfikowaną rozmową na żywo —
+ * produkcja raportuje takich dostawców jako 'unverified_live', więc
+ * wcześniejszy filtr na samo 'ready' wyłączał rozbiór modelowy
+ * na zawsze (parseByModel zawsze zwracał null i intencje szły
+ * wyłącznie regułami, nawet z kluczami). Ta sama zasada co w
+ * failsafe.ts ('ready' i 'unverified_live' = skonfigurowany).
+ * Bezpieczeństwo nie słabnie: rozbiór waliduje każdy proponowany
+ * krok wobec rejestru zdolności, a nieudany rozbiór spada na reguły. */
 export function modelParseStatus(env: Env): { status: 'ready' | 'unconfigured'; providers_ready: string[] } {
-  const ready = chatProviderStatus(env).filter((p) => p.status === 'ready').map((p) => p.provider);
+  const ready = chatProviderStatus(env)
+    .filter((p) => p.status === 'ready' || p.status === 'unverified_live')
+    .map((p) => p.provider);
   return { status: ready.length > 0 ? 'ready' : 'unconfigured', providers_ready: ready };
 }
 

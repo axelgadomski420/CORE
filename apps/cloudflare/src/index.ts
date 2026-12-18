@@ -88,6 +88,7 @@ import {
   listCoreTurns,
   loadCoreSession,
   loadIntegration,
+  minutesGateApplies,
   packDto,
   requireMinutes,
   resolveCallType,
@@ -95,6 +96,7 @@ import {
   sessionDto,
   toolCallDto,
   CORE_CONTRACT,
+  CORE_MINUTES_GATE,
   type CoreEventMessage,
   type CoreMinutePackRow,
 } from './core.js';
@@ -201,6 +203,7 @@ import {
   updateTutorial,
 } from './accounts.js';
 import { lookupByNip } from './gus.js';
+import { loadMailAddress } from './mail-identity.js';
 import { sha256Hex } from './util.js';
 
 export { MissionWorkflow } from './workflow.js';
@@ -525,6 +528,7 @@ async function handleFetch(req: Request, env: Env, ctx?: ExecutionContext): Prom
           account: accountDto(result.account),
           organization_id: result.account.organization_id,
           app_links: result.appLinks,
+          mail_address: result.mailAddress,
           session_token: result.sessionToken,
         },
         201,
@@ -538,6 +542,7 @@ async function handleFetch(req: Request, env: Env, ctx?: ExecutionContext): Prom
         account: accountDto(account),
         organization_id: account.organization_id,
         app_links: await listAppLinks(db, account.organization_id),
+        mail_address: await loadMailAddress(db, account.id),
         session_token: sessionToken,
       });
     }
@@ -552,6 +557,7 @@ async function handleFetch(req: Request, env: Env, ctx?: ExecutionContext): Prom
         account: accountDto(account),
         organization_id: account.organization_id,
         app_links: await listAppLinks(db, account.organization_id),
+        mail_address: await loadMailAddress(db, account.id),
         consents: await listAccountConsents(db, account.id),
       });
     }
@@ -1477,6 +1483,11 @@ async function handleFetch(req: Request, env: Env, ctx?: ExecutionContext): Prom
           tts: voiceProvider.synthesizeStatus(env),
         },
         balance: await getCoreBalance(db, key.organizationId),
+        // Owner decision 2026-12-16: text chat sits OUTSIDE the
+        // minute pools (it is the control panel); the pools gate
+        // voice and telephony only. Named here so apps/PWA can
+        // show that the chat does not depend on a minute balance.
+        minutes_gate: CORE_MINUTES_GATE,
         write_governor: await getWriteBudget(env.DB, env).catch(() => null),
         // CF-20: the PWA shows the admin view only for an admin
         // session (declared ADMIN_EMAIL identity + admin-scoped
@@ -1755,7 +1766,9 @@ async function handleFetch(req: Request, env: Env, ctx?: ExecutionContext): Prom
         const created = await loadCoreSession(db, key.organizationId, String(payload['session_id']));
         return json({ ...sessionDto(created), session_engine: 'durable_object' }, 201);
       }
-      await requireMinutes(db, key.organizationId, callType);
+      // Owner decision 2026-12-16: the minutes gate is voice-only;
+      // a text session on this fallback path is never gated.
+      if (minutesGateApplies(mode)) await requireMinutes(db, key.organizationId, callType);
       const session = await createCoreSession(db, { organizationId: key.organizationId, applicationId: app.id, apiKeyId: key.keyId, mode, callType });
       await appendAudit(db, {
         organizationId: key.organizationId,
