@@ -1,0 +1,9 @@
+CORE 0.36.0-hf — przyrost naprawczy shipa: APP_VERSION z wrangler.toml w deployu (ship_core.py) + ponowny push tego samego przyrostu
+
+Kontekst: pierwszy ship przyrostu 0.36.0-hf (head 4ddaa352: polskie modele HF w rejestrze kolektywu jako biblioteka wag + korekta kap Groq; suita 383/383) zakończył deploy, ale padł na weryfikacji: „live version stuck at 0.35.0-axui". Przyczyna znana już z shipa 0.35.0: mechanizm assemble w ship_core.py budował metadane deployu z ŻYWYCH bindingów Workera, a żywy binding APP_VERSION niesie poprzednią wersję — nowy bundle wstawał więc ze starą etykietą wersji i weryfikacja /healthz nigdy nie widziała nowej.
+
+Ten przyrost naprawczy:
+1. apps/cloudflare/scripts/ship_core.py — deploy_bundle przyjmuje wersję przyrostu i w kroku assemble podmienia tekst bindingu APP_VERSION na wersję z lokalnego wrangler.toml (albo dokłada binding, gdyby go na produkcji nie było). Naprawa trwała: kolejne shipy nie będą wymagały ręcznego PUT-a korygującego jak 0.35.0.
+2. Ponowny push pełnej delty przyrostu 0.36.0-hf (stan shipa nie zapisał się po nieudanej weryfikacji, więc delta liczona jest od stanu 0.35.0) i ponowny deploy tego samego bundle'a — tym razem z poprawnym bindingiem wersji; weryfikacja na żywo: /healthz = 0.36.0-hf.
+
+Treść produktowa bez zmian względem commita 4ddaa352 (opis pełny: SHIP-036-MSG.txt).

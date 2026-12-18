@@ -123,7 +123,7 @@ def stage_chunk(i, chunk):
     raise RuntimeError(f"chunk {i} failed after retries: {last}")
 
 
-def deploy_bundle(bundle_path):
+def deploy_bundle(bundle_path, version):
     data = open(bundle_path, "rb").read()
     import base64
     b64 = base64.b64encode(data).decode()
@@ -149,6 +149,16 @@ def deploy_bundle(bundle_path):
       const s = await cloudflare.request({{ method: "GET", path: `/accounts/${{accountId}}/workers/scripts/{SCRIPT}/settings` }});
       const st = s.result;
       const bindings = (st.bindings || []).filter(b => b.type !== "secret_text");
+      // APP_VERSION MUSI pochodzić z lokalnego wrangler.toml, nie
+      // z żywych bindingów: żywy binding niesie POPRZEDNIĄ wersję
+      // i deploy zachowywał ją w nieskończoność (shipy 0.35.0
+      // i 0.36.0 utknęły na weryfikacji „live version stuck").
+      // Poprawka 2026-12-18: podmieniamy tekst bindingu na
+      // wersję tego przyrostu (albo dokładamy binding, gdyby
+      // na produkcji go nie było).
+      const APP_VER = {json.dumps(version)};
+      for (const b of bindings) {{ if (b.name === "APP_VERSION") b.text = APP_VER; }}
+      if (!bindings.some(b => b.name === "APP_VERSION")) bindings.push({{ name: "APP_VERSION", type: "plain_text", text: APP_VER }});
       const metadata = {{ main_module: "index.js", bindings, compatibility_date: st.compatibility_date }};
       if (st.compatibility_flags) metadata.compatibility_flags = st.compatibility_flags;
       if (st.usage_model) metadata.usage_model = st.usage_model;
@@ -299,7 +309,7 @@ def main():
         log("deploy", f"skipped: bundle and live version already current ({version})")
         timings["deploy"] = 0.0
     else:
-        deploy_res, timings["deploy"] = timed("deploy", lambda: deploy_bundle(bundle_path))
+        deploy_res, timings["deploy"] = timed("deploy", lambda: deploy_bundle(bundle_path, version))
         log("deploy", f"deployment_id {deploy_res.get('deployment_id')}")
 
     # --- verify ---
