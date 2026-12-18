@@ -1,0 +1,9 @@
+CORE 0.38.1-billing-fix: korekta wykrywania stanu billing_unavailable — odmowy optymalizatora (blocked_limit) nie są wynikami wywołań i nie maskują potwierdzonego 402
+
+Przyrost naprawczy do 0.38.0-lekka-naprawa, wymuszony WERYFIKACJĄ NA ŻYWO tego samego dnia (2026-12-18 ~06:20 CET): po deployu 0.38.0 endpoint /v1/core/status pokazał wersję poprawnie, ale degradacji Mistrala NIE nazwał (chat_degradations: []), mimo że produkcyjna D1 trzyma potwierdzone 402 Mistrala z pomiaru 0.37.0. Diagnoza z dowodów D1 (org-axel, llm_usage_events): najnowsze zdarzenie Mistrala to blocked_limit z 04:14:03Z — odmowa optymalizatora (cooldown) zapisana SEKUNDY po ostatnim prawdziwym 402 (04:13:59Z). Pierwotna reguła billingUnavailableProviders brała „najnowsze zdarzenie" bez rozróżnienia, więc własne odmowy routera maskowały stan konta, który miały nazywać.
+
+ZMIANA (src/llm-optimizer.ts, billingUnavailableProviders): stan billingowy wyprowadzany jest z najnowszego PRAWDZIWEGO WYNIKU WYWOŁANIA — zapytanie filtruje statusy do ('ok','fallback','error','rate_limited'); wiersze 'blocked_limit' (margines puli, cooldown, samo pominięcie billingowe) są decyzjami optymalizatora, nie odpowiedziami dostawcy, i stanu konta ani nie stawiają, ani nie zdejmują. Reszta mechanizmu 0.38.0 bez zmian: okno 24 h, jedna próba kontrolna po oknie, sukces zdejmuje stan, trasa zostaje w rejestrze, status nazywa degradację.
+
+TESTY: nowy test regresji w test/light-class-fixes.test.ts — po zasianym 402 późniejszy wiersz blocked_limit NIE zdejmuje stanu (billingUnavailableProviders nadal zawiera dostawcę, planChatRoute nadal pomija go jako billing_unavailable). Pełna suita + typecheck przed shipem: patrz wpis w PROGRESS.md.
+
+ZASADY ZACHOWANE: tylko darmowe trasy; ceny i pule minut bez zmian; żadnego dodatkowego ruchu modelowego poza weryfikacją na żywo w małej skali na danych publicznych.

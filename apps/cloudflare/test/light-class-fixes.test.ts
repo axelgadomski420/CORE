@@ -272,6 +272,18 @@ describe('naprawa 0.38.0 (c): potwierdzony 402 = billing_unavailable, trasa pomi
     expect(planAfter.skip.get('mistral')).not.toBe('billing_unavailable');
   });
 
+  it('wiersze blocked_limit optymalizatora NIE maskują stanu billingowego (regresja z weryfikacji na żywo 0.38.0)', async () => {
+    const org = 'org-fix-billing-mask';
+    await seedUsageEvent(org, 'mistral', 'error', 402, 20);
+    // Po 402 optymalizator zaczął pomijać trasę (cooldown) i
+    // zapisywał własne odmowy blocked_limit — to NIE są wyniki
+    // wywołań i nie mogą zdejmować stanu konta.
+    await seedUsageEvent(org, 'mistral', 'blocked_limit', null, 5);
+    expect(await billingUnavailableProviders(db, org)).toContain('mistral');
+    const plan = await planChatRoute(db, org, envBase());
+    expect(plan.skip.get('mistral')).toBe('billing_unavailable');
+  });
+
   it('tura czatu POMIJA trasę billing_unavailable bez próby wywołania i odpowiada z kolejnej trasy', async () => {
     const org = 'org-fix-billing-turn';
     await seedUsageEvent(org, 'mistral', 'error', 402, 5);

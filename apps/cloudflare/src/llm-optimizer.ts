@@ -63,17 +63,24 @@ export const COOLDOWN_MS = 5 * 60_000; // circuit breaker: after a streak of >=2
 export const BILLING_UNAVAILABLE_LOOKBACK_MS = 24 * 60 * 60_000;
 
 /** Providers whose account is in a confirmed billing-unavailable
- * state: the provider's LATEST usage event inside the lookback
- * window is an HTTP 402 error. Any later success clears the
- * state (the latest event wins — the account demonstrably
- * served again). Derived purely from llm_usage_events, so the
- * state is evidence, not configuration. */
+ * state: the provider's LATEST REAL CALL OUTCOME inside the
+ * lookback window is an HTTP 402 error. Any later success clears
+ * the state (the latest outcome wins — the account demonstrably
+ * served again). Only real attempts count as outcomes:
+ * 'blocked_limit' rows are the OPTIMIZER's own refusals (pool
+ * margin / cooldown / billing skips), not provider answers —
+ * the first live check of this function (2026-12-18, D1 org
+ * org-axel) proved they otherwise MASK the state: Mistral's
+ * newest event was a cooldown blocked_limit written seconds
+ * after its last real 402. Derived purely from
+ * llm_usage_events, so the state is evidence, not
+ * configuration. */
 export async function billingUnavailableProviders(db: D1Database, organizationId: string): Promise<string[]> {
   const since = new Date(Date.now() - BILLING_UNAVAILABLE_LOOKBACK_MS).toISOString();
   const { results } = await db
     .prepare(
       `SELECT provider, status, http_status, ts FROM llm_usage_events
-        WHERE organization_id = ? AND ts >= ? ORDER BY ts ASC`,
+        WHERE organization_id = ? AND ts >= ? AND status IN ('ok', 'fallback', 'error', 'rate_limited') ORDER BY ts ASC`,
     )
     .bind(organizationId, since)
     .all<{ provider: string; status: string; http_status: number | null; ts: string }>()
