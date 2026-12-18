@@ -14,6 +14,8 @@
  *   GET  /v1/direct_numbers/                    connected numbers
  *   PUT  /v1/direct_numbers/set_sip_id/         route a number to a SIP login / SIP URI
  *   GET  /v1/info/balance/                      account balance
+ *   POST /v1/request/callback/                  callback: connect `from` with `to` (CF-14 stage 1)
+ *   GET  /v1/pbx/record/request/                call recording download links (CF-14 stage 1)
  *
  * Authorization (official API documentation, verified 2026-12-15):
  * header `Authorization: <user_key>:<signature>` where the
@@ -214,6 +216,17 @@ export interface ZadarmaClient {
   prolong(number: string, months: number): Promise<Record<string, unknown>>;
   connected(): Promise<{ number: string; raw: Record<string, unknown> }[]>;
   setSipId(type: string, number: string, sipId: string): Promise<Record<string, unknown>>;
+  /** CF-14 stage 1: the callback method (POST /v1/request/
+   * callback/) — the provider calls `from` (our SIP / PBX
+   * scenario / pool number) and connects it with `to`. With
+   * `predicted`, the provider calls `to` first and connects
+   * `from` only when the call succeeds. */
+  callback(input: { from: string; to: string; sip?: string; predicted?: boolean }): Promise<Record<string, unknown>>;
+  /** CF-14 stage 1: recording download links for a call
+   * (GET /v1/pbx/record/request/) — by pbx_call_id (may return
+   * several links) or call_id. Link lifetime is bounded by the
+   * provider (180 s … 60 days; default 1800 s). */
+  recordRequest(input: { pbxCallId?: string; callId?: string; lifetimeSeconds?: number }): Promise<string[]>;
 }
 
 export function makeZadarmaClient(transport: ZadarmaTransport): ZadarmaClient {
@@ -272,6 +285,27 @@ export function makeZadarmaClient(transport: ZadarmaTransport): ZadarmaClient {
     },
     async setSipId(type: string, number: string, sipId: string) {
       return call('PUT', '/v1/direct_numbers/set_sip_id/', { type, number, sip_id: sipId });
+    },
+    async callback(input) {
+      const params: Record<string, string> = { from: input.from, to: input.to };
+      if (input.sip) params['sip'] = input.sip;
+      if (input.predicted) params['predicted'] = '1';
+      return call('POST', '/v1/request/callback/', params);
+    },
+    async recordRequest(input) {
+      const params: Record<string, string> = {};
+      if (input.pbxCallId) params['pbx_call_id'] = input.pbxCallId;
+      if (input.callId) params['call_id'] = input.callId;
+      if (input.lifetimeSeconds) params['lifetime'] = String(input.lifetimeSeconds);
+      const obj = await call('GET', '/v1/pbx/record/request/', params);
+      const links: string[] = [];
+      const collect = (v: unknown): void => {
+        if (typeof v === 'string' && /^https?:\/\//.test(v)) links.push(v);
+        else if (Array.isArray(v)) v.forEach(collect);
+        else if (typeof v === 'object' && v !== null) Object.values(v as Record<string, unknown>).forEach(collect);
+      };
+      collect(obj['links'] ?? obj['link'] ?? obj['url'] ?? obj['urls']);
+      return links;
     },
   };
 }

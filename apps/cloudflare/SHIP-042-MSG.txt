@@ -1,0 +1,110 @@
+CORE 0.41.0-dzwonienie — ETAP 1 DZWONIENIA (CF-14) na webhookach Zadarmy
+
+Zlecenie właściciela (2026-12-18): „w całej aplikacji musi być
+dzwonienie" + zatwierdzony plan
+~/workspace/proactivity/CF14-ZADARMA-dzwonienie-plan-2026-12-18.md.
+Etap 1 powstaje w całości w CORE na Cloudflare, za 0 zł stałego
+kosztu, na oficjalnym protokole webhooków Zadarmy (dokumentacja
+API przeczytana 2026-12-18). Para ZADARMA_API_KEY /
+ZADARMA_API_SECRET jest od dziś ustawiona w Workerze core i
+zweryfikowana na żywo (katalog numerów PL: 127 kierunków).
+HALO nie trzyma i nie będzie trzymać własnych kluczy Zadarmy —
+dzwoni wyłącznie przez CORE, jak wszędzie indziej.
+
+CO POWSTAŁO
+1. Migracja 0037_telephony_calls.sql: rejestr połączeń
+   (telephony_calls), dziennik zdarzeń z kluczem dedupe
+   (telephony_call_events), sprawy telefoniczne
+   (telephony_cases), PIN-y DTMF jako hashe HMAC-SHA256 kluczem
+   PEOPLE_HMAC_KEY (telephony_pins) + licznik blokady
+   (telephony_pin_attempts: 3 błędy = 15 min), a w
+   telephony_settings pięć kolumn konfiguracji IVR (numer i
+   rozszerzenie właściciela, identyfikatory plików audio PBX).
+2. src/telephony.ts — serce etapu:
+   - webhook POST/GET /v1/telephony/zadarma/webhook: handshake
+     zd_echo zwracany verbatim; weryfikacja nagłówka Signature
+     (base64(hex(HMAC-SHA1))) PRZED jakimkolwiek zapisem —
+     zły/brak podpisu = 403, brak poświadczeń = uczciwe 503;
+     akceptowane oba kodowania HMAC (hex→base64 wg przykładów
+     PHP i raw→base64 bibliotek klienckich), porównanie
+     timing-safe;
+   - maszyna IVR sekretarki: NOTIFY_START otwiera menu
+     (ivr_play pliku menu, gdy ustawiony + wait_dtmf); cyfra 1
+     = sprawa w rejestrze + koniec; cyfra 2 = PIN, a po
+     poprawnym PIN-ie ivr_saynumber po polsku z PRAWDZIWYCH
+     danych CORE (pozostałe minuty, po COMPLETE liczba nowych
+     spraw, po COMPLETE koniec); cyfra 0 = redirect na
+     rozszerzenie właściciela z rewrite_forward_number, a gdy
+     przekierowanie nieskonfigurowane — sprawa
+     callback_request, nigdy udawane połączenie;
+   - rozliczenie minut: NOTIFY_END/NOTIFY_OUT_END z
+     disposition=answered zapisuje ceil(czas/60) do
+     core_minutes_ledger jak sesja głosowa (kind
+     session_charge, sesja 'zadarma:<pbx_call_id>', najpierw
+     pula agenta, potem pakiet tego samego typu, nadwyżka
+     zapisana jawnie); typ liczony od drugiej strony (dzwoniący
+     przy przychodzącym, cel przy wychodzącym) heurystyką
+     prefiksów PL; idempotencja potrójna: dedupe zdarzeń,
+     settled_at, unikalny indeks ledgera;
+   - rozpoznanie dzwoniącego (numer w rejestrze / fakt
+     kontaktowy) NIGDY nie autoryzuje akcji — akcje tylko za
+     PIN-em (projekt CF-14 §7);
+   - dedupe NIE obejmuje NOTIFY_IVR: prawdziwa ponowna próba
+     DTMF (np. drugi i trzeci błędny PIN) jest bajt w bajt
+     równa redelivery dostawcy, a dedupe zjadałby licznik prób
+     i blokada by nie działała; skutki IVR są idempotentne z
+     konstrukcji (createCaseOnce, maszyna stanów, licznik).
+3. Dzwonienie wychodzące: POST /v1/core/telephony/callback
+   (metoda callback Zadarmy) z bramkami w kolejności: brak
+   konfiguracji 409 → zgoda i okno 07:00–22:00 Europe/Warsaw
+   dla połączeń alertowych 403 → brak tożsamości wychodzącej
+   409 → wyczerpana pula typu docelowego: twardy 402
+   (requireMinutes). Żadnego wymyślania caller-id.
+4. Trasy rejestru za kluczem API: GET
+   /v1/core/telephony/calls, GET /v1/core/telephony/cases,
+   POST /v1/core/telephony/cases/:id/status i /recording
+   (linki do nagrań pobierane na żywo przez egress, nigdy nie
+   przechowywane), PUT/DELETE /v1/core/telephony/pin.
+5. src/numbers.ts: ustawienia IVR w DTO i zapisie oraz blok
+   telephony w GET /v1/core/numbers — etap, stan webhooka,
+   konfiguracja IVR, liczby połączeń/spraw/minut z rejestru;
+   bez migracji blok degraduje się do registry_unavailable
+   zamiast wywracać status.
+6. src/zadarma.ts: klient callback() i recordRequest().
+
+GRANICE (uczciwie, bez udawania)
+- Etap 1 to IVR/DTMF, NIE swobodna rozmowa głosowa: protokół
+  webhooka nie ma TTS z wolnego tekstu — tekst menu to plik
+  audio z panelu PBX (id w ustawieniach), CORE mówi danymi
+  (liczby i cyfry po polsku). Połowa mediowa to etap 2.
+- Żaden numer NIE został zamówiony (zakup czeka na osobną
+  akceptację właściciela); testy idą na zdarzeniach
+  syntetycznych i katalogu.
+- Ceny i pule bez zmian (99 zł, 60+60, pakiet 300/49);
+  zapora danych bez zmian (telefonia tylko przez egress).
+
+WERYFIKACJA
+- test/telephony.test.ts: 21/21 (podpis: oba kodowania,
+  manipulacja, 403 przed zapisem, 503 bez poświadczeń; echo;
+  IVR 1/2/0 z i bez konfiguracji; PIN: ponowne pytania, blokada
+  po 3 błędach, odmowa poprawnego PIN-u w blokadzie;
+  rozliczenie END 125 s = 3 min stacjonarne, redelivery bez
+  podwójnej opłaty; OUT_END po typie celu; bramki callbacku
+  409/403/402 i sukces przy podstawionym fetch).
+- Pełna suita CORE: 445/445, typecheck czysty.
+- Produkcja po shipie: /healthz = 0.41.0-dzwonienie; GET
+  webhooka z zd_echo zwraca wartość verbatim; POST ze złym
+  podpisem = 403; GET /v1/core/numbers pokazuje blok telephony
+  zgodny z prawdą. Dobrego podpisu na żywo nie da się
+  zweryfikować bez wartości sekretu — ścieżkę dobrego podpisu
+  dowodzi suita na tym samym kodzie.
+
+ZOSTAJE
+- Etap 2: połowa mediowa (swobodna rozmowa) — poza Cloudflare
+  Workers (VPS/WebRTC), osobna decyzja.
+- Test z prawdziwym numerem: zamówienie numeru z puli (osobna
+  akceptacja właściciela), wpisanie URL webhooka w panelu
+  Zadarmy, pliki audio IVR i ich id w ustawieniach, scenariusz
+  PBX po stronie Zadarmy.
+- Allowlista IP nadawcy Zadarmy (185.45.152.40/30) — opcjonalna
+  druga warstwa obok podpisu.

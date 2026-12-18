@@ -116,6 +116,16 @@ import {
   zadarmaClient,
   zadarmaConfigured,
 } from './numbers.js';
+import {
+  clearTelephonyPin,
+  handleZadarmaWebhook,
+  listTelephonyCalls,
+  listTelephonyCases,
+  requestTelephonyCallback,
+  setTelephonyCaseStatus,
+  setTelephonyPin,
+  telephonyCaseRecordingLinks,
+} from './telephony.js';
 import { submitAdminPrompt, listAdminPrompts, decideAdminPrompt } from './admin.js';
 import { assertPurchasable, createCheckoutSession, handleStripeWebhook, isAdminKey, requireAdmin, stripeConfigured } from './stripe.js';
 import { activateTestPlan, applyTestTopup, getActiveTestPlan, getTestStatus } from './testplan.js';
@@ -1667,6 +1677,16 @@ async function handleFetch(req: Request, env: Env, ctx?: ExecutionContext): Prom
       return json(await handleStripeWebhook(env, req));
     }
 
+    // CF-14 stage 1: the Zadarma PBX webhook — no API key; the
+    // provider's `Signature` header (HMAC-SHA1 under the account
+    // secret) is the authentication, and the zd_echo handshake is
+    // answered verbatim. src/telephony.ts verifies BEFORE any
+    // registry write; NOTIFY_START / NOTIFY_IVR answers steer the
+    // live call (the secretary IVR).
+    if (path === '/v1/telephony/zadarma/webhook' && (method === 'POST' || method === 'GET')) {
+      return handleZadarmaWebhook(env, req);
+    }
+
     // CF-12: the add-on minute pack (49 PLN gross, at most 300
     // minutes = 200 mobile + 100 landline, consumed after the
     // agent pools). Same payment honesty as agents.
@@ -2402,6 +2422,69 @@ async function handleFetch(req: Request, env: Env, ctx?: ExecutionContext): Prom
       const { key } = await requireBrain(env, req, 'core:write');
       const scan = await scanNumberRenewals(env, key.organizationId);
       return json(scan);
+    }
+
+    // ---------------------------------------------------------- CF-14 stage 1 TELEPHONY (calls, IVR, cases)
+    // The call registry the webhook fills: HALO and the cockpit
+    // read real calls and phone cases from here (HALO owns no
+    // Zadarma credentials — it calls CORE, like everywhere else).
+    if (path === '/v1/core/telephony/calls' && method === 'GET') {
+      const { key } = await requireBrain(env, req, 'core:read');
+      return json({ calls: await listTelephonyCalls(db, key.organizationId) });
+    }
+    if (path === '/v1/core/telephony/cases' && method === 'GET') {
+      const { key } = await requireBrain(env, req, 'core:read');
+      return json({ cases: await listTelephonyCases(db, key.organizationId, url.searchParams.get('status') ?? undefined) });
+    }
+    if (path.startsWith('/v1/core/telephony/cases/') && method === 'POST') {
+      const { key } = await requireBrain(env, req, 'core:write');
+      const rest = path.slice('/v1/core/telephony/cases/'.length);
+      const [caseId, action] = rest.split('/');
+      if (!caseId || (action !== 'status' && action !== 'recording')) {
+        throw new HttpError(404, 'not_found', 'Unknown telephony case action');
+      }
+      if (action === 'status') {
+        const body = (await req.json().catch(() => ({}))) as Record<string, unknown>;
+        const status = typeof body['status'] === 'string' ? body['status'] : '';
+        return json({ case: await setTelephonyCaseStatus(db, key.organizationId, caseId, status) });
+      }
+      return json(await telephonyCaseRecordingLinks(env, key, caseId));
+    }
+    // Outbound calling through the provider callback method. The
+    // gates live in src/telephony.ts (configured 409, alert
+    // consent/window 403, no outbound identity 409, minutes 402).
+    if (path === '/v1/core/telephony/callback' && method === 'POST') {
+      const { key } = await requireBrain(env, req, 'core:write');
+      const body = (await req.json().catch(() => ({}))) as Record<string, unknown>;
+      const result = await requestTelephonyCallback(env, key, {
+        to: typeof body['to'] === 'string' ? body['to'] : '',
+        from: typeof body['from'] === 'string' ? body['from'] : undefined,
+        sip: typeof body['sip'] === 'string' ? body['sip'] : undefined,
+        predicted: body['predicted'] === true,
+        consent_basis: typeof body['consent_basis'] === 'string' ? body['consent_basis'] : undefined,
+        consent_confirmed: body['consent_confirmed'] === true,
+        urgent: body['urgent'] === true,
+      });
+      return json(result, 201);
+    }
+    // DTMF PINs (CF-14 §7): set/clear for a person of the
+    // organization. The PIN itself is never stored or returned —
+    // only its keyed hash (src/telephony.ts).
+    if (path === '/v1/core/telephony/pin' && method === 'PUT') {
+      const { key } = await requireBrain(env, req, 'core:write');
+      const body = (await req.json().catch(() => ({}))) as Record<string, unknown>;
+      const personId = typeof body['person_id'] === 'string' ? body['person_id'] : '';
+      const pin = typeof body['pin'] === 'string' ? body['pin'] : '';
+      if (!personId) throw new HttpError(400, 'invalid_request', 'person_id is required');
+      await setTelephonyPin(env, key.organizationId, personId, pin);
+      return json({ status: 'set', person_id: personId });
+    }
+    if (path === '/v1/core/telephony/pin' && method === 'DELETE') {
+      const { key } = await requireBrain(env, req, 'core:write');
+      const body = (await req.json().catch(() => ({}))) as Record<string, unknown>;
+      const personId = typeof body['person_id'] === 'string' ? body['person_id'] : '';
+      if (!personId) throw new HttpError(400, 'invalid_request', 'person_id is required');
+      return json(await clearTelephonyPin(env, key.organizationId, personId));
     }
 
     // ---------------------------------------------------------- CF-16 ADMIN

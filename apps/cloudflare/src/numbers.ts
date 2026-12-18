@@ -66,6 +66,17 @@ export interface TelephonySettings {
   monthly_budget_minor: number | null;
   currency: string;
   sip_id: string | null;
+  /** CF-14 stage 1 (migration 0037): IVR configuration — the
+   * owner's forwarding number + PBX extension (menu digit 0) and
+   * the PBX audio file ids the webhook plays (the protocol has
+   * no free-text TTS; files are generated/uploaded in the
+   * provider panel). All nullable: unset means the degraded
+   * behaviour named in src/telephony.ts. */
+  owner_forward_number: string | null;
+  ivr_owner_extension: string | null;
+  ivr_menu_file_id: string | null;
+  ivr_case_file_id: string | null;
+  ivr_pin_file_id: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -80,6 +91,11 @@ interface TelephonySettingsRow {
   monthly_budget_minor: number | null;
   currency: string;
   sip_id: string | null;
+  owner_forward_number: string | null;
+  ivr_owner_extension: string | null;
+  ivr_menu_file_id: string | null;
+  ivr_case_file_id: string | null;
+  ivr_pin_file_id: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -95,6 +111,11 @@ function settingsDto(r: TelephonySettingsRow): TelephonySettings {
     monthly_budget_minor: r.monthly_budget_minor,
     currency: r.currency,
     sip_id: r.sip_id,
+    owner_forward_number: r.owner_forward_number ?? null,
+    ivr_owner_extension: r.ivr_owner_extension ?? null,
+    ivr_menu_file_id: r.ivr_menu_file_id ?? null,
+    ivr_case_file_id: r.ivr_case_file_id ?? null,
+    ivr_pin_file_id: r.ivr_pin_file_id ?? null,
     created_at: r.created_at,
     updated_at: r.updated_at,
   };
@@ -114,6 +135,11 @@ export async function getTelephonySettings(db: D1Database, organizationId: strin
     monthly_budget_minor: null,
     currency: 'PLN',
     sip_id: null,
+    owner_forward_number: null,
+    ivr_owner_extension: null,
+    ivr_menu_file_id: null,
+    ivr_case_file_id: null,
+    ivr_pin_file_id: null,
     created_at: now,
     updated_at: now,
   };
@@ -140,15 +166,28 @@ export async function updateTelephonySettings(
           : current.monthly_budget_minor,
     currency: typeof patch['currency'] === 'string' && /^[A-Z]{3}$/.test(patch['currency']) ? patch['currency'] : current.currency,
     sip_id: patch['sip_id'] === null ? null : typeof patch['sip_id'] === 'string' && patch['sip_id'].length <= 200 ? patch['sip_id'] : current.sip_id,
+    owner_forward_number:
+      patch['owner_forward_number'] === null
+        ? null
+        : typeof patch['owner_forward_number'] === 'string' && /^\+?[0-9 ]{6,20}$/.test(patch['owner_forward_number'])
+          ? patch['owner_forward_number'].replace(/ /g, '')
+          : current.owner_forward_number,
+    ivr_owner_extension: patch['ivr_owner_extension'] === null ? null : typeof patch['ivr_owner_extension'] === 'string' && patch['ivr_owner_extension'].length <= 50 ? patch['ivr_owner_extension'] : current.ivr_owner_extension,
+    ivr_menu_file_id: patch['ivr_menu_file_id'] === null ? null : typeof patch['ivr_menu_file_id'] === 'string' && patch['ivr_menu_file_id'].length <= 200 ? patch['ivr_menu_file_id'] : current.ivr_menu_file_id,
+    ivr_case_file_id: patch['ivr_case_file_id'] === null ? null : typeof patch['ivr_case_file_id'] === 'string' && patch['ivr_case_file_id'].length <= 200 ? patch['ivr_case_file_id'] : current.ivr_case_file_id,
+    ivr_pin_file_id: patch['ivr_pin_file_id'] === null ? null : typeof patch['ivr_pin_file_id'] === 'string' && patch['ivr_pin_file_id'].length <= 200 ? patch['ivr_pin_file_id'] : current.ivr_pin_file_id,
     updated_at: nowIso(),
   };
   await db
     .prepare(
-      `INSERT INTO telephony_settings (organization_id, provider, country, require_approval, auto_provision_users, auto_renew, monthly_budget_minor, currency, sip_id, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `INSERT INTO telephony_settings (organization_id, provider, country, require_approval, auto_provision_users, auto_renew, monthly_budget_minor, currency, sip_id, owner_forward_number, ivr_owner_extension, ivr_menu_file_id, ivr_case_file_id, ivr_pin_file_id, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(organization_id) DO UPDATE SET country = excluded.country, require_approval = excluded.require_approval,
          auto_provision_users = excluded.auto_provision_users, auto_renew = excluded.auto_renew,
-         monthly_budget_minor = excluded.monthly_budget_minor, currency = excluded.currency, sip_id = excluded.sip_id, updated_at = excluded.updated_at`,
+         monthly_budget_minor = excluded.monthly_budget_minor, currency = excluded.currency, sip_id = excluded.sip_id,
+         owner_forward_number = excluded.owner_forward_number, ivr_owner_extension = excluded.ivr_owner_extension,
+         ivr_menu_file_id = excluded.ivr_menu_file_id, ivr_case_file_id = excluded.ivr_case_file_id,
+         ivr_pin_file_id = excluded.ivr_pin_file_id, updated_at = excluded.updated_at`,
     )
     .bind(
       key.organizationId,
@@ -160,6 +199,11 @@ export async function updateTelephonySettings(
       next.monthly_budget_minor,
       next.currency,
       next.sip_id,
+      next.owner_forward_number,
+      next.ivr_owner_extension,
+      next.ivr_menu_file_id,
+      next.ivr_case_file_id,
+      next.ivr_pin_file_id,
       current.created_at,
       next.updated_at,
     )
@@ -751,6 +795,45 @@ export async function numbersStatus(env: Env, organizationId: string): Promise<R
   const horizon = new Date(Date.now() + RENEWAL_WINDOW_DAYS * 86_400_000).toISOString();
   const credStatus = await zadarmaCredentialStatus(env, organizationId);
   const expiring = numbers.filter((n) => n['status'] === 'active' && typeof n['period_end'] === 'string' && (n['period_end'] as string) <= horizon).length;
+  // CF-14 stage 1: the calling surface's honest state — the
+  // webhook + IVR registry (src/telephony.ts). Counts come from
+  // the registry tables themselves (migration 0037); when the
+  // migration is not applied yet the block degrades to
+  // 'registry_unavailable' instead of failing the whole status.
+  let telephony: Record<string, unknown>;
+  try {
+    const calls = await db
+      .prepare(
+        `SELECT COUNT(*) AS total,
+                COALESCE(SUM(CASE WHEN disposition = 'answered' THEN 1 ELSE 0 END), 0) AS answered,
+                COALESCE(SUM(settled_minutes), 0) AS settled_minutes,
+                MAX(created_at) AS last_call_at
+           FROM telephony_calls WHERE organization_id = ?`,
+      )
+      .bind(organizationId)
+      .first<{ total: number; answered: number; settled_minutes: number; last_call_at: string | null }>();
+    const cases = await db
+      .prepare("SELECT COUNT(*) AS n FROM telephony_cases WHERE organization_id = ? AND status = 'new'")
+      .bind(organizationId)
+      .first<{ n: number }>();
+    telephony = {
+      stage: 'stage1_ivr_dtmf',
+      voice_conversation: 'stage2_not_built',
+      webhook: { path: '/v1/telephony/zadarma/webhook', signature: 'required', configured: credStatus.configured },
+      ivr: {
+        menu_file_configured: settings.ivr_menu_file_id !== null,
+        forward_to_owner_configured: settings.owner_forward_number !== null && settings.ivr_owner_extension !== null,
+        note: 'Stage 1 speaks data (numbers/digits) and PBX audio files by id; free-form voice conversation is stage 2.',
+      },
+      calls_total: calls?.total ?? 0,
+      calls_answered: calls?.answered ?? 0,
+      minutes_settled: calls?.settled_minutes ?? 0,
+      cases_new: cases?.n ?? 0,
+      last_call_at: calls?.last_call_at ?? null,
+    };
+  } catch {
+    telephony = { stage: 'stage1_ivr_dtmf', registry: 'registry_unavailable', note: 'Migration 0037 (telephony registry) is not applied on this database yet.' };
+  }
   return {
     provider: TELEPHONY_PROVIDER,
     status: credStatus.configured ? 'configured' : 'unconfigured',
@@ -761,6 +844,7 @@ export async function numbersStatus(env: Env, organizationId: string): Promise<R
     settings,
     numbers,
     orders,
+    telephony,
     monthly_spend_minor: await monthlySpendMinor(db, organizationId),
     expiring_soon: expiring,
   };

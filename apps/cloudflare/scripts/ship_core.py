@@ -246,7 +246,15 @@ def main():
             tail = (r.stdout + r.stderr)[-1500:]
             if r.returncode != 0:
                 raise RuntimeError("vitest failed: " + tail)
-            log("tests", [ln for ln in tail.splitlines() if "Tests" in ln][-1].strip())
+            # The summary line is searched in the FULL output, not
+            # the 1500-char tail: with 17 test files the tail window
+            # can end after the summary (ship 042 crashed on this
+            # with an IndexError after a green run). ANSI codes are
+            # stripped so the match does not depend on coloring.
+            import re as _re
+            plain = _re.sub(r"\x1b\[[0-9;]*m", "", r.stdout + r.stderr)
+            summaries = [ln for ln in plain.splitlines() if "Tests" in ln and "passed" in ln]
+            log("tests", summaries[-1].strip() if summaries else "vitest ok (summary line not found)")
         _, timings["tests"] = timed("tests", _tests)
 
     def _build():
