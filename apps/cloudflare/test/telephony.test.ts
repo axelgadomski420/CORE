@@ -7,18 +7,21 @@ import { Miniflare } from 'miniflare';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { ApiKeyContext } from '../src/auth.js';
 import { buyCoreAgent, getCoreBalance } from '../src/core.js';
-import { updateTelephonySettings } from '../src/numbers.js';
+import { numbersStatus, updateTelephonySettings } from '../src/numbers.js';
 import type { Env } from '../src/providers.js';
 import {
   classifyPhoneCallType,
   handleZadarmaWebhook,
+  ipMatchesCidr,
   listTelephonyCalls,
   listTelephonyCases,
   parseZadarmaWebhook,
   requestTelephonyCallback,
   setTelephonyPin,
   verifyZadarmaWebhookSignature,
+  zadarmaSenderIpGate,
   zadarmaSignatureData,
+  zadarmaWebhookIpAllowlist,
 } from '../src/telephony.js';
 
 /**
@@ -387,6 +390,164 @@ describe('the secretary IVR + settlement (one organization, sequential calls)', 
     const after = await getCoreBalance(db, ORG);
     expect(after.pools.mobile.used_total - before.pools.mobile.used_total).toBe(2);
     expect(after.pools.landline.used_total).toBe(before.pools.landline.used_total);
+  });
+});
+
+describe('sender-IP allowlist (second layer next to the signature)', () => {
+  const IP_IN_RANGE = '185.45.152.41'; // inside the documented 185.45.152.40/30
+  const IP_FOREIGN = '203.0.113.9'; // TEST-NET-3, never a provider sender
+
+  async function webhookFromIp(fields: Record<string, string>, ip: string | null, opts: { signature?: string; env?: Env } = {}): Promise<Response> {
+    const form = new URLSearchParams(fields);
+    const headers: Record<string, string> = { 'Content-Type': 'application/x-www-form-urlencoded', Signature: opts.signature ?? sign(fields) };
+    if (ip !== null) headers['CF-Connecting-IP'] = ip;
+    return handleZadarmaWebhook(opts.env ?? env(), new Request('https://core.test/v1/telephony/zadarma/webhook', { method: 'POST', headers, body: form.toString() }));
+  }
+
+  it('CIDR matching: the /30 covers .40–.43 only; bare IPs are /32; junk never matches', () => {
+    expect(ipMatchesCidr('185.45.152.40', '185.45.152.40/30')).toBe(true);
+    expect(ipMatchesCidr('185.45.152.43', '185.45.152.40/30')).toBe(true);
+    expect(ipMatchesCidr('185.45.152.44', '185.45.152.40/30')).toBe(false);
+    expect(ipMatchesCidr('185.45.152.39', '185.45.152.40/30')).toBe(false);
+    expect(ipMatchesCidr('10.0.0.7', '10.0.0.7')).toBe(true);
+    expect(ipMatchesCidr('10.0.0.8', '10.0.0.7')).toBe(false);
+    expect(ipMatchesCidr('10.0.0.7', 'not-a-cidr')).toBe(false);
+    expect(ipMatchesCidr('10.0.0.7', '10.0.0.0/33')).toBe(false);
+    expect(ipMatchesCidr('2001:db8::1', '185.45.152.40/30')).toBe(false);
+    expect(ipMatchesCidr('2001:db8::1', '2001:db8::1')).toBe(true);
+  });
+
+  it('configuration: unset = provider default; off disables; a custom list replaces; garbage is named misconfigured', () => {
+    expect(zadarmaWebhookIpAllowlist(env())).toEqual({ enabled: true, cidrs: ['185.45.152.40/30'], source: 'default' });
+    const off = { ...env(), ZADARMA_WEBHOOK_IP_ALLOWLIST: 'off' } as Env;
+    expect(zadarmaWebhookIpAllowlist(off)).toEqual({ enabled: false, cidrs: [], source: 'off' });
+    const custom = { ...env(), ZADARMA_WEBHOOK_IP_ALLOWLIST: '203.0.113.0/24, 198.51.100.7' } as Env;
+    expect(zadarmaWebhookIpAllowlist(custom)).toEqual({ enabled: true, cidrs: ['203.0.113.0/24', '198.51.100.7'], source: 'custom' });
+    const garbage = { ...env(), ZADARMA_WEBHOOK_IP_ALLOWLIST: 'hello' } as Env;
+    expect(zadarmaWebhookIpAllowlist(garbage)).toEqual({ enabled: false, cidrs: [], source: 'misconfigured' });
+  });
+
+  it('the gate: no connecting-IP header = unchecked; in-range = allowed; foreign = blocked', () => {
+    const noHeader = new Request('https://core.test/v1/telephony/zadarma/webhook', { method: 'POST' });
+    expect(zadarmaSenderIpGate(env(), noHeader)).toEqual({ checked: false, allowed: true });
+    const inRange = new Request('https://core.test/v1/telephony/zadarma/webhook', { method: 'POST', headers: { 'CF-Connecting-IP': IP_IN_RANGE } });
+    expect(zadarmaSenderIpGate(env(), inRange)).toEqual({ checked: true, allowed: true });
+    const foreign = new Request('https://core.test/v1/telephony/zadarma/webhook', { method: 'POST', headers: { 'CF-Connecting-IP': IP_FOREIGN } });
+    expect(zadarmaSenderIpGate(env(), foreign)).toEqual({ checked: true, allowed: false });
+  });
+
+  it('a correctly SIGNED event from a foreign IP is 403 sender_ip_not_allowed BEFORE any registry write', async () => {
+    const fields = { event: 'NOTIFY_START', pbx_call_id: 'pbx-ip-foreign', caller_id: CALLER_LANDLINE, called_did: DID, call_start: '2026-12-18 16:00:00' };
+    const res = await webhookFromIp(fields, IP_FOREIGN);
+    expect(res.status).toBe(403);
+    expect(((await res.json()) as { error: string }).error).toBe('sender_ip_not_allowed');
+    const row = await db.prepare('SELECT id FROM telephony_calls WHERE pbx_call_id = ?').bind('pbx-ip-foreign').first();
+    expect(row).toBeNull();
+  });
+
+  it('the same event from inside the provider range is processed; a bad signature from inside is still invalid_signature', async () => {
+    const fields = { event: 'NOTIFY_START', pbx_call_id: 'pbx-ip-ok', caller_id: CALLER_LANDLINE, called_did: DID, call_start: '2026-12-18 16:05:00' };
+    const ok = await webhookFromIp(fields, IP_IN_RANGE);
+    expect(ok.status).toBe(200);
+    const row = await db.prepare('SELECT id FROM telephony_calls WHERE pbx_call_id = ?').bind('pbx-ip-ok').first();
+    expect(row).not.toBeNull();
+    const badSig = await webhookFromIp({ ...fields, pbx_call_id: 'pbx-ip-badsig' }, IP_IN_RANGE, { signature: 'AAAAAAAAAAAAAAAAAAAAAAAAAAA=' });
+    expect(badSig.status).toBe(403);
+    expect(((await badSig.json()) as { error: string }).error).toBe('invalid_signature');
+  });
+
+  it("with the layer 'off', a foreign IP falls through to the signature gate alone; a custom list admits its own range", async () => {
+    const offEnv = (): Env => ({ DB: db, ZADARMA_API_KEY: 'zadarma-key-test', ZADARMA_API_SECRET: SECRET, PEOPLE_HMAC_KEY: 'people-hmac-test', ZADARMA_WEBHOOK_IP_ALLOWLIST: 'off' }) as unknown as Env;
+    const fields = { event: 'NOTIFY_START', pbx_call_id: 'pbx-ip-off', caller_id: CALLER_LANDLINE, called_did: DID, call_start: '2026-12-18 16:10:00' };
+    const res = await webhookFromIp(fields, IP_FOREIGN, { env: offEnv() });
+    expect(res.status).toBe(200);
+    const customEnv = (): Env =>
+      ({ DB: db, ZADARMA_API_KEY: 'zadarma-key-test', ZADARMA_API_SECRET: SECRET, PEOPLE_HMAC_KEY: 'people-hmac-test', ZADARMA_WEBHOOK_IP_ALLOWLIST: '203.0.113.0/24' }) as unknown as Env;
+    const res2 = await webhookFromIp({ ...fields, pbx_call_id: 'pbx-ip-custom' }, IP_FOREIGN, { env: customEnv() });
+    expect(res2.status).toBe(200);
+    const res3 = await webhookFromIp({ ...fields, pbx_call_id: 'pbx-ip-custom-blocked' }, IP_IN_RANGE, { env: customEnv() });
+    expect(res3.status).toBe(403);
+  });
+});
+
+describe('full synthetic flow, end to end (stage-1 closure)', () => {
+  const E2E_ORG = 'org-tel-e2e';
+  const E2E_DID = '+48577111333';
+  const start = { event: 'NOTIFY_START', pbx_call_id: 'pbx-e2e-1', caller_id: CALLER_LANDLINE, called_did: E2E_DID, call_start: '2026-12-18 17:00:00' };
+
+  beforeAll(async () => {
+    await buyCoreAgent(env(), keyFor(E2E_ORG), { label: 'Agent e2e' });
+    const now = new Date().toISOString();
+    await db
+      .prepare(
+        `INSERT INTO phone_numbers (id, organization_id, provider, number, role, person_id, status, monthly_minor, currency, sip_id, period_end, provider_json, created_at, updated_at)
+         VALUES (?, ?, 'zadarma', ?, 'core_main', NULL, 'active', 0, 'PLN', NULL, ?, '{}', ?, ?)`,
+      )
+      .bind('num-e2e', E2E_ORG, E2E_DID, now, now, now)
+      .run();
+    await db
+      .prepare('INSERT INTO persons (id, organization_id, display_name, status, created_at, updated_at, version) VALUES (?, ?, ?, ?, ?, ?, 1)')
+      .bind('person-e2e', E2E_ORG, 'E2E Person', 'active', now, now)
+      .run();
+    await db
+      .prepare(
+        `INSERT INTO person_facts (id, organization_id, person_id, category, predicate, value_json, normalized_value, sensitivity, assertion_state, status, confidence, source_kind, observed_at, recorded_at, created_at, updated_at)
+         VALUES (?, ?, ?, 'contact', 'phone', ?, ?, 'standard', 'asserted', 'active', 1, 'explicit_statement', ?, ?, ?, ?)`,
+      )
+      .bind('fact-e2e', E2E_ORG, 'person-e2e', JSON.stringify(CALLER_LANDLINE), '48221234567', now, now, now, now)
+      .run();
+    await setTelephonyPin(env(), E2E_ORG, 'person-e2e', '2468');
+  });
+
+  it('incoming event → menu → PIN (one wrong, then correct) → spoken minutes → spoken case count → hangup', async () => {
+    const res = await webhook({ ...start }, {});
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as { wait_dtmf?: { name: string } };
+    expect(body.wait_dtmf?.name).toBe('main_menu');
+    const calls = await listTelephonyCalls(db, E2E_ORG);
+    expect(calls.find((c) => c.pbx_call_id === 'pbx-e2e-1')).toMatchObject({ recognition: 'known_person', person_id: 'person-e2e', ivr_state: 'menu' });
+
+    const toPin = await webhook({ ...start, event: 'NOTIFY_IVR', 'wait_dtmf[name]': 'main_menu', 'wait_dtmf[digits]': '2' });
+    expect(((await toPin.json()) as { wait_dtmf?: { name: string } }).wait_dtmf?.name).toBe('pin');
+    const wrong = await webhook({ ...start, event: 'NOTIFY_IVR', 'wait_dtmf[name]': 'pin', 'wait_dtmf[digits]': '0000' });
+    expect(((await wrong.json()) as { wait_dtmf?: { name: string } }).wait_dtmf?.name).toBe('pin');
+    const balanceBefore = await getCoreBalance(db, E2E_ORG);
+    const spoken = await webhook({ ...start, event: 'NOTIFY_IVR', 'wait_dtmf[name]': 'pin', 'wait_dtmf[digits]': '2468' });
+    expect(((await spoken.json()) as { ivr_saynumber?: string }).ivr_saynumber).toBe(String(balanceBefore.minutes_remaining));
+    // No cases yet in this organization: the count step speaks 0.
+    const counted = await webhook({ ...start, event: 'NOTIFY_IVR', ivr_saynumber: 'COMPLETE' });
+    expect(((await counted.json()) as { ivr_saynumber?: string }).ivr_saynumber).toBe('0');
+    const bye = await webhook({ ...start, event: 'NOTIFY_IVR', ivr_saynumber: 'COMPLETE' });
+    expect(((await bye.json()) as { hangup?: number }).hangup).toBe(1);
+  });
+
+  it('a second call leaves a case; its NOTIFY_END settles minutes into the ledger; the status surface shows the whole registry', async () => {
+    const start2 = { ...start, pbx_call_id: 'pbx-e2e-2', call_start: '2026-12-18 17:10:00' };
+    await webhook(start2);
+    const filed = await webhook({ ...start2, event: 'NOTIFY_IVR', 'wait_dtmf[name]': 'main_menu', 'wait_dtmf[digits]': '1' });
+    expect(((await filed.json()) as { hangup?: number }).hangup).toBe(1);
+    const cases = await listTelephonyCases(db, E2E_ORG, 'new');
+    expect(cases).toHaveLength(1);
+    expect(cases[0]).toMatchObject({ kind: 'case', caller_id: CALLER_LANDLINE });
+
+    const before = await getCoreBalance(db, E2E_ORG);
+    await webhook({ ...start2, event: 'NOTIFY_END', disposition: 'answered', duration: '125' });
+    const after = await getCoreBalance(db, E2E_ORG);
+    expect(after.pools.landline.used_total - before.pools.landline.used_total).toBe(3);
+    const ledger = await db.prepare("SELECT minutes, pool FROM core_minutes_ledger WHERE session_id = 'zadarma:pbx-e2e-2'").all<{ minutes: number; pool: string }>();
+    expect(ledger.results.reduce((sum, r) => sum + r.minutes, 0)).toBe(3);
+    const calls = await listTelephonyCalls(db, E2E_ORG);
+    expect(calls.find((c) => c.pbx_call_id === 'pbx-e2e-2')).toMatchObject({ status: 'ended', settled_minutes: 3 });
+
+    const status = await numbersStatus(env(), E2E_ORG);
+    const tel = status['telephony'] as Record<string, unknown>;
+    expect(tel['stage']).toBe('stage1_ivr_dtmf');
+    expect(tel['calls_total']).toBe(2);
+    expect(tel['cases_new']).toBe(1);
+    expect(tel['minutes_settled']).toBe(3);
+    const webhookBlock = tel['webhook'] as Record<string, unknown>;
+    expect(webhookBlock['signature']).toBe('required');
+    expect(webhookBlock['ip_allowlist']).toEqual({ enabled: true, source: 'default', cidrs: ['185.45.152.40/30'] });
   });
 });
 

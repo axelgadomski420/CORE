@@ -78,6 +78,13 @@ export interface Env {
   ZADARMA_API_KEY?: string;
   ZADARMA_API_SECRET?: string;
   ZADARMA_BASE_URL?: string;
+  /** CF-14 stage 1 closure: the Zadarma webhook's sender-IP
+   * allowlist (a SECOND layer next to the HMAC signature, never
+   * a replacement). Comma-separated CIDRs. Unset = the provider's
+   * documented notification range 185.45.152.40/30. The literal
+   * 'off' disables the layer (the signature still gates alone);
+   * any other value replaces the default list wholesale. */
+  ZADARMA_WEBHOOK_IP_ALLOWLIST?: string;
   // CF-20: Stripe payments (secret key + webhook secret are Worker
   // secrets; price ids are deploy-time vars — never in the repo when
   // they identify a live account) and the declared admin identity.

@@ -5,6 +5,7 @@ import { callZadarmaApi } from './egress.js';
 import { ProviderError, type Env } from './providers.js';
 import { makeZadarmaClient, ZadarmaError, type ZadarmaClient } from './zadarma.js';
 import { zadarmaConfiguredFor, zadarmaCredentialStatus } from './vault.js';
+import { zadarmaWebhookIpAllowlist } from './zadarma-net.js';
 
 /**
  * CF-15 — NUMBERS: automated phone-number provisioning for CORE.
@@ -816,10 +817,16 @@ export async function numbersStatus(env: Env, organizationId: string): Promise<R
       .prepare("SELECT COUNT(*) AS n FROM telephony_cases WHERE organization_id = ? AND status = 'new'")
       .bind(organizationId)
       .first<{ n: number }>();
+    const ipAllowlist = zadarmaWebhookIpAllowlist(env);
     telephony = {
       stage: 'stage1_ivr_dtmf',
       voice_conversation: 'stage2_not_built',
-      webhook: { path: '/v1/telephony/zadarma/webhook', signature: 'required', configured: credStatus.configured },
+      webhook: {
+        path: '/v1/telephony/zadarma/webhook',
+        signature: 'required',
+        configured: credStatus.configured,
+        ip_allowlist: { enabled: ipAllowlist.enabled, source: ipAllowlist.source, cidrs: ipAllowlist.cidrs },
+      },
       ivr: {
         menu_file_configured: settings.ivr_menu_file_id !== null,
         forward_to_owner_configured: settings.owner_forward_number !== null && settings.ivr_owner_extension !== null,

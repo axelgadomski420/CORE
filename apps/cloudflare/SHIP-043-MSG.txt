@@ -1,0 +1,60 @@
+CORE 0.41.1-dzwonienie-domkniecie — domknięcie etapu 1 dzwonienia (CF-14): allowlista IP nadawcy Zadarmy, pełny test syntetyczny end-to-end, status webhooka z konfiguracją warstwy IP
+
+Polecenie właściciela (czat główny, 2026-12-18 18:11): „Koduj dalej,
+nr wezmę jak już wszystko będzie gotowe" — etap 1 dzwonienia ma
+osiągnąć stan „wszystko gotowe, brakuje tylko numeru". Żaden numer
+nie został zamówiony; kroki wymagające prawdziwego numeru i panelu
+Zadarmy zostały zebrane w gotowy pakiet dnia testu
+(~/workspace/proactivity/CF14-DZIEN-TESTU-Z-NUMEREM-2026-12-18.md).
+
+ZAKRES PRZYROSTU
+
+1. Druga warstwa webhooka — allowlista IP nadawcy Zadarmy.
+   Nowy moduł src/zadarma-net.ts (bez cyklu importów z numbers.ts):
+   parsowanie konfiguracji i dopasowanie CIDR. Warstwa działa OBOK
+   weryfikacji podpisu HMAC, nigdy zamiast niej: podpisany poprawnie
+   ładunek spoza zakresu nadawcy jest odrzucany 403
+   sender_ip_not_allowed PRZED odczytem formularza, sekretu
+   i rejestru; zły podpis z dozwolonego IP nadal kończy się
+   invalid_signature. Konfiguracja to zmienna Workera
+   ZADARMA_WEBHOOK_IP_ALLOWLIST (CIDR po przecinku): brak =
+   dokumentowany zakres Zadarmy 185.45.152.40/30; literal 'off' =
+   warstwa wyłączona (podpis bramkuje sam); inna wartość = lista
+   własna w całości; wartość bez żadnego poprawnego CIDR = stan
+   'misconfigured' — warstwa wyłącza się sama zamiast zamknąć
+   webhook literówką, a status nazywa ten stan wprost. Egzekucja
+   czyta nagłówek CF-Connecting-IP; brak nagłówka (lokalny harness)
+   = warstwa nie ocenia i nie blokuje — bramkuje podpis.
+   Handshake zd_echo świadomie zostaje otwarty (zwraca tylko to,
+   co przysłał wywołujący; tak panel Zadarmy waliduje adres).
+
+2. Status: blok telephony.webhook w GET /v1/core/numbers niesie
+   teraz ip_allowlist {enabled, source, cidrs} — konfiguracja
+   warstwy jest widoczna bez zgadywania (src/numbers.ts).
+
+3. Pełny test syntetyczny end-to-end (test/telephony.test.ts,
+   +8 testów): jednostki CIDR i konfiguracji allowlisty; bramka IP
+   na webhooku (podpisany ładunek z obcego IP = 403 bez zapisu;
+   'off' i lista własna działają); oraz kompletny przepływ na
+   świeżej organizacji: NOTIFY_START → menu → cyfra 2 → błędny PIN
+   (ponowna prośba) → poprawny PIN → ivr_saynumber ze stanem minut
+   z prawdziwego bilansu → COMPLETE → liczba nowych spraw →
+   COMPLETE → hangup; drugie połączenie: cyfra 1 → sprawa
+   w rejestrze; NOTIFY_END (125 s) → 3 minuty w core_minutes_ledger
+   pod session_id zadarma:<pbx>; status liczb pokazuje rejestr
+   (calls_total, cases_new, minutes_settled) i konfigurację
+   allowlisty.
+
+WERYFIKACJA
+- Typecheck czysty; pełna suita 453/453 PASS (445 z 0.41.0 + 8
+  nowych; plik telephony.test.ts 29/29). Ship z --skip-tests na
+  podstawie tego osobnego zielonego przebiegu (precedens 0.40/0.41).
+- Po shipie: /healthz, echo webhooka, zły podpis, status liczb
+  z blokiem ip_allowlist — weryfikacja na produkcji jak niżej
+  w PROGRESS.md.
+
+GRANICE DOTRZYMANE
+Żadnego zamawiania numeru; tylko darmowe API Zadarmy; ceny i pule
+minut bez zmian; zapora danych bez zmian; etap 1 nadal uczciwie
+IVR/DTMF — swobodna rozmowa głosowa to etap 2 (połowa mediowa,
+osobna decyzja właściciela).

@@ -6,6 +6,7 @@ import { getTelephonySettings, type TelephonySettings } from './numbers.js';
 import type { Env } from './providers.js';
 import { resolveZadarmaCredentials, zadarmaConfiguredFor } from './vault.js';
 import { makeZadarmaClient, ZadarmaError } from './zadarma.js';
+import { zadarmaSenderIpGate } from './zadarma-net.js';
 
 /**
  * CF-14 STAGE 1 — CALLING on Zadarma webhooks (owner requirement
@@ -31,7 +32,12 @@ import { makeZadarmaClient, ZadarmaError } from './zadarma.js';
  *    the raw digest — both encodings are accepted, because both
  *    are the same HMAC under the same secret; anything else is
  *    rejected BEFORE any registry write. No signature, no
- *    processing, no exceptions.
+ *    processing, no exceptions. A second, configurable layer
+ *    rejects POST notifications whose CF-Connecting-IP falls
+ *    outside the provider's sender range (default
+ *    185.45.152.40/30, Worker var ZADARMA_WEBHOOK_IP_ALLOWLIST)
+ *    before the signature is even computed — see the allowlist
+ *    section below; it never replaces the signature.
  *  - NOTIFY_START / NOTIFY_IVR answers steer the live call with
  *    ONE JSON instruction: ivr_play (a PBX audio file id),
  *    ivr_saydigits / ivr_saynumber (language pl supported),
@@ -110,6 +116,16 @@ export async function verifyZadarmaWebhookSignature(secret: string, data: string
   const { hex, raw } = await hmacSha1(secret, data);
   return timingSafeEqual(signature, btoa(hex)) || timingSafeEqual(signature, bytesToBase64(raw));
 }
+
+// ------------------------------------------------------------ sender-IP allowlist
+// The allowlist itself (config parsing + CIDR matching) lives in
+// src/zadarma-net.ts so numbers.ts can report it without an
+// import cycle; it is re-exported here as part of the telephony
+// surface. Enforcement is in handleZadarmaWebhook below: a POST
+// notification from outside the provider's sender range is
+// rejected BEFORE the signature is computed — the signature
+// remains the primary gate and is always verified afterwards.
+export { ZADARMA_WEBHOOK_DEFAULT_IP_ALLOWLIST, ipMatchesCidr, zadarmaSenderIpGate, zadarmaWebhookIpAllowlist, type ZadarmaIpAllowlist } from './zadarma-net.js';
 
 // ------------------------------------------------------------ event parsing
 export interface ZadarmaWebhookEvent {
@@ -718,6 +734,15 @@ export async function handleZadarmaWebhook(env: Env, req: Request): Promise<Resp
   if (echo !== null) return new Response(echo, { status: 200, headers: { 'content-type': 'text/plain; charset=utf-8' } });
   if (req.method === 'GET') return jsonResponse({ status: 'ok', webhook: 'zadarma', note: 'POST notifications here; the zd_echo check is answered verbatim.' });
   if (req.method !== 'POST') return jsonResponse({ error: 'method_not_allowed' }, 405);
+
+  // Sender-IP allowlist (second layer, BEFORE the signature):
+  // a POST notification from outside the provider's range is
+  // rejected without touching the form, the secret or the
+  // registry. The zd_echo handshake above stays open on purpose
+  // — it returns only what the caller sent and is how the
+  // provider panel validates the URL.
+  const ipGate = zadarmaSenderIpGate(env, req);
+  if (ipGate.checked && !ipGate.allowed) return jsonResponse({ error: 'sender_ip_not_allowed' }, 403);
 
   const form = await req.formData().catch(() => null);
   if (!form) return jsonResponse({ error: 'invalid_form' }, 400);
