@@ -1,0 +1,79 @@
+CORE 0.42.0-glos-chirp3 — głos ekosystemu przełączony na Google Chirp 3: HD (tylko droga darmowa)
+
+Decyzja właściciela (2026-12-18): po researchu głosów i klonowania
+(~/workspace/proactivity/TTS-GLOSY-KLONOWANIE-research-2026-12-18.md)
+ekosystem zostaje WYŁĄCZNIE na drodze darmowej — żaden płatny
+dostawca mowy nie wchodzi. Wavenet nie jest najlepszym polskim
+głosem Google'a (to poprzednia generacja), więc synteza mowy
+przechodzi na Chirp 3: HD — tę samą usługę, ten sam klucz API
+i ten sam endpoint text:synthesize, który adapter Google Cloud
+TTS obsługuje od 2026-12-15. Zmienia się wyłącznie konfiguracja
+głosów i dochodzi automatyczny zapas.
+
+CO POWSTAŁO
+1. Głosy Chirp 3: HD jako domyślne (src/egress.ts):
+   - CORE mówi głosem MĘSKIM pl-PL-Chirp3-HD-Charon (wcześniej
+     pl-PL-Wavenet-G; rola męskiego głosu CORE bez zmian —
+     ECOSYSTEM_IDENTITY.md §8, decyzja 2026-12-15);
+   - HALO mówi głosem DAMSKIM pl-PL-Chirp3-HD-Kore — przez
+     personę `halo` w POST /v1/core/voice/synthesize. HALO nadal
+     nie trzyma żadnego klucza Google: syntetyzuje wyłącznie
+     przez CORE speech, jak cała telefonia idzie przez CORE;
+   - nadpisania: GOOGLE_TTS_VOICE (głos CORE) i nowa zmienna
+     GOOGLE_TTS_VOICE_HALO (głos persony HALO) w Env
+     (src/providers.ts); jawny głos per żądanie wygrywa ze
+     wszystkim, jak dotąd.
+2. Wavenet jako AUTOMATYCZNY ZAPAS (resolveGoogleTtsVoices):
+   każdy polski głos Chirp 3: HD ma przypisaną parę Wavenet
+   (głosy damskie → pl-PL-Wavenet-F, męskie → pl-PL-Wavenet-G).
+   Gdy próba Chirp padnie (odmowa głosu, błąd HTTP, błąd sieci),
+   to samo żądanie jest ponawiane RAZ głosem Wavenet, zanim
+   błąd wolno wypłynie dalej (łańcuch CORE: Google → NVIDIA
+   Magpie → głos przeglądarki zostaje bez zmian). Odmowa ładunku
+   (limit 5 000 bajtów) NIE jest ponawiana — to nie problem
+   głosu. Każda próba jest osobnym, audytowanym wywołaniem
+   egress, więc fallback widać w śladzie audytu jako drugie
+   żądanie. Odpowiedź syntezy nazywa głos, który faktycznie
+   mówił (pole voice wyniku + nagłówek x-voice-name), a status
+   /v1/core/status pokazuje skonfigurowane głosy (tts.voice
+   i tts.haloVoice) wraz z notą o generacji i zapasie.
+3. Streaming — uczciwie bez zmian: streaming Chirp 3: HD
+   istnieje wyłącznie w dwukierunkowym gRPC StreamingSynthesize;
+   endpoint REST text:synthesize zwraca całe MP3 jedną
+   odpowiedzią, więc adapter streamingu NIE deklaruje. Tryb
+   pisany pracuje na krótkich frazach (budżet pełnej odpowiedzi),
+   a frazy naprawcze są wstępnie syntetyzowane na starcie
+   rozmowy — dokładnie tak, jak zaprojektowano tryb
+   „Piszesz — system mówi".
+4. Krok klucza dla właściciela (docs/DEPLOY_KEYS_CHECKLIST.md):
+   dopisana dokładna instrukcja utworzenia GOOGLE_CLOUD_API_KEY
+   w Google Cloud Console krok po kroku (projekt → rozliczenie →
+   włączenie Cloud Text-to-Speech API i Cloud Speech-to-Text
+   API → klucz API → ograniczenie klucza do tych dwóch API;
+   bez ograniczenia po IP, bo Worker nie ma stałego adresu).
+   Sam sekret NIE jest ustawiony — to krok właściciela przez
+   panel, jak poprzednia paczka kluczy. Do tego czasu produkcja
+   raportuje voice.tts uczciwie jako unconfigured (503 na
+   syntezie), z nową konfiguracją głosów gotową w kodzie.
+
+TESTY
+- Zaktualizowane: test domyślnej syntezy (nazwa głosu Charon
+  + nagłówek x-voice-name) i test statusu (tts.voice /
+  tts.haloVoice).
+- Nowe: persona halo → Kore jedną próbą; odmowa głosu Chirp
+  (fikstura 400 tylko dla Chirp) → automatyczny Wavenet-G,
+  dwie audytowane próby, x-voice-name = pl-PL-Wavenet-G;
+  jawny głos per żądanie bez próby zapasowej.
+- Zachowanie bez klucza bez zmian: uczciwe unconfigured
+  (istniejące testy ścieżek mowy i NVIDIA-fallback przechodzą;
+  fikstura FORCE_GOOGLE_TTS_500 nadal kończy na Magpie, bo
+  marker pada na obu głosach Google).
+
+GRANICE DOTRZYMANE
+- Tylko droga darmowa: Chirp 3: HD i Wavenet w ramach darmowych
+  pul Google (1 mln / 4 mln znaków miesięcznie); żaden płatny
+  dostawca, żaden klon głosu (ElevenLabs świadomie odrzucone
+  decyzją właściciela).
+- Klucza GOOGLE_CLOUD_API_KEY nie tworzono ani nie wklejano —
+  wyłącznie instrukcja dla właściciela.
+- Ścieżki mowy, STT, ceny, pule minut i telefonia bez zmian.

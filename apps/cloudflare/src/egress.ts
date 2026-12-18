@@ -1658,11 +1658,74 @@ export async function transcribeAudioGoogle(
   }
 }
 
+// ------------------------------------------------------------ Google TTS voice configuration (owner decision 2026-12-18)
+/**
+ * Chirp 3: HD is the ecosystem's server voice generation (research:
+ * ~/workspace/proactivity/TTS-GLOSY-KLONOWANIE-research-2026-12-18.md):
+ * conversational Polish voices on the SAME API key and the SAME
+ * text:synthesize endpoint as Wavenet — no new provider, no new
+ * key. Ecosystem roles (ECOSYSTEM_IDENTITY.md §8): CORE speaks
+ * MALE — pl-PL-Chirp3-HD-Charon; HALO, the female secretary,
+ * speaks FEMALE — pl-PL-Chirp3-HD-Kore — requested through the
+ * `halo` persona (HALO never holds a Google key; it synthesizes
+ * through CORE, like everything else). Wavenet stays as the
+ * AUTOMATIC fallback: when a Chirp 3: HD voice is refused or
+ * unavailable, the same request is retried ONCE with the matching
+ * Wavenet voice (male line G, female line F) before the failure
+ * is allowed to surface.
+ *
+ * Streaming, honestly: Chirp 3: HD's low-latency streaming exists
+ * only on Google's bidirectional gRPC StreamingSynthesize API.
+ * The REST text:synthesize endpoint used here returns the whole
+ * MP3 in one response, so this adapter does NOT stream — the
+ * typed mode ("Piszesz — system mówi") works on short phrases,
+ * where the full-response latency is the measured budget, and
+ * the repair phrases are pre-synthesized at conversation start.
+ */
+export const GOOGLE_TTS_VOICE_CORE = 'pl-PL-Chirp3-HD-Charon';
+export const GOOGLE_TTS_VOICE_HALO = 'pl-PL-Chirp3-HD-Kore';
+const GOOGLE_TTS_WAVENET_FALLBACKS: Record<string, string> = {
+  // Polish Chirp 3: HD voices (Google voice list, verified in the
+  // 2026-12-18 research): female → Wavenet F, male → Wavenet G.
+  'pl-PL-Chirp3-HD-Kore': 'pl-PL-Wavenet-F',
+  'pl-PL-Chirp3-HD-Aoede': 'pl-PL-Wavenet-F',
+  'pl-PL-Chirp3-HD-Leda': 'pl-PL-Wavenet-F',
+  'pl-PL-Chirp3-HD-Zephyr': 'pl-PL-Wavenet-F',
+  'pl-PL-Chirp3-HD-Despina': 'pl-PL-Wavenet-F',
+  'pl-PL-Chirp3-HD-Erinome': 'pl-PL-Wavenet-F',
+  'pl-PL-Chirp3-HD-Charon': 'pl-PL-Wavenet-G',
+  'pl-PL-Chirp3-HD-Fenrir': 'pl-PL-Wavenet-G',
+  'pl-PL-Chirp3-HD-Puck': 'pl-PL-Wavenet-G',
+  'pl-PL-Chirp3-HD-Orus': 'pl-PL-Wavenet-G',
+  'pl-PL-Chirp3-HD-Algenib': 'pl-PL-Wavenet-G',
+  'pl-PL-Chirp3-HD-Enceladus': 'pl-PL-Wavenet-G',
+};
+
+export type GoogleTtsPersona = 'core' | 'halo';
+
+/** Ordered voices for one synthesis request: the resolved primary
+ * voice, then its Wavenet fallback when the primary is a Chirp
+ * 3: HD voice. Resolution order: explicit per-request voice →
+ * persona env override (GOOGLE_TTS_VOICE_HALO for the halo
+ * persona) → GOOGLE_TTS_VOICE → the ecosystem default for the
+ * persona. */
+export function resolveGoogleTtsVoices(
+  env: Env,
+  request: { voice?: string; persona?: GoogleTtsPersona },
+): string[] {
+  let primary: string;
+  if (request.voice) primary = request.voice;
+  else if (request.persona === 'halo') primary = env.GOOGLE_TTS_VOICE_HALO ?? GOOGLE_TTS_VOICE_HALO;
+  else primary = env.GOOGLE_TTS_VOICE ?? GOOGLE_TTS_VOICE_CORE;
+  const fallback = GOOGLE_TTS_WAVENET_FALLBACKS[primary];
+  return fallback && fallback !== primary ? [primary, fallback] : [primary];
+}
+
 export async function synthesizeSpeechGoogle(
   env: Env,
   ctx: EgressContext,
-  request: { text: string; language?: string; voice?: string },
-): Promise<{ audio: Uint8Array; contentType: string }> {
+  request: { text: string; language?: string; voice?: string; persona?: GoogleTtsPersona },
+): Promise<{ audio: Uint8Array; contentType: string; voice: string }> {
   const destinationBase = base(env.GOOGLE_TTS_BASE_URL, 'https://texttospeech.googleapis.com');
   const beginBase: BeginEgressInput = {
     egressClass: 'model_call',
@@ -1687,29 +1750,60 @@ export async function synthesizeSpeechGoogle(
   if (!apiKey) {
     return fail('unconfigured', 'Google Cloud API key is not configured (GOOGLE_CLOUD_API_KEY secret missing); Google text-to-speech is unavailable');
   }
-  // CORE speaks with a MALE voice (owner decision 2026-12-15;
-  // ecosystem roles, ECOSYSTEM_IDENTITY.md §8: CORE is the main
-  // conversational voice, HALO the female secretary). Default:
-  // pl-PL-Wavenet-G — verified MALE in the Google Cloud TTS voice
-  // list (cloud.google.com/text-to-speech/docs/voices; the
-  // 2025-01-27 European refresh consolidated the Polish male
-  // Wavenet voices B/C into G; F is the female line). Override
-  // with the GOOGLE_TTS_VOICE env var or a per-request voice.
-  const voiceName = request.voice ?? env.GOOGLE_TTS_VOICE ?? 'pl-PL-Wavenet-G';
+  const voices = resolveGoogleTtsVoices(env, request);
+  let lastError: unknown = null;
+  for (const voiceName of voices) {
+    try {
+      const audio = await synthesizeSpeechGoogleOnce(env, ctx, {
+        destinationBase,
+        beginBase,
+        apiKey,
+        text: request.text,
+        language: request.language ?? env.GOOGLE_TTS_LANGUAGE ?? 'pl-PL',
+        voiceName,
+      });
+      return { audio, contentType: 'audio/mpeg', voice: voiceName };
+    } catch (e) {
+      lastError = e;
+      // A payload refusal is not a voice problem — retrying with
+      // another voice cannot help, so it surfaces immediately.
+      if (e instanceof ChatProviderError && e.code === 'egress_payload_denied') throw e;
+    }
+  }
+  throw lastError instanceof Error
+    ? lastError
+    : new ChatProviderError('provider_error', 'google TTS failed on every configured voice', null, true);
+}
+
+/** One text:synthesize attempt with one voice. Every attempt is
+ * its own egress-audited call, so a Wavenet fallback shows up in
+ * the audit trail as a second, separate request. */
+async function synthesizeSpeechGoogleOnce(
+  env: Env,
+  ctx: EgressContext,
+  attempt: {
+    destinationBase: string;
+    beginBase: BeginEgressInput;
+    apiKey: string;
+    text: string;
+    language: string;
+    voiceName: string;
+  },
+): Promise<Uint8Array> {
   const body = JSON.stringify({
-    input: { text: request.text },
+    input: { text: attempt.text },
     voice: {
-      languageCode: request.language ?? env.GOOGLE_TTS_LANGUAGE ?? 'pl-PL',
-      ...(voiceName ? { name: voiceName } : {}),
+      languageCode: attempt.language,
+      name: attempt.voiceName,
     },
     audioConfig: { audioEncoding: 'MP3' },
   });
-  const handle = await beginEgress(env, ctx, beginBase);
+  const handle = await beginEgress(env, ctx, { ...attempt.beginBase, requestBytes: body.length });
   const started = Date.now();
   try {
-    const res = await fetch(`${destinationBase}/v1/text:synthesize`, {
+    const res = await fetch(`${attempt.destinationBase}/v1/text:synthesize`, {
       method: 'POST',
-      headers: { 'content-type': 'application/json', 'x-goog-api-key': apiKey },
+      headers: { 'content-type': 'application/json', 'x-goog-api-key': attempt.apiKey },
       body,
       redirect: 'manual',
       signal: AbortSignal.timeout(30_000),
@@ -1724,7 +1818,7 @@ export async function synthesizeSpeechGoogle(
     if (!res.ok) throw new ChatProviderError('http_error', `google TTS returned HTTP ${res.status}`, res.status, res.status === 429 || res.status >= 500);
     const json = JSON.parse(text) as { audioContent?: string };
     if (!json.audioContent) throw new ChatProviderError('provider_error', 'google TTS returned no audioContent', res.status, true);
-    return { audio: base64ToBytes(json.audioContent), contentType: 'audio/mpeg' };
+    return base64ToBytes(json.audioContent);
   } catch (e) {
     if (e instanceof ChatProviderError) throw e;
     await settleEgress(env, handle, 'failed', { errorCode: 'network_error', latencyMs: Date.now() - started });

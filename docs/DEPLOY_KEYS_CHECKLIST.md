@@ -52,6 +52,37 @@ CF-23. Do pełni brakuje nadal wyłącznie `STRIPE_SECRET_KEY` — bez
 niego checkout testu (jak agentów i pakietów) zgłasza
 `payment_unconfigured`.
 
+## GOOGLE_CLOUD_API_KEY — utworzenie klucza krok po kroku (właściciel)
+
+Jeden klucz zasila obie usługi mowy Google: Cloud Text-to-Speech API
+(głosy Chirp 3: HD i Wavenet — głos CORE i HALO) oraz Cloud
+Speech-to-Text API (zapasowe rozpoznawanie mowy). Kroki wg oficjalnej
+dokumentacji Google (cloud.google.com: „Get started with Cloud
+Text-to-Speech" i „Use API keys"):
+
+1. Wejdź na **console.cloud.google.com** i zaloguj się swoim kontem
+   Google. Wybierz istniejący projekt albo utwórz nowy (selektor
+   projektu u góry strony → „Nowy projekt").
+2. Projekt musi mieć podpięte rozliczenie (**Billing**) — bez tego
+   usługi mowy się nie włączą. Darmowe pule miesięczne (1 mln znaków
+   Chirp 3: HD, 4 mln znaków Wavenet, 60 minut rozpoznawania mowy)
+   działają w ramach tego samego konta rozliczeniowego.
+3. Włącz usługi: **Interfejsy API i usługi → Biblioteka** — wyszukaj
+   i włącz **Cloud Text-to-Speech API**, a potem tak samo **Cloud
+   Speech-to-Text API**.
+4. Utwórz klucz: **Interfejsy API i usługi → Dane logowania →
+   Utwórz dane logowania → Klucz API**. Skopiuj wygenerowaną wartość.
+5. Ogranicz klucz (kliknij jego nazwę na liście danych logowania):
+   **Ograniczenia interfejsów API → Ogranicz klucz** → zaznacz tylko
+   Cloud Text-to-Speech API i Cloud Speech-to-Text API. Ograniczeń
+   aplikacji (po adresach IP) NIE ustawiaj — Worker Cloudflare nie ma
+   stałego adresu IP, więc takie ograniczenie odcięłoby naszą usługę.
+6. Wklej wartość jako sekret **GOOGLE_CLOUD_API_KEY** Workera `core`
+   (Cloudflare → Workers & Pages → core → Settings → Variables and
+   Secrets) — tą samą drogą co poprzednia paczka kluczy. Po wklejeniu
+   głos serwerowy rusza bez zmiany kodu; status `/v1/core/status`
+   pokaże `voice.tts` jako skonfigurowany z głosami Chirp 3: HD.
+
 ## Opcjonalne zmienne (domyślne wartości są bezpieczne)
 
 | Nazwa | Domyślnie | Znaczenie |

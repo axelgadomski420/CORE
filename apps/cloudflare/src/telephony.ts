@@ -1,4 +1,5 @@
 import { HttpError, type ApiKeyContext } from './auth.js';
+import { recordTelephonyCallInteraction } from './caller-profile.js';
 import { getCoreBalance, requireMinutes, type CoreCallType } from './core.js';
 import { appendAudit, newId, nowIso } from './db.js';
 import { callZadarmaApi } from './egress.js';
@@ -465,9 +466,11 @@ async function createCaseOnce(db: D1Database, call: TelephonyCallRow, kind: 'cas
   const existing = await db.prepare('SELECT id FROM telephony_cases WHERE call_id = ? AND kind = ? LIMIT 1').bind(call.id, kind).first<{ id: string }>();
   if (existing) return;
   const now = nowIso();
+  // Sprawa osoby (K1, migracja 0038): sprawa dziedziczy osobę
+  // z rozpoznania połączenia — przestaje być sprawą „numeru".
   await db
-    .prepare('INSERT INTO telephony_cases (id, organization_id, call_id, caller_id, kind, status, note, call_id_with_rec, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
-    .bind(newId(), call.organization_id, call.id, call.caller_id, kind, 'new', note, call.call_id_with_rec, now, now)
+    .prepare('INSERT INTO telephony_cases (id, organization_id, call_id, caller_id, kind, status, note, call_id_with_rec, person_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+    .bind(newId(), call.organization_id, call.id, call.caller_id, kind, 'new', note, call.call_id_with_rec, call.person_id, now, now)
     .run();
 }
 
@@ -829,6 +832,17 @@ export async function handleZadarmaWebhook(env: Env, req: Request): Promise<Resp
       }
       await patchCall(db, call.id, patch);
       Object.assign(call, patch);
+      // Profil rozmówcy (K3): rozpoznane połączenie dopisuje się
+      // do historii osoby. Zapis historii jest dodatkiem do
+      // rejestru połączeń — jego awaria nie może zepsuć przebiegu
+      // rozmowy, więc jest odcinany od odpowiedzi IVR.
+      if (call.person_id) {
+        try {
+          await recordTelephonyCallInteraction(db, call);
+        } catch {
+          /* historia osoby jest dodatkiem; rejestr połączeń jest pierwotny */
+        }
+      }
       return jsonResponse(await ivrOnStart(env, call));
     }
     case 'NOTIFY_INTERNAL': {

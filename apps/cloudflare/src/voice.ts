@@ -1,4 +1,4 @@
-import { GOOGLE_STT_MODEL, GOOGLE_TTS_MODEL, NVIDIA_STT_MODEL, NVIDIA_TTS_MODEL, synthesizeSpeechGoogle, synthesizeSpeechNvidia, transcribeAudio, transcribeAudioGoogle, transcribeAudioNvidia } from './egress.js';
+import { GOOGLE_STT_MODEL, GOOGLE_TTS_MODEL, GOOGLE_TTS_VOICE_CORE, GOOGLE_TTS_VOICE_HALO, NVIDIA_STT_MODEL, NVIDIA_TTS_MODEL, synthesizeSpeechGoogle, synthesizeSpeechNvidia, transcribeAudio, transcribeAudioGoogle, transcribeAudioNvidia, type GoogleTtsPersona } from './egress.js';
 import { ProviderError, type Env } from './providers.js';
 import { recordUsage } from './llm-optimizer.js';
 
@@ -24,11 +24,16 @@ import { recordUsage } from './llm-optimizer.js';
  * Text-to-speech: Google Cloud TTS is the primary server adapter
  * (POST https://texttospeech.googleapis.com/v1/text:synthesize —
  * it speaks Polish natively, which settles the CF-11 `unconfigured`
- * slot for real). NVIDIA Magpie stays behind it as a fallback
- * (trial terms; no documented Polish voice — Chatterbox, which
- * has pl-PL, is selectable via env, HTTP path unverified). When
- * every server adapter is absent or refuses, the PWA keeps using
- * the browser's pl-PL synthesis, labelled as browser voice.
+ * slot for real). The voice generation is Chirp 3: HD (owner
+ * decision 2026-12-18): CORE speaks with the male Charon voice,
+ * the HALO persona with the female Kore voice, and a refused
+ * Chirp voice automatically retries once on its Wavenet
+ * counterpart (G/F) inside the Google adapter. NVIDIA Magpie
+ * stays behind it as a fallback (trial terms; no documented
+ * Polish voice — Chatterbox, which has pl-PL, is selectable via
+ * env, HTTP path unverified). When every server adapter is
+ * absent or refuses, the PWA keeps using the browser's pl-PL
+ * synthesis, labelled as browser voice.
  */
 
 export interface VoiceTranscriptionResult {
@@ -45,6 +50,10 @@ export interface VoiceSynthesisResult {
   contentType?: string;
   provider?: string;
   model?: string;
+  /** The concrete voice that spoke (after any fallback), when the
+   * adapter reports it — e.g. pl-PL-Chirp3-HD-Charon, or
+   * pl-PL-Wavenet-G when the Wavenet fallback carried the call. */
+  voice?: string;
   error?: string;
 }
 
@@ -52,6 +61,10 @@ export interface VoiceStatus {
   status: 'unconfigured' | 'unverified_live';
   provider?: string;
   model?: string;
+  /** Configured primary voice (CORE persona), when applicable. */
+  voice?: string;
+  /** Configured HALO-persona voice, when applicable. */
+  haloVoice?: string;
   note?: string;
 }
 
@@ -65,7 +78,7 @@ export interface VoiceProvider {
   synthesize(
     env: Env,
     ctx: { organizationId: string; actorId: string },
-    input: { text: string; language?: string; voice?: string },
+    input: { text: string; language?: string; voice?: string; persona?: GoogleTtsPersona },
   ): Promise<VoiceSynthesisResult>;
   transcribeStatus(env: Env): VoiceStatus;
   synthesizeStatus(env: Env): VoiceStatus;
@@ -172,14 +185,14 @@ export class CoreVoiceProvider implements VoiceProvider {
   async synthesize(
     env: Env,
     ctx: { organizationId: string; actorId: string },
-    input: { text: string; language?: string; voice?: string },
+    input: { text: string; language?: string; voice?: string; persona?: GoogleTtsPersona },
   ): Promise<VoiceSynthesisResult> {
     const errors: string[] = [];
     if (env.GOOGLE_CLOUD_API_KEY) {
       try {
         const result = await synthesizeSpeechGoogle(env, egressCtx(ctx, 'core_voice_synthesis'), input);
         await recordUsage(env.DB, { organizationId: ctx.organizationId, provider: 'google', model: GOOGLE_TTS_MODEL, agentName: 'core-voice', status: 'ok' });
-        return { status: 'ok', audio: result.audio, contentType: result.contentType, provider: 'google', model: GOOGLE_TTS_MODEL };
+        return { status: 'ok', audio: result.audio, contentType: result.contentType, provider: 'google', model: GOOGLE_TTS_MODEL, voice: result.voice };
       } catch (e) {
         if (e instanceof ProviderError && e.code === 'egress_payload_denied') {
           return { status: 'failed', provider: 'google', model: GOOGLE_TTS_MODEL, error: e.message };
@@ -222,7 +235,9 @@ export class CoreVoiceProvider implements VoiceProvider {
         status: 'unverified_live',
         provider: 'google',
         model: GOOGLE_TTS_MODEL,
-        note: 'Google Cloud TTS speaks Polish (pl-PL) natively; CORE speaks with the Polish MALE voice pl-PL-Wavenet-G by default (owner decision 2026-12-15; override: GOOGLE_TTS_VOICE). Free quota 4M Standard / 1M Neural2 characters a month, Google Cloud terms (no training on customer content).',
+        voice: env.GOOGLE_TTS_VOICE ?? GOOGLE_TTS_VOICE_CORE,
+        haloVoice: env.GOOGLE_TTS_VOICE_HALO ?? GOOGLE_TTS_VOICE_HALO,
+        note: 'Google Cloud TTS speaks Polish (pl-PL) natively. Voice generation: Chirp 3: HD (owner decision 2026-12-18) — CORE speaks with the Polish MALE voice pl-PL-Chirp3-HD-Charon, the HALO persona with the FEMALE pl-PL-Chirp3-HD-Kore (overrides: GOOGLE_TTS_VOICE / GOOGLE_TTS_VOICE_HALO); a refused Chirp voice automatically falls back to its Wavenet counterpart (G male / F female). Free quota 1M Chirp 3: HD / 4M Wavenet characters a month, Google Cloud terms (no training on customer content).',
       };
     }
     if (env.NVIDIA_API_KEY) {
@@ -235,7 +250,9 @@ export class CoreVoiceProvider implements VoiceProvider {
     }
     return {
       status: 'unconfigured',
-      note: 'No server-side TTS key (GOOGLE_CLOUD_API_KEY / NVIDIA_API_KEY missing). Speech output uses the browser Web Speech synthesis in the PWA.',
+      voice: env.GOOGLE_TTS_VOICE ?? GOOGLE_TTS_VOICE_CORE,
+      haloVoice: env.GOOGLE_TTS_VOICE_HALO ?? GOOGLE_TTS_VOICE_HALO,
+      note: 'No server-side TTS key (GOOGLE_CLOUD_API_KEY / NVIDIA_API_KEY missing). Speech output uses the browser Web Speech synthesis in the PWA. Configured server voices, ready the moment the key lands: CORE pl-PL-Chirp3-HD-Charon (male), HALO persona pl-PL-Chirp3-HD-Kore (female), Wavenet G/F as automatic fallback.',
     };
   }
 }

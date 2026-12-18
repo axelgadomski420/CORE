@@ -126,6 +126,7 @@ import {
   setTelephonyPin,
   telephonyCaseRecordingLinks,
 } from './telephony.js';
+import { buildCallerProfile, composeCallerBrief, recordMailInteraction } from './caller-profile.js';
 import { submitAdminPrompt, listAdminPrompts, decideAdminPrompt } from './admin.js';
 import { assertPurchasable, createCheckoutSession, handleStripeWebhook, isAdminKey, requireAdmin, stripeConfigured } from './stripe.js';
 import { activateTestPlan, applyTestTopup, getActiveTestPlan, getTestStatus } from './testplan.js';
@@ -2119,6 +2120,10 @@ async function handleFetch(req: Request, env: Env, ctx?: ExecutionContext): Prom
           text,
           ...(typeof body['language'] === 'string' ? { language: String(body['language']) } : {}),
           ...(typeof body['voice'] === 'string' ? { voice: String(body['voice']) } : {}),
+          // Persona (owner decision 2026-12-18): 'halo' asks CORE
+          // speech for the female secretary voice (Chirp 3: HD
+          // Kore); 'core' (or absent) is CORE's own male voice.
+          ...(body['persona'] === 'halo' || body['persona'] === 'core' ? { persona: body['persona'] as 'core' | 'halo' } : {}),
         },
       );
       if (result.status === 'unconfigured') {
@@ -2132,6 +2137,7 @@ async function handleFetch(req: Request, env: Env, ctx?: ExecutionContext): Prom
           'content-type': result.contentType ?? 'audio/wav',
           'x-voice-provider': result.provider ?? 'nvidia',
           'x-voice-model': result.model ?? 'magpie-tts-multilingual',
+          ...(result.voice ? { 'x-voice-name': result.voice } : {}),
         },
       });
     }
@@ -2485,6 +2491,50 @@ async function handleFetch(req: Request, env: Env, ctx?: ExecutionContext): Prom
       const personId = typeof body['person_id'] === 'string' ? body['person_id'] : '';
       if (!personId) throw new HttpError(400, 'invalid_request', 'person_id is required');
       return json(await clearTelephonyPin(env, key.organizationId, personId));
+    }
+
+    // ---------------------------------------------------------- PROFIL ROZMÓWCY (etap A, 2026-12-18)
+    // Jedna tożsamość numer ↔ e-mail ↔ konto jako widok: resolver
+    // profilu składa na żądanie tożsamość, stopień rozpoznania,
+    // wspólny wątek telefonu i poczty, otwarte sprawy i ustalenia
+    // asserted — ściśle w obrębie organizacji klucza. Rozpoznanie
+    // działa wyłącznie na dokładnym dopasowaniu; podobieństwo daje
+    // flagę lookalike, nigdy tożsamość (src/caller-profile.ts).
+    if (path === '/v1/core/profile' && method === 'GET') {
+      const { key } = await requireBrain(env, req, 'core:read');
+      const phone = url.searchParams.get('phone') ?? undefined;
+      const email = url.searchParams.get('email') ?? undefined;
+      if (!phone && !email) throw new HttpError(400, 'invalid_request', 'phone or email query parameter is required');
+      return json({ profile: await buildCallerProfile(db, key.organizationId, { phone, email }) });
+    }
+    // Brief sekretarki (K6): 1–3 zdania z profilu przed
+    // oddzwonieniem, składane deterministycznie z pól asserted.
+    if (path === '/v1/core/profile/brief' && method === 'GET') {
+      const { key } = await requireBrain(env, req, 'core:read');
+      const personId = url.searchParams.get('person_id') ?? undefined;
+      const caseId = url.searchParams.get('case_id') ?? undefined;
+      if (!personId && !caseId) throw new HttpError(400, 'invalid_request', 'person_id or case_id query parameter is required');
+      return json({ brief: await composeCallerBrief(db, key.organizationId, { personId, caseId }) });
+    }
+    // Zapis interakcji pocztowej (K3): LENS zgłasza przyjęty mail,
+    // CORE dopisuje go do historii osoby nadawcy — o ile nadawca
+    // jest osobą w rejestrze organizacji. Obcy adres nie tworzy
+    // osoby; odpowiedź mówi to wprost (recorded: false).
+    if (path === '/v1/core/profile/interactions' && method === 'POST') {
+      const { key } = await requireBrain(env, req, 'core:write');
+      const body = (await req.json().catch(() => ({}))) as Record<string, unknown>;
+      const email = typeof body['email'] === 'string' ? body['email'] : undefined;
+      const phone = typeof body['phone'] === 'string' ? body['phone'] : undefined;
+      if (!email && !phone) throw new HttpError(400, 'invalid_request', 'email or phone is required');
+      const result = await recordMailInteraction(db, key.organizationId, {
+        email,
+        phone,
+        eventType: typeof body['event_type'] === 'string' ? body['event_type'] : undefined,
+        relatedId: typeof body['related_id'] === 'string' ? body['related_id'] : null,
+        details: (body['details'] ?? {}) as Record<string, unknown>,
+        occurredAt: typeof body['occurred_at'] === 'string' ? body['occurred_at'] : undefined,
+      });
+      return json(result);
     }
 
     // ---------------------------------------------------------- CF-16 ADMIN

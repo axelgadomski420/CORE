@@ -245,10 +245,16 @@ export interface Env {
   GOOGLE_STT_BASE_URL?: string;
   GOOGLE_TTS_BASE_URL?: string;
   /** Optional override of CORE's server voice. Default (owner
-   * decision 2026-12-15, ECOSYSTEM_IDENTITY.md §8): the Polish
-   * MALE voice pl-PL-Wavenet-G — CORE speaks male; HALO is the
-   * female secretary voice. */
+   * decisions 2026-12-15 + 2026-12-18, ECOSYSTEM_IDENTITY.md §8):
+   * the Polish MALE Chirp 3: HD voice pl-PL-Chirp3-HD-Charon —
+   * CORE speaks male; HALO is the female secretary voice. A
+   * Chirp 3: HD primary automatically falls back to the matching
+   * Wavenet voice (G male / F female) when refused. */
   GOOGLE_TTS_VOICE?: string;
+  /** Optional override of the HALO persona voice (female
+   * secretary, synthesized through CORE speech). Default:
+   * pl-PL-Chirp3-HD-Kore, Wavenet-F as its automatic fallback. */
+  GOOGLE_TTS_VOICE_HALO?: string;
   GOOGLE_TTS_LANGUAGE?: string;
   /** CF-11 operator base-URL overrides for the chat destinations
    * (same convention as the watch providers): they pin the egress

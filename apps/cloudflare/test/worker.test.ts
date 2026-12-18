@@ -676,6 +676,12 @@ beforeAll(async () => {
           if (bodyText.includes('FORCE_GOOGLE_TTS_500')) {
             res.writeHead(500, { 'content-type': 'application/json' });
             res.end(JSON.stringify({ error: { message: 'Fixture Google TTS failure', code: 500 } }));
+          } else if (bodyText.includes('FORCE_CHIRP_TTS_FAIL') && bodyText.includes('Chirp3-HD')) {
+            // Voice-scoped failure: only the Chirp 3: HD attempt is
+            // refused (400), so the Wavenet fallback attempt — same
+            // text marker, Wavenet voice name — succeeds below.
+            res.writeHead(400, { 'content-type': 'application/json' });
+            res.end(JSON.stringify({ error: { message: 'Fixture Chirp voice refused', code: 400 } }));
           } else {
             res.writeHead(200, { 'content-type': 'application/json' });
             res.end(JSON.stringify({ audioContent: Buffer.from('fake-mp3-google-bytes', 'latin1').toString('base64') }));
@@ -3545,7 +3551,7 @@ describe('CF audit (whole edition)', () => {
       const freshDb = await fresh.getD1Database('DB');
       const migrationsDir = join(appDir, 'migrations');
       const files = readdirSync(migrationsDir).filter((f) => f.endsWith('.sql')).sort();
-      expect(files.length).toBe(37); // CF-15 added 0015, CF-16 added 0016, CF-10 added 0017-0019, CF-17 added 0020, CF-18 added 0021, CF-19 added 0022, CF-20 added 0023 (stripe_events), CF-21 added 0024 (ecosystem), CF-23 added 0025 (test plan), CF-22 added 0026 (applink tokens), CF-24 added 0027 (strategies + forecasts + context cache), CF-25 added 0028 (intent_requests), CF-26 added 0029 (model_forecasts), UI-UNIF added 0030 (user_theme_prefs), CF-27 added 0031 (failsafe: circuit_breakers, brain_mode_events, app_outbox, chat_response_cache), PIRAMIDA added 0032 (error_guardians), POTWÓR added 0033 (free_quota windows+state), ARCYDZIEŁO added 0034 (intent_app_handlers), DOWODY added 0035 (evidence presets tavily/firecrawl + evidence-brief template), POCZTA-AXUI added 0036 (ecosystem_mail_addresses), CF-14 etap 1 added 0037 (telephony calls/events/cases/pins + IVR settings)
+      expect(files.length).toBe(38); // CF-15 added 0015, CF-16 added 0016, CF-10 added 0017-0019, CF-17 added 0020, CF-18 added 0021, CF-19 added 0022, CF-20 added 0023 (stripe_events), CF-21 added 0024 (ecosystem), CF-23 added 0025 (test plan), CF-22 added 0026 (applink tokens), CF-24 added 0027 (strategies + forecasts + context cache), CF-25 added 0028 (intent_requests), CF-26 added 0029 (model_forecasts), UI-UNIF added 0030 (user_theme_prefs), CF-27 added 0031 (failsafe: circuit_breakers, brain_mode_events, app_outbox, chat_response_cache), PIRAMIDA added 0032 (error_guardians), POTWÓR added 0033 (free_quota windows+state), ARCYDZIEŁO added 0034 (intent_app_handlers), DOWODY added 0035 (evidence presets tavily/firecrawl + evidence-brief template), POCZTA-AXUI added 0036 (ecosystem_mail_addresses), CF-14 etap 1 added 0037 (telephony calls/events/cases/pins + IVR settings), PROFIL ROZMÓWCY etap A added 0038 (telephony_cases.person_id + indeksy resolvera profilu)
       for (const file of files) {
         for (const statement of splitSqlStatements(readFileSync(join(migrationsDir, file), 'utf8'))) {
           await freshDb.prepare(statement).run();
@@ -4861,12 +4867,16 @@ describe('CORE CF-11 (talking assistant in the CF edition)', () => {
     expect(providers.map((p) => p.provider)).toEqual(['groq', 'mistral', 'gemini', 'workers-ai', 'nvidia', 'openrouter']);
     expect(providers.find((p) => p.provider === 'gemini')?.status).toBe('unverified_live');
     expect(providers.find((p) => p.provider === 'workers-ai')?.status).toBe('unconfigured');
-    const voice = status.body['voice'] as { stt: { status: string; provider?: string }; tts: { status: string; provider?: string } };
+    const voice = status.body['voice'] as { stt: { status: string; provider?: string }; tts: { status: string; provider?: string; voice?: string; haloVoice?: string } };
     // Google Cloud speech is wired (owner increment 2026-12-15):
     // Cloud TTS is the primary server voice (real Polish), Groq
-    // stays the primary STT with Google behind it.
+    // stays the primary STT with Google behind it. Voice
+    // generation since 2026-12-18: Chirp 3: HD — Charon (CORE,
+    // male) and Kore (HALO persona, female), named in the status.
     expect(voice.tts.status).toBe('unverified_live');
     expect(voice.tts.provider).toBe('google');
+    expect(voice.tts.voice).toBe('pl-PL-Chirp3-HD-Charon');
+    expect(voice.tts.haloVoice).toBe('pl-PL-Chirp3-HD-Kore');
     expect(voice.stt.provider).toBe('groq');
   });
 
@@ -5394,11 +5404,61 @@ describe('CORE CF-11 (talking assistant in the CF edition)', () => {
     expect(googleTtsCount).toBe(ttsBefore + 1);
     expect(googleTtsLastKey).toBe('test-google-cloud-key');
     expect(googleTtsLastBody).toContain('"languageCode":"pl-PL"');
-    // CF-21 (owner decision 2026-12-15): CORE speaks with the
-    // Polish MALE voice by default — pl-PL-Wavenet-G, verified
-    // male in the Google Cloud TTS voice list.
-    expect(googleTtsLastBody).toContain('"name":"pl-PL-Wavenet-G"');
+    // CF-21 (owner decision 2026-12-15) set the Polish MALE voice
+    // as CORE's default; the 2026-12-18 increment moves the
+    // generation to Chirp 3: HD — the default is now the male
+    // pl-PL-Chirp3-HD-Charon, and the response names the voice
+    // that actually spoke.
+    expect(googleTtsLastBody).toContain('"name":"pl-PL-Chirp3-HD-Charon"');
+    expect(res.headers.get('x-voice-name')).toBe('pl-PL-Chirp3-HD-Charon');
     expect(googleTtsLastBody).toContain('Mówię po polsku');
+  });
+
+  it('synthesizes the HALO persona with the female Chirp 3: HD voice (Kore)', async () => {
+    const worker = await mf.getWorker();
+    const ttsBefore = googleTtsCount;
+    const res = await worker.fetch('http://radar.local/v1/core/voice/synthesize', {
+      method: 'POST',
+      headers: { authorization: `Bearer ${KEY_CORE_A}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ text: 'Dzień dobry, tu HALO. W czym mogę pomóc?', persona: 'halo' }),
+    });
+    expect(res.status).toBe(200);
+    expect(res.headers.get('x-voice-provider')).toBe('google');
+    expect(res.headers.get('x-voice-name')).toBe('pl-PL-Chirp3-HD-Kore');
+    expect(googleTtsCount).toBe(ttsBefore + 1);
+    expect(googleTtsLastBody).toContain('"name":"pl-PL-Chirp3-HD-Kore"');
+  });
+
+  it('falls back to the matching Wavenet voice when the Chirp 3: HD voice is refused', async () => {
+    const worker = await mf.getWorker();
+    const ttsBefore = googleTtsCount;
+    const res = await worker.fetch('http://radar.local/v1/core/voice/synthesize', {
+      method: 'POST',
+      headers: { authorization: `Bearer ${KEY_CORE_A}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ text: 'FORCE_CHIRP_TTS_FAIL Dzień dobry, tu CORE.' }),
+    });
+    expect(res.status).toBe(200);
+    expect(res.headers.get('content-type')).toContain('audio/mpeg');
+    expect(res.headers.get('x-voice-provider')).toBe('google');
+    // Two audited Google attempts: Chirp Charon refused, then the
+    // automatic Wavenet-G fallback carried the synthesis.
+    expect(googleTtsCount).toBe(ttsBefore + 2);
+    expect(googleTtsLastBody).toContain('"name":"pl-PL-Wavenet-G"');
+    expect(res.headers.get('x-voice-name')).toBe('pl-PL-Wavenet-G');
+  });
+
+  it('honours an explicit per-request voice with no fallback call', async () => {
+    const worker = await mf.getWorker();
+    const ttsBefore = googleTtsCount;
+    const res = await worker.fetch('http://radar.local/v1/core/voice/synthesize', {
+      method: 'POST',
+      headers: { authorization: `Bearer ${KEY_CORE_A}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ text: 'Test głosu jawnego.', voice: 'pl-PL-Wavenet-A' }),
+    });
+    expect(res.status).toBe(200);
+    expect(googleTtsCount).toBe(ttsBefore + 1);
+    expect(googleTtsLastBody).toContain('"name":"pl-PL-Wavenet-A"');
+    expect(res.headers.get('x-voice-name')).toBe('pl-PL-Wavenet-A');
   });
 
   it('synthesizes speech through NVIDIA Magpie when Google TTS fails (fixture WAV)', async () => {
