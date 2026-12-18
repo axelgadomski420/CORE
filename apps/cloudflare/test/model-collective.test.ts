@@ -14,6 +14,7 @@ import {
   collectiveEntry,
   entryConfigured,
   entryStatus,
+  familyOfModel,
   firewallBlocks,
   listModelForecasts,
   modelCalibrationCapital,
@@ -697,6 +698,127 @@ describe('Przyrost HF — polskie modele z Hugging Face (właściciel 2026-12-18
     const serving = plan.candidates.find((c) => c.key === plan.serving_key);
     expect(serving).toBeDefined();
     expect(serving!.training_policy).toBe('no_train');
+  });
+});
+
+describe('Skan katalogów 2026-12-18 — nowe darmowe modele (0.39.0-skan-modeli)', () => {
+  const entry = (key: string) => {
+    const e = MODEL_COLLECTIVE.find((m) => m.key === key);
+    if (!e) throw new Error(`brak wpisu ${key}`);
+    return e;
+  };
+  const aiEnv = { AI: {} } as unknown as Env;
+
+  it('Workers AI: nowe wpisy platformy są darmową rezerwą bez klucza, skonfigurowaną z definicji platformy', () => {
+    for (const key of [
+      'glm-4.7-flash@workers-ai',
+      'gemma-4-26b-a4b@workers-ai',
+      'mistral-small-3.1@workers-ai',
+      'eurollm-9b@workers-ai',
+      'bge-m3@workers-ai',
+      'whisper-large-v3-turbo@workers-ai',
+    ]) {
+      const e = entry(key);
+      expect(e.provider, key).toBe('workers-ai');
+      expect(e.access, key).toBe('free');
+      expect(e.reserve, key).toBe(true);
+      expect(e.requiresSecret, key).toBeNull();
+      expect(entryConfigured(aiEnv, e), key).toBe(true);
+      expect(entryStatus(aiEnv, e), key).toBe('unverified_live');
+      expect(entryStatus({} as Env, e), key).toBe('unconfigured');
+      // Platforma to no_train: wpisy niosą każdą klasę danych.
+      expect(firewallBlocks(e, 'people'), key).toBe(false);
+    }
+    expect(entry('glm-4.7-flash@workers-ai').license).toBe('MIT');
+    expect(entry('glm-4.7-flash@workers-ai').contextTokens).toBe(131_072);
+    expect(entry('gemma-4-26b-a4b@workers-ai').license).toBe('Gemma Terms');
+    expect(entry('mistral-small-3.1@workers-ai').license).toBe('Apache 2.0');
+    expect(entry('eurollm-9b@workers-ai').license).toBe('Apache 2.0');
+    expect(entry('bge-m3@workers-ai').license).toBe('MIT');
+    expect(entry('bge-m3@workers-ai').roles).toContain('embed');
+    expect(entry('whisper-large-v3-turbo@workers-ai').roles).toContain('speech_to_text');
+    // Nowe rodziny wag rozwiązują się z rejestru i z fallbacku id.
+    expect(familyOfModel('workers-ai', '@cf/baai/bge-m3')).toBe('bge');
+    expect(familyOfModel('workers-ai', '@cf/utter-project/eurollm-9b-it')).toBe('eurollm');
+    expect(familyOfModel('workers-ai', '@cf/mistralai/mistral-small-3.1-24b-instruct')).toBe('mistral');
+  });
+
+  it('Workers AI: ogony tabel — szybkie platformowe przed ostatnią deską czatu, BGE-M3 drugi w embed, Whisper Turbo zamyka STT', () => {
+    const fast = ROLE_TABLE.chat_fast;
+    expect(fast[fast.length - 1]).toBe('muse-ember-1.1@openrouter');
+    expect(fast.indexOf('glm-4.7-flash@workers-ai')).toBeGreaterThan(fast.indexOf('gpt-oss-120b@workers-ai'));
+    expect(fast.indexOf('gemma-4-26b-a4b@workers-ai')).toBeLessThan(fast.length - 1);
+    expect(ROLE_TABLE.embed[1]).toBe('bge-m3@workers-ai');
+    expect(ROLE_TABLE.embed.slice(-3)).toEqual([
+      'mmlw-retrieval-roberta-large@huggingface',
+      'mmlw-retrieval-e5-large@huggingface',
+      'polish-reranker-bge-v2@huggingface',
+    ]);
+    const stt = ROLE_TABLE.speech_to_text;
+    expect(stt[stt.length - 1]).toBe('whisper-large-v3-turbo@workers-ai');
+  });
+
+  it('GLM-5.3 na Workers AI stoi WYŁĄCZONY jako płatny (require_workers_paid + cennik per-token), z powodem i poza tabelami', () => {
+    const e = entry('glm-5.3@workers-ai');
+    expect(e.access).toBe('paid');
+    expect(e.disabledReason).toBeTruthy();
+    expect(entryConfigured(aiEnv, e)).toBe(false);
+    expect(entryConfigured(testEnv, e)).toBe(false);
+    expect(entryStatus(aiEnv, e)).toBe('disabled');
+    for (const list of Object.values(ROLE_TABLE)) expect(list).not.toContain(e.key);
+  });
+
+  it('OpenRouter po rotacji: następcy :free są darmową rezerwą z właściwymi rolami; bez sekretu unconfigured', () => {
+    for (const key of ['glm-5.3@openrouter', 'nemotron-3-ultra@openrouter', 'gemma-4-31b@openrouter']) {
+      const e = entry(key);
+      expect(e.provider, key).toBe('openrouter');
+      expect(e.access, key).toBe('free');
+      expect(e.model.endsWith(':free'), key).toBe(true);
+      expect(e.reserve, key).toBe(true);
+      expect(e.requiresSecret, key).toBe('OPENROUTER_API_KEY');
+      expect(entryStatus({} as Env, e), key).toBe('unconfigured');
+      // Polityka unknown: zapora trzyma trasę z dala od danych
+      // klientów i osób, dane publiczne przechodzą.
+      expect(firewallBlocks(e, 'confidential'), key).toBe(true);
+      expect(firewallBlocks(e, 'people'), key).toBe(true);
+      expect(firewallBlocks(e, 'public'), key).toBe(false);
+      for (const list of Object.values(ROLE_TABLE)) expect(list, key).not.toContain(key);
+    }
+    expect(entry('glm-5.3@openrouter').roles).toContain('verify');
+    expect(entry('glm-5.3@openrouter').contextTokens).toBe(1_048_576);
+    expect(entry('nemotron-3-ultra@openrouter').family).toBe('nemotron');
+    expect(entry('gemma-4-31b@openrouter').license).toBe('Gemma Terms');
+  });
+
+  it('Gemini 3.5 Flash-Lite: darmowy wpis rezerwowy klasy chat_fast, polityka may_train jak cała rodzina', () => {
+    const e = entry('gemini-3.5-flash-lite@gemini');
+    expect(e.provider).toBe('gemini');
+    expect(e.access).toBe('free');
+    expect(e.reserve).toBe(true);
+    expect(e.roles).toContain('chat_fast');
+    expect(trainingPolicyOf(e)).toBe('may_train');
+    expect(firewallBlocks(e, 'confidential')).toBe(true);
+    expect(firewallBlocks(e, 'people')).toBe(true);
+    expect(entryStatus({} as Env, e)).toBe('unconfigured');
+  });
+
+  it('HF: nowsze wydania Apache 2.0 (Bielik v3.2, PLLuM 2512, Guard 0.5B) jako rezerwa biblioteczna poza tabelami ról', () => {
+    for (const key of ['bielik-11b-v3.2@huggingface', 'pllum-12b-chat-2512@huggingface', 'bielik-guard-0.5b@huggingface']) {
+      const e = entry(key);
+      expect(e.provider, key).toBe('huggingface');
+      expect(e.access, key).toBe('free');
+      expect(e.reserve, key).toBe(true);
+      expect(e.license, key).toBe('Apache 2.0');
+      expect(e.requiresSecret, key).toBe('HF_TOKEN');
+      expect(entryStatus({} as Env, e), key).toBe('unconfigured');
+      expect(firewallBlocks(e, 'people'), key).toBe(true);
+      for (const list of Object.values(ROLE_TABLE)) expect(list, key).not.toContain(key);
+    }
+    expect(entry('bielik-11b-v3.2@huggingface').model).toBe('speakleash/Bielik-11B-v3.2-Instruct');
+    expect(entry('pllum-12b-chat-2512@huggingface').model).toBe('CYFRAGOVPL/PLLuM-12B-chat-2512');
+    expect(entry('bielik-guard-0.5b@huggingface').roles).toContain('safety');
+    // Ogon safety bez zmian: ostatnim strażnikiem zostaje 0.1B.
+    expect(ROLE_TABLE.safety[ROLE_TABLE.safety.length - 1]).toBe('bielik-guard-0.1b@huggingface');
   });
 });
 

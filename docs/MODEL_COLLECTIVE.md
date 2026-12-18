@@ -811,3 +811,142 @@ w `test/model-collective.test.ts` (rezerwa, zapora, brak trasy
 (gpt-oss-120b, gpt-oss-20b, qwen/qwen3.8-27b) ustawione na
 rzeczywiste **100 zapytań/dobę i 200 000 tokenów/dobę na model**
 (wcześniej 1 000 zap./dobę; Qwen miał zawyżone 500k tokenów).
+
+## 16. Skan katalogów 2026-12-18 (0.39.0-skan-modeli): rotacja OpenRouter :free i nowości Workers AI
+
+Polecenie właściciela (czat główny 2026-12-18 07:13): „Zobacz
+dostępne darmowe modele — najlepsze wprowadź, sprawdź, czy
+pojawiły się ciekawe." Skan objął żywe źródła prawdy tego dnia:
+katalog konta Groq (11 modeli), katalog OpenRouter (441 modeli,
+w tym pełna lista `:free`), katalog Workers AI konta (54 modele
++ rekordy szczegółowe krótkiej listy), katalog NVIDIA (33
+endpointy), oficjalny cennik i listę modeli Gemini API oraz
+HF Hub API (SpeakLeash, CYFRAGOVPL, karty licencji krótkiej
+listy). Rejestr rośnie z 71 do 85 wpisów.
+
+### 16.1 Rotacja OpenRouter :free — stare trasy zniknęły
+
+Żywy katalog niesie już tylko 13 identyfikatorów `:free`.
+Wszystkie dotychczasowe darmowe trasy rejestru — `qwen/qwen3-32b:free`,
+`qwen/qwen3-235b-a22b:free`, `deepseek/deepseek-r1:free`,
+`z-ai/glm-4.5-air:free`, `moonshotai/kimi-k2:free`,
+`meta/muse-ember-1.1:free` — NIE istnieją już w katalogu.
+Wpisy zostają w rejestrze jako zapis historyczny (osobny
+przyrost porządkowy zdecyduje o ich losie; tabele ról nadal je
+wymieniają, ale trasa OpenRouter jest nieskonfigurowana na
+Workerze, więc niczego nie serwują). Następcy zweryfikowani
+w tym samym katalogu, jako rezerwa bez tabel ról (trasa
+nieskonfigurowana + modele niezmierzone):
+
+- `glm-5.3@openrouter` (`z-ai/glm-5.3:free`, kontekst 1M) —
+  jedyna darmowa trasa wykonawcza do flagowego GLM-5.3;
+  następca roli po GLM-4.5-Air. Licencja wag: GLM-5.3 License
+  (formuła MIT z klauzulą przeglądu bezpieczeństwa dla usług
+  MaaS powyżej 10 mld USD przychodu; rejestr zapisuje „MIT"
+  jak przy GLM-5.3-Flash).
+- `nemotron-3-ultra@openrouter` — drugi darmowy kanał do
+  najmocniejszego modelu kolektywu (kontekst 1M); redundancja
+  trasy sędziego obok kanału NVIDIA Trial.
+- `gemma-4-31b@openrouter` — gęsta Gemma 4 31B (multimodalna,
+  262k) jako `:free`; szczebel jakościowy powyżej platformowej
+  26B A4B.
+
+Odrzucone z katalogu `:free` (z powodami): `liquid/lfm-3-1.7b:free`
+(1,7B — za słaby na role kolektywu; własny opis endpointu
+ostrzega o zachowywaniu promptów), `recursive/flint-v1.1:free`
+(niezweryfikowane pochodzenie i licencja dostawcy),
+`scaledown/toolcall(-fast):free` (modele wyłącznie wywołań
+narzędzi, nie generują tekstu — brak pasującej roli),
+`openrouter/free` (router losujący spośród darmowych modeli —
+rejestr trzyma identyfikatory przypięte, nie losowe),
+aliasy `~…:free` (pływające), bliźniaki `nemotron-3.5-lightning:free`
+i `nemotron-3.5-super-vl:free` (te same wagi są już w rejestrze
+kanałem NVIDIA — bez nowej zdolności) oraz
+`nemotron-3-nano-omni-30b-a3b-reasoning:free` (jak wyżej, kanał
+NVIDIA już niesie ten model).
+
+### 16.2 Workers AI — nowości na trasie skonfigurowanej
+
+Katalog konta (54 modele) przyniósł modele, których rejestr
+nie znał. Trasa platformy jest skonfigurowana z definicji
+(bez klucza, no_train, pula neuronów z twardym stopem), więc
+wpisy są żywą wiedzą routingu — jako rezerwa do pomiaru
+bench-v1, z ogonami tabel tam, gdzie kanał jest specjalistą:
+
+- `glm-4.7-flash@workers-ai` — szybki GLM (MIT, 131k, narzędzia;
+  najtańszy katalogowo czat platformy $0,0605/$0,40 za 1M);
+  ogon `chat_fast` przed ostatnią deską OpenRouter.
+- `gemma-4-26b-a4b@workers-ai` — Gemma 4 MoE z wizją (Gemma
+  Terms, 256k); pierwszy wpis rodziny Gemma na trasie no_train.
+  Ogon `chat_fast`.
+- `mistral-small-3.1@workers-ai` — Mistral Small 3.1 24B
+  (Apache 2.0, wizja, polski na liście języków) liczony przez
+  Cloudflare — omija martwą trasę API Mistrala (konto bez
+  środków), zamiast ją udawać. Tylko rejestr, bez tabeli.
+- `eurollm-9b@workers-ai` — EuroLLM-9B (Apache 2.0, polski
+  wśród języków treningowych UE) — kandydat na lekkie zadania
+  PL/UE. Tylko rejestr.
+- `bge-m3@workers-ai` — BGE-M3 (MIT): pierwszy wielojęzyczny
+  embedder na trasie, która już liczy; tabela `embed` pozycja 2,
+  za qwen3-embedding, przed kanałami may_train i biblioteką HF.
+- `whisper-large-v3-turbo@workers-ai` — te same wagi STT co
+  głowa tabeli przez Groq, jako ogon `speech_to_text`: podłoga
+  transkrypcji bez żadnego klucza.
+- `glm-5.3@workers-ai` — wpis WYŁĄCZONY (access `paid`):
+  rekord katalogu niesie `require_workers_paid` i cennik
+  per-token $1,40/$4,40 za 1M poza pulą neuronów, więc trasa
+  mogłaby obciążyć właściciela — stoi z powodem wyłączenia,
+  jak najtańszy płatny Muse. Ten sam powód dotyczy
+  `@cf/deepseek-ai/deepseek-v4.1-flash-1214` (bez osobnego
+  wpisu, odnotowany w nocie GLM-5.3).
+
+Pominięte z katalogu platformy (z powodami): modele własne
+Cloudflare `clairic`/`clef` (brak publicznych danych o jakości
+i pochodzeniu — niezweryfikowane), `@cf/aisingapore/gemma-sea-lion-v4`
+(profil językowy Azji Południowo-Wschodniej, bez przewagi dla
+PL/UE), `@cf/deepgram/*` (ASR/TTS partnera o niezweryfikowanej
+polityce danych; kanał STT pokrywa Whisper), modele obrazów
+Flux/Leonardo (poza rolami kolektywu), `@cf/pfnet/plamo-embedding-1b`
+(embeddingi pod japoński), anglojęzyczne `bge-*-en-v1.5`
+(BGE-M3 pokrywa je wielojęzycznie), `@cf/mistral/mistral-7b-instruct-v0.2-lora`
+(archiwalny), `@cf/daily-co/phonellm-mini-alpha-2` (alfa),
+`@cf/ibm-granite/granite-4.0-h-micro` (mikro-model bez luki
+rolowej po GLM-4.7-Flash i EuroLLM), `@cf/swiss-ai/apertus-v1.5-8b`
+(poprawny profil otwartości, ale bez przewagi nad EuroLLM
+w językach UE dla naszych zadań), `@cf/google/embeddinggemma-2`
+(embeddingi multimodalne — luka rolowa nie istnieje; BGE-M3
+niesie kanał tekstowy), `@cf/pipecat-ai/smart-turn-v2`
+(detektor tur głosowych — ścieżka głosowa HALO nie ma dziś
+kanału wykonawczego, do którego wpis by się podpiął).
+
+### 16.3 Gemini i Groq/NVIDIA — bez nowych darmowych szczebli
+
+- Gemini: `gemini-3.5-flash-lite@gemini` wchodzi jako rezerwa
+  `chat_fast` — oficjalny cennik (odczyt 2026-12-18) pokazuje
+  „Free of charge" dla wejścia i wyjścia oraz „Used to improve
+  our products: Yes" na tierze darmowym (may_train, jak cała
+  rodzina). Flagowce **Gemini 4 Carbon i 4 Neon NIE mają free
+  tieru** („not available on the Free tier") — nie wchodzą.
+  Gemini Live/Transcribe/TTS: poza rolami tekstowego routingu
+  kolektywu (kanały czasu rzeczywistego i mowy mają własne
+  ścieżki), bez wpisów.
+- Groq: katalog konta bez zmian (te same 11 modeli, wszystkie
+  w rejestrze) — nic nowego.
+- NVIDIA: katalog bez zmian (te same 33 endpointy, wszystkie
+  w rejestrze) — nic nowego.
+
+### 16.4 HF — nowsze wydania polskich linii (biblioteka)
+
+Kolejna weryfikacja zapowiedziana w §15, zweryfikowana
+w HF Hub API 2026-12-18 (wszystkie Apache 2.0, rezerwa
+biblioteczna jak cała sekcja): `bielik-11b-v3.2@huggingface`
+(wydanie grudniowe, wariant decision-model),
+`pllum-12b-chat-2512@huggingface` (generacja 2512 zapowiadana
+w nocie wpisu 2412), `bielik-guard-0.5b@huggingface` (większy
+strażnik na bazie polish-roberta-8k; bez tabeli ról — ogon
+`safety` zostaje przy 0.1B do ewaluacji porównawczej).
+Pominięte: wydania Bielika GGUF/MLX/DFlash (formaty i modele
+robocze tej samej linii), `Bielik-SPLADE-*` (licencja „gemma"
+na karcie przy modelu retrievalowym — do wyjaśnienia u źródła,
+a kanał retrieval ma już mmlw i BGE-M3), `Llama-PLLuM-70B-*`
+(licencja Llama — dyscyplina wydań Apache z §15 bez zmian).

@@ -58,7 +58,10 @@ export type ModelFamily =
   | 'riva'
   | 'bielik'
   | 'pllum'
-  | 'mmlw';
+  | 'mmlw'
+  | 'mistral'
+  | 'eurollm'
+  | 'bge'; // rodziny dopisane skanem katalogów 2026-12-18 (0.39.0)
 export type CollectiveProvider = 'workers-ai' | 'groq' | 'openrouter' | 'nvidia' | 'gemini' | 'huggingface';
 export type ModelTaskType =
   | 'chat_fast'
@@ -385,6 +388,61 @@ export const MODEL_COLLECTIVE: readonly CollectiveModelEntry[] = [
     notes:
       'Wpis ewidencyjny najtańszego płatnego szczebla rodziny Muse (pozostałe szczeble z katalogu 2026-12-16, bez osobnych wpisów: Glimmer 30B $0.13/$0.90, Spark 1.1–1.3 $1.25/$4.25, Wonder $4.00/$20.00 za 1M). Nigdy nie konfiguruje się i nigdy nie serwuje: zasada free-only wyłącza go konstrukcyjnie w entryConfigured, a forteca egress i tak odrzuca każdy identyfikator OpenRouter bez końcówki :free — nawet błędna konfiguracja nie może go osiągnąć. Darmowy bliźniak (muse-ember-1.1:free) pokrywa tę samą rolę ostatniej instancji czatu.',
   },
+  // ---- OpenRouter: rotacja katalogu :free (skan 2026-12-18,
+  // 0.39.0). Żywy katalog (441 modeli) niesie już TYLKO 13
+  // identyfikatorów :free — wszystkie dotychczasowe darmowe
+  // trasy rejestru (qwen3-32b, qwen3-235b, deepseek-r1,
+  // glm-4.5-air, kimi-k2, muse-ember-1.1) ZNIKNĘŁY z katalogu;
+  // ich wpisy zostają w rejestrze jako zapis historyczny do
+  // osobnego przyrostu porządkowego, a poniższe wpisy są ich
+  // zweryfikowanymi następcami. Limity: pula :free konta
+  // (50 zap./dobę; 1000/dobę po jednorazowych kredytach $10 —
+  // AI-WYCZERPANIE), polityka dostawcy unknown = zapora.
+  {
+    key: 'glm-5.3@openrouter',
+    family: 'glm',
+    provider: 'openrouter',
+    model: 'z-ai/glm-5.3:free',
+    roles: ['mission', 'verify', 'agent_long'],
+    license: 'MIT',
+    requiresSecret: 'OPENROUTER_API_KEY',
+    access: 'free',
+    contextTokens: 1_048_576,
+    costUsdPer1M: { in: 0, out: 0 },
+    reserve: true,
+    notes:
+      'Skan 2026-12-18: GLM-5.3 (Z.ai) — flagowy model rozumujący z kontekstem 1M — jest na OpenRouter jako :free; to jedyna darmowa trasa wykonawcza do tych wag (bliźniak na Workers AI stoi wyłączony za bramką require_workers_paid). Następca roli po glm-4.5-air, którego :free zniknęło z katalogu. Licencja wag GLM-5.3 License (formuła MIT z klauzulą przeglądu bezpieczeństwa dla MaaS >10 mld USD; plik LICENSE w repo zai-org/GLM-5.3, odczyt 2026-12-18). Rezerwa: trasa OpenRouter nieskonfigurowana na Workerze (sekret właściciela) i model niezmierzony bench-em — bez tabel ról do konfiguracji i pomiaru.',
+  },
+  {
+    key: 'nemotron-3-ultra@openrouter',
+    family: 'nemotron',
+    provider: 'openrouter',
+    model: 'nvidia/nemotron-3-ultra-550b-a55b:free',
+    roles: ['mission', 'verify', 'forecast'],
+    license: 'NVIDIA Open Model License',
+    requiresSecret: 'OPENROUTER_API_KEY',
+    access: 'free',
+    contextTokens: 1_000_000,
+    costUsdPer1M: { in: 0, out: 0 },
+    reserve: true,
+    notes:
+      'Skan 2026-12-18: najmocniejszy model kolektywu (Nemotron 3 Ultra 550B-A55B, głowa nadzoru przez kanał NVIDIA Trial) ma drugi, darmowy kanał: :free na OpenRouter z kontekstem 1M. Wartość wpisu to redundancja trasy dla sędziego — gdy jeden kanał padnie lub wyczerpie pulę, drugi niesie te same wagi; polityka OpenRouter unknown (zapora) zamiast trialowego may_train kanału NVIDIA. Rezerwa jak wpis GLM-5.3: bez tabel ról do konfiguracji trasy i pomiaru.',
+  },
+  {
+    key: 'gemma-4-31b@openrouter',
+    family: 'gemma',
+    provider: 'openrouter',
+    model: 'google/gemma-4-31b-it:free',
+    roles: ['chat_fast', 'mission'],
+    license: 'Gemma Terms',
+    requiresSecret: 'OPENROUTER_API_KEY',
+    access: 'free',
+    contextTokens: 262_144,
+    costUsdPer1M: { in: 0, out: 0 },
+    reserve: true,
+    notes:
+      'Skan 2026-12-18: Gemma 4 31B (gęsty, multimodalny, kontekst 262k, wywoływanie narzędzi) jako :free — szczebel jakościowy rodziny Gemma powyżej platformowej 26B A4B, na kanale zapasowym. Licencja Gemma Terms. Rezerwa: trasa nieskonfigurowana, model niezmierzony.',
+  },
   // ============================================================
   // PRZYROST POTWORA (właściciel 2026-12-16 05:41: „dodaj więcej
   // LLM, zrób potwora, daj wszystko co się da"): every free model
@@ -440,6 +498,21 @@ export const MODEL_COLLECTIVE: readonly CollectiveModelEntry[] = [
     reserve: true,
     notes:
       'Poprzednia generacja Flash — również „Free of charge" w oficjalnym cenniku (2026-12-16), rezerwa za 3.8 Flash. Ta sama polityka treningu may_train co cały darmowy Gemini.',
+  },
+  {
+    key: 'gemini-3.5-flash-lite@gemini',
+    family: 'gemini',
+    provider: 'gemini',
+    model: 'gemini-3.5-flash-lite',
+    roles: ['chat_fast'],
+    license: 'Google Gemini API Terms (free tier)',
+    requiresSecret: 'GEMINI_API_KEY',
+    access: 'free',
+    contextTokens: null,
+    costUsdPer1M: { in: 0.3, out: 2.5 },
+    reserve: true,
+    notes:
+      'Skan 2026-12-18 (oficjalny cennik Gemini API, odczyt tego dnia): Gemini 3.5 Flash-Lite — najszybszy, wysokowolumenowy szczebel rodziny — ma w kolumnie Free Tier „Free of charge" dla wejścia i wyjścia (cena katalogowa płatna $0,30/$2,50 za 1M), przy „Used to improve our products: Yes" na tierze darmowym, czyli polityka may_train jak cały darmowy Gemini (zapora: bez danych klientów i osób). Rezerwa za 3.8/3.6 Flash; kapy jak reszta rodziny w src/free-quota.ts (domyślne dostawcy). Tego samego dnia zweryfikowane negatywnie: Gemini 4 Carbon i Gemini 4 Neon NIE mają free tieru („not available on the Free tier" w cenniku) — jako flagowce płatne nie wchodzą do rejestru darmowego, zgodnie z zasadą free-only.',
   },
   // ---- Groq: reszta żywego katalogu konta (11 modeli) ----
   {
@@ -653,6 +726,121 @@ export const MODEL_COLLECTIVE: readonly CollectiveModelEntry[] = [
     costUsdPer1M: null,
     reserve: true,
     notes: 'Embeddingi platformy (0.6B) — pierwszy kandydat roli embed, bo bez klucza i z polityką no_train; ścieżka wykonawcza embed w egress do podpięcia, wpis jest wiedzą routingu.',
+  },
+  // ---- Workers AI: dopisane skanem katalogu 2026-12-18
+  // (0.39.0-skan-modeli). Źródło prawdy: żywy katalog konta
+  // (GET /ai/models/search, 54 modele) + rekordy szczegółowe
+  // modeli (kontekst, ceny katalogowe, flagi). Wszystkie wpisy
+  // platformy: bez klucza, polityka no_train, pula neuronów
+  // z twardym stopem — dlatego trasa jest skonfigurowana z
+  // definicji; wpisy stoją jako REZERWA (niezmierzone bench-em),
+  // a do tabel ról wchodzą tylko ogony i kanały specjalistyczne.
+  {
+    key: 'glm-4.7-flash@workers-ai',
+    family: 'glm',
+    provider: 'workers-ai',
+    model: '@cf/zai-org/glm-4.7-flash',
+    roles: ['chat_fast', 'agent_tools'],
+    license: 'MIT',
+    requiresSecret: null,
+    access: 'free',
+    contextTokens: 131_072,
+    costUsdPer1M: { in: 0.0605, out: 0.4 },
+    reserve: true,
+    notes:
+      'Skan 2026-12-18: GLM-4.7-Flash (Z.ai) wszedł do katalogu Workers AI — szybki, wielojęzyczny (100+ języków) model z wywoływaniem narzędzi i kontekstem 131k; licencja MIT wg karty HF zai-org/GLM-4.7-Flash. To najtańszy katalogowo czat platformy ($0,0605/$0,40 za 1M) i pierwszy szybki GLM na trasie bezkluczowej no_train — ogon tabeli chat_fast przed ostatnią deską OpenRouter. Rezerwa do pomiaru bench-v1; drabina czatu (core-models) go jeszcze nie zna, wpis jest wiedzą routingu misji.',
+  },
+  {
+    key: 'gemma-4-26b-a4b@workers-ai',
+    family: 'gemma',
+    provider: 'workers-ai',
+    model: '@cf/google/gemma-4-26b-a4b-it',
+    roles: ['chat_fast', 'chat_quality', 'vision'],
+    license: 'Gemma Terms',
+    requiresSecret: null,
+    access: 'free',
+    contextTokens: 256_000,
+    costUsdPer1M: { in: 0.1, out: 0.3 },
+    reserve: true,
+    notes:
+      'Skan 2026-12-18: Gemma 4 26B A4B (MoE, ~3,8B aktywnych, wizja, narzędzia, kontekst 256k wg rekordu katalogu) na platformie — rodzina Gemma miała dotąd tylko kanał NVIDIA Trial (may_train); ten wpis daje jej trasę no_train bez klucza. Licencja Gemma Terms (rekord katalogu linkuje gemma_4_license). Ogon chat_fast; rezerwa do pomiaru.',
+  },
+  {
+    key: 'mistral-small-3.1@workers-ai',
+    family: 'mistral',
+    provider: 'workers-ai',
+    model: '@cf/mistralai/mistral-small-3.1-24b-instruct',
+    roles: ['chat_quality', 'vision'],
+    license: 'Apache 2.0',
+    requiresSecret: null,
+    access: 'free',
+    contextTokens: 128_000,
+    costUsdPer1M: { in: 0.351, out: 0.555 },
+    reserve: true,
+    notes:
+      'Skan 2026-12-18: Mistral Small 3.1 24B (wizja + tekst, kontekst 128k, polski na liście języków karty) na platformie — Apache 2.0 wg karty HF mistralai/Mistral-Small-3.1-24B-Instruct-2503. UWAGA: to NIE jest trasa API Mistrala (konto właściciela bez środków, degradacja billing_unavailable z 0.38.x) — to te same wagi liczone przez Cloudflare z puli neuronów, więc wpis omija martwą trasę API, zamiast ją udawać. Rezerwa rejestrowa, bez tabeli ról do pomiaru.',
+  },
+  {
+    key: 'eurollm-9b@workers-ai',
+    family: 'eurollm',
+    provider: 'workers-ai',
+    model: '@cf/utter-project/eurollm-9b-it',
+    roles: ['chat_fast'],
+    license: 'Apache 2.0',
+    requiresSecret: null,
+    access: 'free',
+    contextTokens: 32_000,
+    costUsdPer1M: null,
+    reserve: true,
+    notes:
+      'Skan 2026-12-18: EuroLLM-9B-Instruct (konsorcjum UE, utter-project) na platformie — model trenowany pod języki europejskie, polski na liście języków karty HF i rekordu katalogu; Apache 2.0. Mały (9B) i krótki kontekst (32k): kandydat na lekkie zadania PL/UE na trasie no_train, nie na misje. Rezerwa rejestrowa do pomiaru na polskich zadaniach lekkich.',
+  },
+  {
+    key: 'bge-m3@workers-ai',
+    family: 'bge',
+    provider: 'workers-ai',
+    model: '@cf/baai/bge-m3',
+    roles: ['embed'],
+    license: 'MIT',
+    requiresSecret: null,
+    access: 'free',
+    contextTokens: null,
+    costUsdPer1M: null,
+    reserve: true,
+    notes:
+      'Skan 2026-12-18: BGE-M3 (BAAI; MIT wg karty HF) w katalogu platformy — wielojęzyczne embeddingi (100+ języków, w tym polski; dense+sparse+Colbert, wejście do 8192 tokenów). Dla kanału pamięci CORE i wyszukiwania LENS to pierwszy WIELOJĘZYCZNY embedder na trasie, która już liczy (platforma, no_train) — stoi w tabeli embed zaraz za qwen3-embedding, przed kanałami may_train i biblioteką HF. Walidacja na własnych danych PL przed promocją do głowy tabeli (jak przy mmlw).',
+  },
+  {
+    key: 'whisper-large-v3-turbo@workers-ai',
+    family: 'whisper',
+    provider: 'workers-ai',
+    model: '@cf/openai/whisper-large-v3-turbo',
+    roles: ['speech_to_text'],
+    license: 'Apache 2.0',
+    requiresSecret: null,
+    access: 'free',
+    contextTokens: null,
+    costUsdPer1M: null,
+    reserve: true,
+    notes:
+      'Skan 2026-12-18: te same wagi Whisper Large v3 Turbo, które prowadzi tabelę STT przez Groq, są też w katalogu platformy — ogon tabeli speech_to_text jako podłoga STT bez żadnego klucza (dziś cała tabela STT wisi na nieskonfigurowanym GROQ_API_KEY). Cena katalogowa platformy $0,000513 za minutę audio rozlicza się z puli neuronów. Ścieżka wykonawcza egress STT zna dziś kanał Groq — podpięcie kanału platformy to osobny przyrost; wpis jest wiedzą routingu.',
+  },
+  {
+    key: 'glm-5.3@workers-ai',
+    family: 'glm',
+    provider: 'workers-ai',
+    model: '@cf/zai-org/glm-5.3',
+    roles: ['mission', 'verify'],
+    license: 'MIT',
+    requiresSecret: null,
+    access: 'paid',
+    disabledReason:
+      'Rekord katalogu Workers AI (2026-12-18) niesie flagę require_workers_paid i cennik per-token ($1,40/$4,40 za 1M) poza pulą neuronów — trasa może obciążyć właściciela, więc stoi wyłączona zasadą darmowych API. Darmowa droga do tych samych wag: wpis glm-5.3@openrouter (:free).',
+    contextTokens: 1_048_576,
+    costUsdPer1M: { in: 1.4, out: 4.4 },
+    reserve: true,
+    notes:
+      'Skan 2026-12-18: flagowy GLM-5.3 (Z.ai; kontekst 1M, rozumowanie, narzędzia) jest w katalogu platformy, ale za bramką Workers Paid i rozliczeniem per-token — rejestr zapisuje go jako dowód z powodem wyłączenia, nie jako trasę (jak najtańszy płatny Muse). Licencja wag: GLM-5.3 License (tekst w formule MIT z klauzulą przeglądu bezpieczeństwa dla usług MaaS powyżej 10 mld USD przychodu — rejestr zapisuje „MIT" jak przy wpisie GLM-5.3-Flash). Ten sam powód wyłączenia dotyczy @cf/deepseek-ai/deepseek-v4.1-flash-1214 (również require_workers_paid) — bez osobnego wpisu, odnotowany tutaj.',
   },
   // ---- NVIDIA: reszta żywego katalogu (33 endpointy) ----
   // WSZYSTKIE wpisy NVIDIA: warunki API Trial = may_train, tylko
@@ -1263,6 +1451,56 @@ export const MODEL_COLLECTIVE: readonly CollectiveModelEntry[] = [
     notes:
       'KANDYDAT ANTYFRAUDA LENS (raport HF, pomysł 7: TESTOWAĆ): Bielik Guard 0.1B v1.1 — polski klasyfikator bezpieczeństwa treści (SpeakLeash; baza sdadas/mmlw-roberta-base; Apache 2.0 wg karty HF, odczyt 2026-12-18; istnieje też wariant 0.5B v1.1 na bazie polish-roberta-8k). Mały model CPU: docelowo liczenie we własnym kanale na treściach przeglądanych w LENS (wykrywanie frauda/phishingu po polsku). REZERWA: stoi na ogonie tabeli roli safety; ewaluacja na danych publicznych/syntetycznych przed jakimkolwiek użyciem na treściach użytkowników (zapora: polityka unknown).',
   },
+  // ---- HF: dopisane skanem katalogów 2026-12-18 (0.39.0) —
+  // kolejna weryfikacja zapowiedziana w notach przyrostu 0.36.0:
+  // nowsze wydania tych samych linii Apache 2.0, zweryfikowane
+  // w HF Hub API tego dnia. Nadal REZERWA BIBLIOTECZNA (brak
+  // darmowej trasy wykonawczej — patrz nagłówek sekcji HF).
+  {
+    key: 'bielik-11b-v3.2@huggingface',
+    family: 'bielik',
+    provider: 'huggingface',
+    model: 'speakleash/Bielik-11B-v3.2-Instruct',
+    roles: ['mission', 'chat_quality'],
+    license: 'Apache 2.0',
+    requiresSecret: 'HF_TOKEN',
+    access: 'free',
+    contextTokens: null,
+    costUsdPer1M: null,
+    reserve: true,
+    notes:
+      'Skan 2026-12-18: Bielik-11B-v3.2-Instruct — nowsze wydanie flagowego Bielika (karta HF: Apache 2.0, modyfikacja 2026-12-08; wariant „decision-model" z trybem decyzyjnym szablonu czatu i poziomami reasoning_effort). Zastępuje v3.0 jako bieżące wydanie linii w bibliotece; wpis v3.0 zostaje jako wydanie zweryfikowane przyrostem 0.36.0. REZERWA BIBLIOTECZNA jak cała sekcja HF: bez aktywnej trasy, wyłącznie dane nieklienckie po powstaniu bezpiecznego kanału.',
+  },
+  {
+    key: 'pllum-12b-chat-2512@huggingface',
+    family: 'pllum',
+    provider: 'huggingface',
+    model: 'CYFRAGOVPL/PLLuM-12B-chat-2512',
+    roles: ['mission', 'chat_quality'],
+    license: 'Apache 2.0',
+    requiresSecret: 'HF_TOKEN',
+    access: 'free',
+    contextTokens: null,
+    costUsdPer1M: null,
+    reserve: true,
+    notes:
+      'Skan 2026-12-18: PLLuM-12B-chat-2512 — grudniowa generacja linii 12B (Apache 2.0 wg HF API; obok niej istnieje też wariant instruct-2512 — rejestr trzyma wariant chat jak przy generacji 2412). Podmiana zapowiedziana w nocie wpisu 2412 przyrostu 0.36.0, dokonana tą weryfikacją; wpis 2412 zostaje jako poprzednia generacja. Ta sama dyscyplina: wyłącznie wydania Apache 2.0 (wydania „nc" i Llama-PLLuM-70B-2512 na licencji Llama pominięte), wyłącznie dane nieklienckie, rezerwa biblioteczna.',
+  },
+  {
+    key: 'bielik-guard-0.5b@huggingface',
+    family: 'bielik',
+    provider: 'huggingface',
+    model: 'speakleash/Bielik-Guard-0.5B-v1.1',
+    roles: ['safety'],
+    license: 'Apache 2.0',
+    requiresSecret: 'HF_TOKEN',
+    access: 'free',
+    contextTokens: null,
+    costUsdPer1M: null,
+    reserve: true,
+    notes:
+      'Skan 2026-12-18: Bielik Guard 0.5B v1.1 — większy brat wpisu 0.1B (baza PKOBP/polish-roberta-8k; Apache 2.0 wg karty HF) — ten sam kandydat antyfrauda LENS w wariancie mocniejszym. REZERWA BIBLIOTECZNA bez tabeli ról: ogon tabeli safety zostaje przy zmierzonej kolejności z 0.1B na końcu, a 0.5B czeka na ewaluację porównawczą na danych publicznych/syntetycznych (zapora: polityka unknown).',
+  },
 ];
 
 const ENTRY_BY_KEY = new Map(MODEL_COLLECTIVE.map((e) => [e.key, e]));
@@ -1305,6 +1543,9 @@ export function familyOfModel(provider: string, model: string): ModelFamily | nu
   if (id.includes('bielik')) return 'bielik';
   if (id.includes('pllum')) return 'pllum';
   if (id.includes('mmlw')) return 'mmlw';
+  if (id.includes('mistral')) return 'mistral';
+  if (id.includes('eurollm')) return 'eurollm';
+  if (id.includes('bge')) return 'bge';
   return null;
 }
 
@@ -1322,7 +1563,7 @@ export const ROLE_TABLE: Record<ModelTaskType, readonly string[]> = {
   // wymusza to w planModelRoute; kolejność poniżej stawia
   // Nemotrona przed producentami Qwen/gpt-oss, a gpt-oss przed
   // producentami NVIDIA). Podłoga Workers AI zamyka każdą listę.
-  chat_fast: ['gpt-oss-120b@groq', 'qwen3.8-27b@groq', 'gpt-oss-20b@groq', 'gemini-3.8-flash@gemini', BASE_MODEL_KEY, 'gpt-oss-120b@workers-ai', 'muse-ember-1.1@openrouter'],
+  chat_fast: ['gpt-oss-120b@groq', 'qwen3.8-27b@groq', 'gpt-oss-20b@groq', 'gemini-3.8-flash@gemini', BASE_MODEL_KEY, 'gpt-oss-120b@workers-ai', 'glm-4.7-flash@workers-ai', 'gemma-4-26b-a4b@workers-ai', 'muse-ember-1.1@openrouter'],
   chat_quality: ['qwen3.8-27b@groq', 'nemotron-3-ultra@nvidia', 'gpt-oss-120b@groq', 'gemini-3.8-flash@gemini', 'qwen3-32b@openrouter', 'gpt-oss-120b@workers-ai', BASE_MODEL_KEY, 'muse-ember-1.1@openrouter'],
   mission: ['qwen3.8-27b@groq', 'nemotron-3-ultra@nvidia', BASE_MODEL_KEY, 'gpt-oss-120b@groq', 'llama-3.3-70b@workers-ai', 'gpt-oss-120b@workers-ai', 'qwen3-235b@openrouter', 'deepseek-r1@openrouter', 'glm-4.5-air@openrouter'],
   verify: ['gemini-4-hydrogen@gemini', 'nemotron-3-ultra@nvidia', 'gpt-oss-120b@groq', 'gpt-oss-120b@workers-ai', 'qwen3-235b@openrouter', 'llama-3.3-70b@workers-ai', BASE_MODEL_KEY],
@@ -1338,7 +1579,7 @@ export const ROLE_TABLE: Record<ModelTaskType, readonly string[]> = {
   // biblioteczne (pobranie wag, liczenie w bezpiecznym kanale),
   // dlatego stoją ZA kanałami, które już liczą, i nigdy nie
   // prowadzą tabeli.
-  embed: ['qwen3-embedding@workers-ai', 'nemotron-3.5-embed-1b@nvidia', 'nemotron-3.5-embed-8b@nvidia', 'arctic-embed-l@nvidia', 'mmlw-retrieval-roberta-large@huggingface', 'mmlw-retrieval-e5-large@huggingface', 'polish-reranker-bge-v2@huggingface'],
+  embed: ['qwen3-embedding@workers-ai', 'bge-m3@workers-ai', 'nemotron-3.5-embed-1b@nvidia', 'nemotron-3.5-embed-8b@nvidia', 'arctic-embed-l@nvidia', 'mmlw-retrieval-roberta-large@huggingface', 'mmlw-retrieval-e5-large@huggingface', 'polish-reranker-bge-v2@huggingface'],
   translate: ['riva-translate-4b@nvidia', 'qwen3.8-27b@groq', BASE_MODEL_KEY],
   // Ogon safety (przyrost HF 2026-12-18): Bielik Guard jako
   // kandydat antyfrauda LENS — rezerwa biblioteczna za
@@ -1347,7 +1588,7 @@ export const ROLE_TABLE: Record<ModelTaskType, readonly string[]> = {
   pii_scan: ['gliner2-pii@nvidia', 'llama-prompt-guard-2-86m@groq'],
   vision: ['cosmos-reason2@nvidia', 'nemotron-super-vl@nvidia', 'llama-4-scout@workers-ai', 'llama-3.2-11b-vision@workers-ai'],
   documents: ['nemotron-super-vl@nvidia', 'embed-qa-4@nvidia', 'nv-embedqa-mistral-7b@nvidia', 'nemoretriever-vlm@nvidia'],
-  speech_to_text: ['whisper-large-v3-turbo@groq', 'whisper-large-v3@groq'],
+  speech_to_text: ['whisper-large-v3-turbo@groq', 'whisper-large-v3@groq', 'whisper-large-v3-turbo@workers-ai'],
   text_to_speech: ['orpheus-v1-english@groq', 'orpheus-arabic-saudi@groq'],
   video_check: ['ai-synthetic-video-detector@nvidia', 'cosmos-reason2@nvidia'],
 };
