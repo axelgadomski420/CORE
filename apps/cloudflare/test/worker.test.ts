@@ -6776,11 +6776,16 @@ describe('CORE CF-17 (llmOptimizer: pools, run guard, telemetry, admin view)', (
   });
 
   it('router integration: groq at the safety margin is skipped (blocked_limit), mistral answers the turn', async () => {
+    // Ziarno skalibrowane do kapu Groq po korekcie 2026-12-18
+    // (100 zap./dobę na model, dokument AI-WYCZERPANIE §2.1):
+    // 95 wywołań = 95% puli — margines bezpieczeństwa routera
+    // i status 'critical' w widoku admina poniżej. (Przed
+    // korektą kapu ziarno wynosiło 950 przy kapie 1000.)
     await db
       .prepare(
         `INSERT INTO llm_usage_daily (organization_id, day, provider, model, billing_type, calls, ok_calls, error_calls, input_tokens, output_tokens, est_cost_usd, est_value_usd)
-         VALUES ('org-opt', ?, 'groq', 'openai/gpt-oss-120b', 'free', 950, 950, 0, 0, 0, 0, 0)
-         ON CONFLICT (organization_id, day, provider, model, billing_type) DO UPDATE SET calls = 950`,
+         VALUES ('org-opt', ?, 'groq', 'openai/gpt-oss-120b', 'free', 95, 95, 0, 0, 0, 0, 0)
+         ON CONFLICT (organization_id, day, provider, model, billing_type) DO UPDATE SET calls = 95`,
       )
       .bind(today)
       .run();

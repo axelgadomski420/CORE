@@ -55,8 +55,11 @@ export type ModelFamily =
   | 'snowflake'
   | 'gliner'
   | 'cosmos'
-  | 'riva';
-export type CollectiveProvider = 'workers-ai' | 'groq' | 'openrouter' | 'nvidia' | 'gemini';
+  | 'riva'
+  | 'bielik'
+  | 'pllum'
+  | 'mmlw';
+export type CollectiveProvider = 'workers-ai' | 'groq' | 'openrouter' | 'nvidia' | 'gemini' | 'huggingface';
 export type ModelTaskType =
   | 'chat_fast'
   | 'chat_quality'
@@ -110,6 +113,17 @@ export const FREE_ONLY_RULE = 'zasada darmowych API (właściciel 2026-12-16)';
  *    routes are therefore may_train — consistent with the
  *    owner's earlier conscious acceptance of the Gemini free
  *    tier's data terms. -> may_train
+ *  - huggingface: HF itself declares it neither stores nor
+ *    trains on Inference Providers request content, BUT since
+ *    2026-11-16 that routing runs through OpenRouter partners
+ *    whose own policies vary and are not verified per endpoint
+ *    (HF's own docs defer to partner policies) — so any future
+ *    HF API route is 'unknown' until a ZDR-pinned partner set is
+ *    verified. The registry's HF entries today are a WEIGHTS
+ *    LIBRARY channel (Hub downloads), which sends no task data
+ *    anywhere at all; the 'unknown' class additionally fences
+ *    every HF entry off client and people data by construction.
+ *    -> unknown
  * 'unknown' is treated EXACTLY like 'may_train' until verified
  * (owner rule): a may_train/unknown route carries tests only —
  * never client data, never data about people. Router v2 enforces
@@ -121,6 +135,7 @@ export const PROVIDER_TRAINING_POLICY: Record<CollectiveProvider, TrainingPolicy
   nvidia: 'may_train',
   openrouter: 'unknown',
   gemini: 'may_train',
+  huggingface: 'unknown',
 };
 
 export function trainingPolicyOf(entry: CollectiveModelEntry): TrainingPolicy {
@@ -144,7 +159,7 @@ export interface CollectiveModelEntry {
   license: string;
   /** Secret NAME the Worker needs for this entry, or null when the
    * platform binding itself is the credential (Workers AI). */
-  requiresSecret: 'GROQ_API_KEY' | 'OPENROUTER_API_KEY' | 'NVIDIA_API_KEY' | 'GEMINI_API_KEY' | null;
+  requiresSecret: 'GROQ_API_KEY' | 'OPENROUTER_API_KEY' | 'NVIDIA_API_KEY' | 'GEMINI_API_KEY' | 'HF_TOKEN' | null;
   /** Free/paid classification under FREE_ONLY_RULE. 'paid' entries
    * are never configured and never serve (see disabledReason). */
   access: 'free' | 'paid';
@@ -1091,6 +1106,163 @@ export const MODEL_COLLECTIVE: readonly CollectiveModelEntry[] = [
     reserve: true,
     notes: 'Detektor syntetycznego wideo (deepfake) — specjalista weryfikacji wideo w rezerwie; rola niszowa, wpis kompletności katalogu.',
   },
+  // ============================================================
+  // PRZYROST HF (właściciel 2026-12-18 03:53/04:01: „znajdź
+  // wszystko o Hugging Face" + „wgraj HF najlepsze modele").
+  // Raport: ~/workspace/research_notes/huggingface-wszystko-
+  // i-pomysly-2026-12-18/report.md.
+  //
+  // WERYFIKACJA NA ŻYWO 2026-12-18 (źródła prawdy, nie katalogi
+  // wtórne): (1) HF Hub API — wszystkie repozytoria poniżej
+  // istnieją, z licencjami odczytanymi z kart modeli; (2) żywy
+  // katalog konta Groq właściciela (11 modeli) — brak Bielika
+  // i PLLuM; (3) żywy katalog konta NVIDIA właściciela
+  // (33 endpointy) — brak Bielika i PLLuM; (4) OpenRouter —
+  // Bielik-11B-v3.0-Instruct figuruje wyłącznie jako trasa
+  // PŁATNA (NanoGPT $0,48/1M, CloudFerro $0,67/1M wg lustra
+  // katalogu models.dev z 2026-12-13), bez wariantu :free,
+  // a forteca egress i tak odrzuca identyfikatory bez :free;
+  // PLLuM w katalogu OpenRouter nie figuruje; (5) HF Inference
+  // Providers — inferenceProviderMapping dla Bielika 11B v3.0
+  // jest PUSTE ({}), a konto Free ma od 2026-11-16 0 $ kredytów
+  // inference (wywołanie = HTTP 402).
+  //
+  // WNIOSEK, od którego zależy kształt wpisów: ŻADEN z polskich
+  // modeli nie ma dziś darmowej trasy wykonawczej osiągalnej
+  // z CORE. Dlatego wszystkie wpisy HF są REZERWĄ BIBLIOTECZNĄ
+  // (reserve: true): rejestr zna model, jego licencję i rolę,
+  // ale żaden nie jest aktywną trasą i żaden nie prowadzi
+  // żadnej głównej tabeli ról. Kanał HF to BIBLIOTEKA WAG
+  // (pomysł 1 raportu: ROBIĆ) — pobranie wag z Huba nie wysyła
+  // żadnych danych zadań na zewnątrz; uruchomienie nastąpi
+  // w bezpiecznym kanale (własny/ZDR), gdy taki powstanie.
+  // Polityka treningu dostawcy: 'unknown' — zapora routera
+  // trzyma każdy wpis HF z dala od danych klientów i osób
+  // konstrukcyjnie, nie dyscypliną. Sekret: HF_TOKEN (token
+  // właściciela; na Workerze — jak pozostałe sekrety dostawców —
+  // dopiero po wklejeniu przez właściciela; bez niego wpisy
+  // zgłaszają się unconfigured, co jest stanem uczciwym).
+  // ============================================================
+  {
+    key: 'bielik-11b-v3.0@huggingface',
+    family: 'bielik',
+    provider: 'huggingface',
+    model: 'speakleash/Bielik-11B-v3.0-Instruct',
+    roles: ['mission', 'chat_quality'],
+    license: 'Apache 2.0',
+    requiresSecret: 'HF_TOKEN',
+    access: 'free',
+    contextTokens: 32_768,
+    costUsdPer1M: null,
+    reserve: true,
+    notes:
+      'POLSKA TRASA TESTOWA (raport HF, pomysł 2: TESTOWAĆ): flagowy Bielik 11B v3.0-Instruct (SpeakLeash + ACK Cyfronet AGH), Apache 2.0 wg karty HF (odczyt 2026-12-18; część wydań Bielika niesie dodatkowy Terms of Use — przed użyciem produkcyjnym przeczytać warunki konkretnego wydania; repo na Hubie jest bramkowane „auto" — pobranie wymaga konta i akceptacji bramki). REZERWA BIBLIOTECZNA, NIE AKTYWNA TRASA: brak darmowego kanału wykonawczego (patrz nagłówek sekcji) — wpis nie wchodzi do tabel ról i niczego nie serwuje. Przeznaczenie po powstaniu bezpiecznego kanału: pilotaż na danych nieklienckich (teksty własne/publiczne) — polska redakcja, streszczenia i klasyfikacje PL dla SALDO/LEGAL; dane klientów dopiero przez kanał zgodny z zaporą (polityka dostawcy unknown = zapora i tak ich nie puści). Na Hubie istnieje już nowsze wydanie v3.2 (2026-11) — rejestr trzyma v3.0 jako wydanie zweryfikowane tym przyrostem.',
+  },
+  {
+    key: 'bielik-4.5b-v3.0@huggingface',
+    family: 'bielik',
+    provider: 'huggingface',
+    model: 'speakleash/Bielik-4.5B-v3.0-Instruct',
+    roles: ['mission', 'chat_fast'],
+    license: 'Apache 2.0',
+    requiresSecret: 'HF_TOKEN',
+    access: 'free',
+    contextTokens: null,
+    costUsdPer1M: null,
+    reserve: true,
+    notes:
+      'Mały Bielik 4.5B v3.0-Instruct (baza Qwen2.5-3B, Apache 2.0 wg karty HF, odczyt 2026-12-18) — lekki szczebel polskiej trasy testowej: szybkie zadania PL tam, gdzie 11B jest za ciężki. REZERWA BIBLIOTECZNA jak wpis 11B: bez aktywnej trasy do czasu bezpiecznego kanału wykonawczego; wyłącznie dane nieklienckie.',
+  },
+  {
+    key: 'pllum-12b-chat@huggingface',
+    family: 'pllum',
+    provider: 'huggingface',
+    model: 'CYFRAGOVPL/PLLuM-12B-chat-2412',
+    roles: ['mission', 'chat_quality'],
+    license: 'Apache 2.0',
+    requiresSecret: 'HF_TOKEN',
+    access: 'free',
+    contextTokens: null,
+    costUsdPer1M: null,
+    reserve: true,
+    notes:
+      'PLLuM-12B-chat-2412 (konsorcjum PLLuM / HIVE AI, baza Mistral-Nemo) — wydanie Apache 2.0 zweryfikowane w HF API 2026-12-18 (1018 pobrań/30 dni, najżywotniejsze z wydań czatowych 12B). REZERWA BIBLIOTECZNA, trasa testowa na dane nieklienckie jak Bielik. DISCIPLINA WYDAŃ: do rejestru wchodzą wyłącznie wydania Apache 2.0 — wydania „nc" (CC-BY-NC-4.0 / licencje PLLuM-1.x, zakaz komercji) i wydania Llama-PLLuM (licencja Llama 3.1) świadomie POMINIĘTE. Nowsze wydanie tej samej linii Apache: PLLuM-12B-chat-2512 (2026-02) — kandydat do podmiany przy kolejnej weryfikacji katalogu.',
+  },
+  {
+    key: 'pllum-4b-chat@huggingface',
+    family: 'pllum',
+    provider: 'huggingface',
+    model: 'CYFRAGOVPL/PLLuM-4B-chat-2512',
+    roles: ['mission', 'chat_fast'],
+    license: 'Apache 2.0',
+    requiresSecret: 'HF_TOKEN',
+    access: 'free',
+    contextTokens: null,
+    costUsdPer1M: null,
+    reserve: true,
+    notes:
+      'PLLuM-4B-chat-2512 (baza Gemma-3-4B; wydanie grudniowej serii 2512) — Apache 2.0 wg HF API (odczyt 2026-12-18). Lekki szczebel polskiej trasy testowej PLLuM obok wpisu 12B; ta sama dyscyplina: wyłącznie wydania Apache, wyłącznie dane nieklienckie, rezerwa biblioteczna bez aktywnej trasy.',
+  },
+  {
+    key: 'mmlw-retrieval-roberta-large@huggingface',
+    family: 'mmlw',
+    provider: 'huggingface',
+    model: 'sdadas/mmlw-retrieval-roberta-large',
+    roles: ['embed'],
+    license: 'Apache 2.0',
+    requiresSecret: 'HF_TOKEN',
+    access: 'free',
+    contextTokens: null,
+    costUsdPer1M: null,
+    reserve: true,
+    notes:
+      'POLSKIE EMBEDDINGI — kanał pamięci CORE i wyszukiwania LENS (raport HF, pomysł 3: ROBIĆ po teście porównawczym). mmlw-retrieval-roberta-large (sdadas, RoBERTa-large; Apache 2.0 wg karty HF; ~239 tys. pobrań/30 dni — najczęściej pobierany polski model retrievalowy; czołówka polskich benchmarków PIRB/MTEB-PL). KANAŁ BIBLIOTECZNY: wagi do pobrania z Huba i liczenia w bezpiecznym kanale (własny/ZDR) — wpis NIE jest zewnętrznym API, do którego lecą teksty klientów; stoi na ogonie tabeli roli embed za kanałami, które już liczą. Walidacja na własnych danych przed decyzją (leaderboard ≠ wynik w domenie).',
+  },
+  {
+    key: 'mmlw-retrieval-e5-large@huggingface',
+    family: 'mmlw',
+    provider: 'huggingface',
+    model: 'sdadas/mmlw-retrieval-e5-large',
+    roles: ['embed'],
+    license: 'Apache 2.0',
+    requiresSecret: 'HF_TOKEN',
+    access: 'free',
+    contextTokens: null,
+    costUsdPer1M: null,
+    reserve: true,
+    notes:
+      'Drugi polski embedder kanału pamięci: mmlw-retrieval-e5-large (destylat multilingual E5 na 60 mln par PL–EN; Apache 2.0 wg karty HF; PIRB NDCG@10 58,30). Para porównawcza dla wpisu roberta-large — test porównawczy na własnych danych rozstrzyga, który niesie rolę embed dla tekstów PL. Ten sam kanał biblioteczny: pobranie wag, liczenie w bezpiecznym kanale, zero tekstów klientów do zewnętrznego API.',
+  },
+  {
+    key: 'polish-reranker-bge-v2@huggingface',
+    family: 'mmlw',
+    provider: 'huggingface',
+    model: 'sdadas/polish-reranker-bge-v2',
+    roles: ['embed'],
+    license: 'Gemma Terms',
+    requiresSecret: 'HF_TOKEN',
+    access: 'free',
+    contextTokens: null,
+    costUsdPer1M: null,
+    reserve: true,
+    notes:
+      'Polski reranker drugiego stopnia dla kanału retrieval (sdadas; ~92 tys. pobrań/30 dni): po embeddingach przelicza kolejność kandydatów w pamięci CORE i indeksie LENS. LICENCJA: karta HF deklaruje licencję „gemma" (Gemma Terms) — odczyt 2026-12-18; przed produkcyjnym użyciem zweryfikować warunki u źródła, bo baza modelu (XLM-RoBERTa/BGE) sugerowałaby inną licencję — rejestr zapisuje to, co deklaruje karta, nie domysł. Kanał biblioteczny jak wpisy mmlw (pobranie i liczenie lokalnie/ZDR).',
+  },
+  {
+    key: 'bielik-guard-0.1b@huggingface',
+    family: 'bielik',
+    provider: 'huggingface',
+    model: 'speakleash/Bielik-Guard-0.1B-v1.1',
+    roles: ['safety'],
+    license: 'Apache 2.0',
+    requiresSecret: 'HF_TOKEN',
+    access: 'free',
+    contextTokens: null,
+    costUsdPer1M: null,
+    reserve: true,
+    notes:
+      'KANDYDAT ANTYFRAUDA LENS (raport HF, pomysł 7: TESTOWAĆ): Bielik Guard 0.1B v1.1 — polski klasyfikator bezpieczeństwa treści (SpeakLeash; baza sdadas/mmlw-roberta-base; Apache 2.0 wg karty HF, odczyt 2026-12-18; istnieje też wariant 0.5B v1.1 na bazie polish-roberta-8k). Mały model CPU: docelowo liczenie we własnym kanale na treściach przeglądanych w LENS (wykrywanie frauda/phishingu po polsku). REZERWA: stoi na ogonie tabeli roli safety; ewaluacja na danych publicznych/syntetycznych przed jakimkolwiek użyciem na treściach użytkowników (zapora: polityka unknown).',
+  },
 ];
 
 const ENTRY_BY_KEY = new Map(MODEL_COLLECTIVE.map((e) => [e.key, e]));
@@ -1130,6 +1302,9 @@ export function familyOfModel(provider: string, model: string): ModelFamily | nu
   if (id.includes('gliner')) return 'gliner';
   if (id.includes('cosmos')) return 'cosmos';
   if (id.includes('riva')) return 'riva';
+  if (id.includes('bielik')) return 'bielik';
+  if (id.includes('pllum')) return 'pllum';
+  if (id.includes('mmlw')) return 'mmlw';
   return null;
 }
 
@@ -1158,9 +1333,17 @@ export const ROLE_TABLE: Record<ModelTaskType, readonly string[]> = {
   // Specjaliści (przyrost potwora): role wąskie, modele dobrane
   // do zadania, nie „do wszystkiego". Wpisy rezerwowe stoją za
   // pierwszym kandydatem albo poza listą (sam wpis w rejestrze).
-  embed: ['qwen3-embedding@workers-ai', 'nemotron-3.5-embed-1b@nvidia', 'nemotron-3.5-embed-8b@nvidia', 'arctic-embed-l@nvidia'],
+  // Ogon embed (przyrost HF 2026-12-18): polskie embeddingi
+  // mmlw z Huba jako kanał pamięci/wyszukiwania — wpisy
+  // biblioteczne (pobranie wag, liczenie w bezpiecznym kanale),
+  // dlatego stoją ZA kanałami, które już liczą, i nigdy nie
+  // prowadzą tabeli.
+  embed: ['qwen3-embedding@workers-ai', 'nemotron-3.5-embed-1b@nvidia', 'nemotron-3.5-embed-8b@nvidia', 'arctic-embed-l@nvidia', 'mmlw-retrieval-roberta-large@huggingface', 'mmlw-retrieval-e5-large@huggingface', 'polish-reranker-bge-v2@huggingface'],
   translate: ['riva-translate-4b@nvidia', 'qwen3.8-27b@groq', BASE_MODEL_KEY],
-  safety: ['nemotron-safety-guard@nvidia', 'gpt-oss-safeguard-20b@groq', 'llama-guard-3@workers-ai', 'llama-prompt-guard-2-86m@groq'],
+  // Ogon safety (przyrost HF 2026-12-18): Bielik Guard jako
+  // kandydat antyfrauda LENS — rezerwa biblioteczna za
+  // strażnikami z żywymi kanałami.
+  safety: ['nemotron-safety-guard@nvidia', 'gpt-oss-safeguard-20b@groq', 'llama-guard-3@workers-ai', 'llama-prompt-guard-2-86m@groq', 'bielik-guard-0.1b@huggingface'],
   pii_scan: ['gliner2-pii@nvidia', 'llama-prompt-guard-2-86m@groq'],
   vision: ['cosmos-reason2@nvidia', 'nemotron-super-vl@nvidia', 'llama-4-scout@workers-ai', 'llama-3.2-11b-vision@workers-ai'],
   documents: ['nemotron-super-vl@nvidia', 'embed-qa-4@nvidia', 'nv-embedqa-mistral-7b@nvidia', 'nemoretriever-vlm@nvidia'],
@@ -1182,6 +1365,7 @@ export function entryConfigured(env: Env, entry: CollectiveModelEntry): boolean 
   if (entry.requiresSecret === 'GROQ_API_KEY') return Boolean(env.GROQ_API_KEY);
   if (entry.requiresSecret === 'OPENROUTER_API_KEY') return Boolean(env.OPENROUTER_API_KEY);
   if (entry.requiresSecret === 'NVIDIA_API_KEY') return Boolean(env.NVIDIA_API_KEY);
+  if (entry.requiresSecret === 'HF_TOKEN') return Boolean(env.HF_TOKEN);
   return false;
 }
 

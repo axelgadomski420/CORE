@@ -58,7 +58,13 @@ export const LLM_POOL: readonly LlmModelEntry[] = [
   // the id left Groq's catalog (404); the Groq chat primary is
   // openai/gpt-oss-120b, first in the pool as it is first in the
   // chat chain.
-  { provider: 'groq', model: 'openai/gpt-oss-120b', billingType: 'free', priceInPer1M: 0.15, priceOutPer1M: 0.6, dailyRequests: 1000, dailyTokens: 200_000, chatPrimary: true },
+  // KOREKTA KAP GROQ 2026-12-18 (dokument AI-WYCZERPANIE §2.1):
+  // Groq ściął plan darmowy od 14.12.2026 do 100 zapytań/dobę
+  // i 200 000 tokenów/dobę NA MODEL (wcześniej 1 000 zap./dobę;
+  // Qwen3.8-27B miał w tej puli zawyżone 500k tokenów). Kapy
+  // poniżej mówią prawdę po korekcie, żeby router planował na
+  // rzeczywistych limitach, a nie odkrywał je przez 429.
+  { provider: 'groq', model: 'openai/gpt-oss-120b', billingType: 'free', priceInPer1M: 0.15, priceOutPer1M: 0.6, dailyRequests: 100, dailyTokens: 200_000, chatPrimary: true },
   // llama-3.1-8b-instant REMOVED 2026-12-16 (przyrost potwora):
   // probe of the owner's Groq account returned 404
   // model_not_found; the live catalog (11 models) carries no
@@ -80,8 +86,8 @@ export const LLM_POOL: readonly LlmModelEntry[] = [
   // CF-26: the reserve family and the Qwen quality rung on Groq
   // (the gpt-oss-120b entry itself sits at the top of the pool —
   // it is the chat chain's Groq primary since 2026-12-16).
-  { provider: 'groq', model: 'openai/gpt-oss-20b', billingType: 'free', priceInPer1M: 0.05, priceOutPer1M: 0.2, dailyRequests: 1000, dailyTokens: 200_000 },
-  { provider: 'groq', model: 'qwen/qwen3.8-27b', billingType: 'free', priceInPer1M: 0.29, priceOutPer1M: 0.59, dailyRequests: 1000, dailyTokens: 500_000 },
+  { provider: 'groq', model: 'openai/gpt-oss-20b', billingType: 'free', priceInPer1M: 0.05, priceOutPer1M: 0.2, dailyRequests: 100, dailyTokens: 200_000 },
+  { provider: 'groq', model: 'qwen/qwen3.8-27b', billingType: 'free', priceInPer1M: 0.29, priceOutPer1M: 0.59, dailyRequests: 100, dailyTokens: 200_000 },
   { provider: 'nvidia', model: 'nvidia/nemotron-3-ultra-550b-a55b', billingType: 'free', priceInPer1M: null, priceOutPer1M: null, dailyRequests: 10_000, dailyTokens: null, chatPrimary: true },
   // 'meta/muse-glimmer-30b' REMOVED 2026-12-16 (przyrost
   // potwora): absent from the live NVIDIA catalog (33 endpoints

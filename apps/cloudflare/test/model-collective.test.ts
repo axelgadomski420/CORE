@@ -26,6 +26,7 @@ import {
   type CollectiveModelEntry,
 } from '../src/model-collective.js';
 import { recordModelFailure } from '../src/learning.js';
+import { poolEntry } from '../src/llm-optimizer.js';
 import { WORKERS_AI_MODELS, runModelStep, type ModelEnv } from '../src/models.js';
 import { WORKERS_AI_CHAT_MODEL } from '../src/core-models.js';
 import type { Env } from '../src/providers.js';
@@ -600,5 +601,112 @@ describe('Zapora danych przed treningiem (właściciel 2026-12-16)', () => {
     const serving = plan.candidates.find((c) => c.key === plan.serving_key);
     expect(serving).toBeDefined();
     expect(serving!.training_policy).toBe('no_train');
+  });
+});
+
+describe('Przyrost HF — polskie modele z Hugging Face (właściciel 2026-12-18)', () => {
+  const HF_KEYS = [
+    'bielik-11b-v3.0@huggingface',
+    'bielik-4.5b-v3.0@huggingface',
+    'pllum-12b-chat@huggingface',
+    'pllum-4b-chat@huggingface',
+    'mmlw-retrieval-roberta-large@huggingface',
+    'mmlw-retrieval-e5-large@huggingface',
+    'polish-reranker-bge-v2@huggingface',
+    'bielik-guard-0.1b@huggingface',
+  ];
+  const hfEntry = (key: string) => {
+    const e = MODEL_COLLECTIVE.find((m) => m.key === key);
+    if (!e) throw new Error(`brak wpisu ${key}`);
+    return e;
+  };
+
+  it('polskie modele są w rejestrze jako darmowa rezerwa biblioteczna HF z właściwymi rolami i licencjami', () => {
+    for (const key of HF_KEYS) {
+      const e = hfEntry(key);
+      expect(e.provider).toBe('huggingface');
+      expect(e.access).toBe('free');
+      expect(e.reserve).toBe(true);
+      expect(e.requiresSecret).toBe('HF_TOKEN');
+      expect(e.disabledReason).toBeUndefined();
+    }
+    expect(hfEntry('bielik-11b-v3.0@huggingface').license).toBe('Apache 2.0');
+    expect(hfEntry('bielik-11b-v3.0@huggingface').roles).toContain('mission');
+    expect(hfEntry('pllum-12b-chat@huggingface').license).toBe('Apache 2.0');
+    expect(hfEntry('mmlw-retrieval-e5-large@huggingface').roles).toContain('embed');
+    expect(hfEntry('polish-reranker-bge-v2@huggingface').license).toBe('Gemma Terms');
+    expect(hfEntry('bielik-guard-0.1b@huggingface').roles).toContain('safety');
+  });
+
+  it('bez HF_TOKEN wpisy HF są unconfigured; z tokenem tylko unverified_live — żaden nie jest aktywną trasą z automatu', () => {
+    const bare = {} as Env;
+    const withToken = { HF_TOKEN: 'present' } as unknown as Env;
+    for (const key of HF_KEYS) {
+      const e = hfEntry(key);
+      expect(entryConfigured(bare, e)).toBe(false);
+      expect(entryStatus(bare, e)).toBe('unconfigured');
+      expect(entryConfigured(withToken, e)).toBe(true);
+      expect(entryStatus(withToken, e)).toBe('unverified_live');
+    }
+  });
+
+  it('zapora: żaden wpis HF nie niesie danych klientów ani osób (polityka unknown), dane publiczne przechodzą', () => {
+    expect(PROVIDER_TRAINING_POLICY.huggingface).toBe('unknown');
+    for (const key of HF_KEYS) {
+      const e = hfEntry(key);
+      expect(trainingPolicyOf(e)).toBe('unknown');
+      expect(firewallBlocks(e, 'confidential')).toBe(true);
+      expect(firewallBlocks(e, 'people')).toBe(true);
+      expect(firewallBlocks(e, 'public')).toBe(false);
+    }
+  });
+
+  it('model nieosiągalny darmową trasą nie wchodzi jako aktywny: Bielik nie jest trasą :free OpenRouter ani głową żadnej tabeli ról', () => {
+    // Weryfikacja 2026-12-18: Bielik na OpenRouter to wyłącznie
+    // trasy PŁATNE (brak :free) — rejestr nie może go mieć jako
+    // darmowej trasy wykonawczej.
+    for (const e of MODEL_COLLECTIVE) {
+      if (e.provider === 'openrouter') expect(e.model.toLowerCase()).not.toContain('bielik');
+      if (e.provider === 'openrouter') expect(e.model.toLowerCase()).not.toContain('pllum');
+    }
+    // Modele czatowe HF nie figurują w ŻADNEJ tabeli ról
+    // (rezerwa biblioteczna); embeddingi i strażnik stoją
+    // wyłącznie na OGONACH swoich tabel.
+    for (const list of Object.values(ROLE_TABLE)) {
+      expect(list).not.toContain('bielik-11b-v3.0@huggingface');
+      expect(list).not.toContain('bielik-4.5b-v3.0@huggingface');
+      expect(list).not.toContain('pllum-12b-chat@huggingface');
+      expect(list).not.toContain('pllum-4b-chat@huggingface');
+    }
+    expect(ROLE_TABLE.embed.slice(-3)).toEqual([
+      'mmlw-retrieval-roberta-large@huggingface',
+      'mmlw-retrieval-e5-large@huggingface',
+      'polish-reranker-bge-v2@huggingface',
+    ]);
+    expect(ROLE_TABLE.safety[ROLE_TABLE.safety.length - 1]).toBe('bielik-guard-0.1b@huggingface');
+  });
+
+  it('plan embed dla danych osób: kandydaci HF zablokowani zaporą, serwuje trasa no_train', async () => {
+    const plan = await planModelRoute(db, testEnv, { organizationId: 'org-hf-fw', taskType: 'embed', dataClass: 'people' });
+    const hfCandidates = plan.candidates.filter((c) => c.key.endsWith('@huggingface'));
+    expect(hfCandidates.length).toBeGreaterThan(0);
+    for (const c of hfCandidates) {
+      expect(c.firewall_blocked).toBe(true);
+      expect(plan.serving_key).not.toBe(c.key);
+    }
+    const serving = plan.candidates.find((c) => c.key === plan.serving_key);
+    expect(serving).toBeDefined();
+    expect(serving!.training_policy).toBe('no_train');
+  });
+});
+
+describe('Korekta kap Groq po cięciu free tieru 14.12.2026 (AI-WYCZERPANIE §2.1)', () => {
+  it('modele czatowe Groq mają 100 zapytań/dobę i 200k tokenów/dobę na model', () => {
+    for (const model of ['openai/gpt-oss-120b', 'openai/gpt-oss-20b', 'qwen/qwen3.8-27b']) {
+      const entry = poolEntry('groq', model, 'free');
+      expect(entry, model).not.toBeNull();
+      expect(entry?.dailyRequests, model).toBe(100);
+      expect(entry?.dailyTokens, model).toBe(200_000);
+    }
   });
 });

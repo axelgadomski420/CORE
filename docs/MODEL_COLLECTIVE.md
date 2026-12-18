@@ -758,3 +758,56 @@ wcześniej nie było zaobserwowane). Poprawka 0.34.1:
   (historia prognoz jest append-only); po poprawce nowe próbki
   kalibrują kapitał na prawdziwych odpowiedziach, a raport przyrostu
   nazywa wadliwy przebieg wprost.
+
+## 15. Przyrost HF 2026-12-18 (0.36.0-hf): polskie modele z Hugging Face jako biblioteka wag + korekta kap Groq
+
+Polecenie właściciela 2026-12-18 04:01: „Wgraj HF najlepsze modele" —
+wg raportu `~/workspace/research_notes/huggingface-wszystko-i-pomysly-2026-12-18/report.md`.
+
+### 15.1 Weryfikacja osiągalności (źródła prawdy, odczyt 2026-12-18)
+
+- **HF Hub API**: wszystkie docelowe repozytoria istnieją; licencje
+  odczytano z kart modeli (Bielik 11B/4.5B, PLLuM Apache, mmlw,
+  Bielik Guard — Apache 2.0; polish-reranker-bge-v2 — licencja
+  „gemma" wg karty).
+- **Żywe katalogi kont właściciela**: Groq (11 modeli) i NVIDIA
+  (33 endpointy) — **brak Bielika i PLLuM**.
+- **OpenRouter**: Bielik-11B-v3.0-Instruct istnieje wyłącznie jako
+  trasa **płatna** (NanoGPT $0,48/1M, CloudFerro $0,67/1M; brak
+  wariantu `:free`); PLLuM nie figuruje. Forteca egress i tak
+  odrzuca identyfikatory bez `:free`.
+- **HF Inference Providers**: `inferenceProviderMapping` dla
+  Bielika 11B v3.0 jest puste; konto Free ma od 2026-11-16
+  0 $ kredytów inference (HTTP 402).
+
+### 15.2 Kształt rejestracji: dostawca `huggingface` = biblioteka wag
+
+Żaden polski model nie ma dziś darmowej trasy wykonawczej
+osiągalnej z CORE, więc rejestr przyjmuje je jako **rezerwę
+biblioteczną** (`reserve: true`), nigdy jako aktywne trasy:
+Bielik-11B-v3.0-Instruct i Bielik-4.5B-v3.0-Instruct (polskie
+trasy testowe na dane nieklienckie), PLLuM-12B-chat-2412
+i PLLuM-4B-chat-2512 (wyłącznie wydania Apache 2.0; wydania „nc"
+i Llama-PLLuM pominięte), embeddingi `sdadas/mmlw-retrieval-*`
+(kanał pamięci CORE / wyszukiwania LENS — pobranie wag i liczenie
+w bezpiecznym kanale, nie zewnętrzne API; ogon tabeli `embed`),
+`sdadas/polish-reranker-bge-v2` (reranker tego kanału),
+`speakleash/Bielik-Guard-0.1B-v1.1` (kandydat antyfrauda LENS;
+ogon tabeli `safety`). Whisper bez nowego wpisu — jest już
+w rejestrze przez Groq. Polityka treningu dostawcy: `unknown`
+(zapora trzyma wpisy HF z dala od danych klientów i osób
+konstrukcyjnie). Sekret: `HF_TOKEN` w `Env` i `entryConfigured`;
+bez tokenu wpisy zgłaszają się `unconfigured` (stan uczciwy —
+token HF nie był zapisany w sejfie Muse w chwili przyrostu,
+a sekret Workera ustawia właściciel w panelu Cloudflare jak
+pozostałe sekrety dostawców). Testy: blok „Przyrost HF"
+w `test/model-collective.test.ts` (rezerwa, zapora, brak trasy
+`:free`, ogony tabel, statusy tokenu).
+
+### 15.3 Korekta kap Groq
+
+`src/llm-optimizer.ts`: po cięciu free tieru Groq od 14.12.2026
+(dokument AI-WYCZERPANIE §2.1) kapy modeli czatowych Groq
+(gpt-oss-120b, gpt-oss-20b, qwen/qwen3.8-27b) ustawione na
+rzeczywiste **100 zapytań/dobę i 200 000 tokenów/dobę na model**
+(wcześniej 1 000 zap./dobę; Qwen miał zawyżone 500k tokenów).

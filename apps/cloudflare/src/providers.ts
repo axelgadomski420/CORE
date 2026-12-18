@@ -224,6 +224,16 @@ export interface Env {
    * Text-to-Speech (Polish pl-PL) — one GCP key, both APIs. */
   GEMINI_API_KEY?: string;
   GEMINI_BASE_URL?: string;
+  /** Hugging Face (przyrost HF 2026-12-18): token konta
+   * właściciela WYŁĄCZNIE dla kanału biblioteki modeli kolektywu
+   * (wpisy providera 'huggingface' w src/model-collective.ts):
+   * pobieranie wag z Huba i ewentualne zapytania katalogowe.
+   * HF NIE jest trasą wykonawczą dla danych klientów — od
+   * 2026-11-16 routing Inference Providers idzie przez partnerów
+   * OpenRouter o niejednolitej polityce danych, a konto Free ma
+   * 0 $ kredytów inference (HTTP 402), więc rejestr trzyma wpisy
+   * HF jako rezerwę biblioteczną, nigdy jako aktywną trasę. */
+  HF_TOKEN?: string;
   GOOGLE_CLOUD_API_KEY?: string;
   GOOGLE_STT_BASE_URL?: string;
   GOOGLE_TTS_BASE_URL?: string;

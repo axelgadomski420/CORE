@@ -1,4 +1,5 @@
 import { HttpError, requireApiKey, type ApiKeyContext } from './auth.js';
+import { withSecurityHeaders } from './security-headers.js';
 import {
   brainEnvelope,
   createBrainTask,
@@ -257,6 +258,13 @@ function json(body: unknown, status = 200, headers: Record<string, string> = {})
     headers: { 'content-type': 'application/json; charset=utf-8', ...headers },
   });
 }
+
+/**
+ * Bezpieczeństwo „jak w bankach" (2026-12-18): nagłówki bezpieczeństwa
+ * żyją w src/security-headers.ts i są dokładane w otoczce fetch
+ * eksportu domyślnego (patrz dół pliku) — na każdej odpowiedzi.
+ */
+export { SECURITY_HEADERS } from './security-headers.js';
 
 /**
  * CF-27 failsafe helpers. currentBrainMode computes the org's rung
@@ -2950,7 +2958,9 @@ export default {
     // binding, so the global daily write pool is accounted (and
     // deferrable writes are refused at 100%) uniformly — see
     // src/governor.ts for the estimation rules.
-    return handleFetch(req, wrapEnvDb(env), ctx);
+    // Bezpieczeństwo 2026-12-18: nagłówki bezpieczeństwa dokładane
+    // tutaj, na jedynej drodze wyjścia każdej odpowiedzi.
+    return withSecurityHeaders(await handleFetch(req, wrapEnvDb(env), ctx));
   },
 
   /** Queue consumer entry point (wrangler.toml [[queues.consumers]]):
