@@ -271,6 +271,7 @@ export class CoreBrainDO extends DurableObject<Env> {
       sessionId: meta.session_id,
       generation,
       messages,
+      voiceMode: meta.mode === 'voice',
       ...(typeof body?.['provider'] === 'string' ? { preferredProvider: body['provider'] } : {}),
       ...(tools.length > 0
         ? {

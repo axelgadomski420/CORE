@@ -1441,6 +1441,7 @@ export async function runCoreTurnD1(
     sessionId: session.id,
     generation,
     messages,
+    voiceMode: session.mode === 'voice',
     ...(input.preferredProvider ? { preferredProvider: input.preferredProvider } : {}),
     ...(tools.length > 0
       ? {

@@ -13,6 +13,7 @@ import { checkGuardians } from './error-once.js';
 import { checkModelAntiRepeat, recordModelFailure, type ModelErrorClass } from './learning.js';
 import { planModelRoute, type ModelRoutePlan, type ModelTaskType } from './model-collective.js';
 import { beginRun, guardRunStep, recordUsage, settleRunStep, MISSION_MAX_STEPS_PER_RUN } from './llm-optimizer.js';
+import { classifyTaskWeight, detectOutputShape, outputBudgetFor, type OutputShape, type TaskWeightClass } from './token-economy.js';
 import { breakerFailure, breakerGate, breakerSuccess, failsafeEnabled } from './failsafe.js';
 
 /**
@@ -74,6 +75,10 @@ export interface ModelCallContext {
   organizationId: string;
   missionId: string;
   stepId: string;
+  /** EKONOMIA TOKENÓW (2026-12-18): the route plan's hard
+   * output budget for this call (src/token-economy.ts). Adapters
+   * forward it to the gateway; absent = the gateway default. */
+  maxOutputTokens?: number;
 }
 
 export interface ModelAdapter {
@@ -206,6 +211,7 @@ export class WorkersAiAdapter implements ModelAdapter {
       modelId: this.modelId,
       payload: call.payload,
       policyDecisionId: call.policyDecisionId,
+      ...(call.maxOutputTokens ? { maxOutputTokens: call.maxOutputTokens } : {}),
     })) as { response?: unknown; usage?: { prompt_tokens?: number; completion_tokens?: number } };
     const prompt = call.payload.userTask;
     const text = extractWorkersAiText(out);
@@ -242,6 +248,19 @@ export class FakeModelAdapter implements ModelAdapter {
     const prompt = call.payload.userTask;
     if (prompt.includes(`RATELIMIT:${this.modelId}`)) {
       throw new Error('HTTP 429 Too Many Requests: rate limit exceeded (test marker)');
+    }
+    if (prompt.includes(`FAILMODEL:${this.modelId}`)) {
+      // Per-model failure marker (test scaffolding, EKONOMIA
+      // TOKENÓW 2026-12-18): unlike FAIL:provider, which fails
+      // every model, this one fails ONLY the named model.
+      throw new Error(`fake provider failure for model ${this.modelId} (test marker)`);
+    }
+    if (prompt.includes(`EMPTYMODEL:${this.modelId}`)) {
+      // Per-model empty-answer marker (test scaffolding): the
+      // named model completes with NO text — the small model's
+      // silent low-quality outcome the in-step economy
+      // escalation exists to rescue.
+      return { text: '', usage: { inputTokens: 10, outputTokens: 0, neurons: 1 } };
     }
     if (prompt.includes('FAIL:provider')) {
       throw new Error('fake provider failure (test marker)');
@@ -293,6 +312,7 @@ export class MetaMuseAdapter implements ModelAdapter {
       modelId: this.modelId,
       payload: call.payload,
       policyDecisionId: call.policyDecisionId,
+      ...(call.maxOutputTokens ? { maxOutputTokens: call.maxOutputTokens } : {}),
     });
     const json = result.json as {
       choices?: { message?: { content?: string } }[];
@@ -529,6 +549,16 @@ export interface ModelStepResult {
     degradation_reasons: string[];
     candidates_tried: string[];
   };
+  /** EKONOMIA TOKENÓW (2026-12-18): the step's weight class,
+   * the output budget the plan set for it, and the model the
+   * light-class demotion moved it away from (null = no
+   * demotion). Present on every step that carried a task type
+   * or an explicit budget/shape input. */
+  economy?: {
+    weight_class: TaskWeightClass;
+    output_budget: number;
+    demoted_from: string | null;
+  };
 }
 
 function classifyModelError(err: unknown): ModelErrorClass {
@@ -574,6 +604,19 @@ export async function runModelStep(
     /** CF-26: the model that produced the content under
      * verification (cross-verification input for the router). */
     producerModel?: { provider: string; model: string };
+    /** EKONOMIA TOKENÓW (2026-12-18): explicit output budget
+     * override (max tokens). Absent = the route plan's budget
+     * from src/token-economy.ts (shape + weight class). */
+    maxOutputTokens?: number;
+    /** EKONOMIA TOKENÓW: the caller's output-shape hint (e.g.
+     * 'long_form' for report steps) — wins over the detector. */
+    outputShape?: OutputShape;
+    /** EKONOMIA TOKENÓW: this call IS a quality escalation (the
+     * missions layer re-running a step at a higher tier, or
+     * re-running a producer whose output a verifier rejected).
+     * Escalation calls are never demoted — demoting them would
+     * silently undo the escalation the caller just paid for. */
+    economyEscalation?: boolean;
   },
 ): Promise<ModelStepResult> {
   const track = input.track ?? 'workers-ai';
@@ -630,6 +673,60 @@ export async function runModelStep(
         ordered.find((c) => c.configured && !c.demoted_in_domain) ?? ordered.find((c) => c.configured);
       if (serving) selectedModelId = serving.model;
     }
+  }
+  // EKONOMIA TOKENÓW (polecenie właściciela 2026-12-18 04:31):
+  // the step's weight is scored BEFORE any call — deterministically,
+  // from the estimated input size and the task type — and the
+  // route plan carries a hard output budget per output shape.
+  // A LIGHT step never rides a large/judge-class tier model: the
+  // selection below is capped at the worker tier model (the
+  // demotion is an economy default, never a quality verdict —
+  // failures escalate through the caller's tier ladder and an
+  // empty answer retries the assigned model in-step, below).
+  // Verification steps are exempt: producer != verifier is a
+  // correctness rule, and the verdict's saving is its 24-token
+  // output budget, not a smaller judge. Steps WITHOUT a task
+  // type (the calibration drill above all — it exists to measure
+  // a named tier model) are never demoted either.
+  const weightClass = classifyTaskWeight({
+    inputTokens: estimateTokens(input.prompt),
+    ...(input.taskType ? { taskType: input.taskType } : {}),
+  });
+  const outputShape =
+    input.outputShape ??
+    detectOutputShape({
+      ...(input.taskType ? { taskType: input.taskType } : {}),
+      prompt: input.prompt,
+      ...(input.forVerification ? { forVerification: true } : {}),
+    });
+  const effectiveMaxOutput = input.maxOutputTokens ?? outputBudgetFor({ shape: outputShape, weightClass });
+
+  // EKONOMIA TOKENÓW: the light-class cap. The selected model —
+  // whether the tier model or the plan's serving candidate — is
+  // replaced by the worker tier model when this step classified
+  // light (see the classification block above for the exemptions).
+  // The demoted-from model stays in the plan's candidate list, so
+  // the quota cascade can still reach it. Quality escalation on
+  // FAILURE stays with the caller (the missions layer escalates
+  // tier by tier — starting from the small model is strictly
+  // cheaper than the old ladder, and retrying the assigned model
+  // here as well would double every failure row and neuron,
+  // the opposite of the goal); the one in-step rescue is the
+  // EMPTY completion below. Caller-flagged escalation calls
+  // (economyEscalation) skip the demotion entirely.
+  let economyDemotedFrom: string | null = null;
+  if (
+    track === 'workers-ai' &&
+    input.taskType &&
+    input.taskType !== 'verify' &&
+    !input.forVerification &&
+    !input.economyEscalation &&
+    weightClass === 'light' &&
+    tierForModelId(selectedModelId) !== null &&
+    tierForModelId(selectedModelId) !== 'worker'
+  ) {
+    economyDemotedFrom = selectedModelId;
+    selectedModelId = WORKERS_AI_MODELS.worker.id;
   }
   const routeTrace = (
     servedModel: string | null,
@@ -904,6 +1001,7 @@ export async function runModelStep(
       organizationId: input.organizationId,
       missionId: input.missionId,
       stepId: input.stepId,
+      maxOutputTokens: effectiveMaxOutput,
     });
     if (sourceTier) await settleNeurons(db, sourceTier, reserveCap, response.usage.neurons);
     await ledger({
@@ -1060,6 +1158,30 @@ export async function runModelStep(
     trigger = quotaTrigger(result);
   }
 
+  // EKONOMIA TOKENÓW — eskalacja jakościowa: a light step the
+  // small model completed with an EMPTY answer (its silent
+  // low-quality outcome — no error, nothing to verify) is
+  // retried ONCE on the model the step was actually assigned,
+  // inside this step. A FAILED small-model attempt does NOT
+  // retry here: the caller's tier escalation owns failures
+  // (CF-7 pins one failure row per tier attempt in Failure
+  // Memory), and it now starts from the small model — cheaper
+  // ladder, same quality ceiling. A quota block does not
+  // escalate here either (the cascade above already walked
+  // every configured candidate).
+  if (economyDemotedFrom) {
+    cascadeReasons.unshift(
+      `token_economy: klasa lekka (wejście ~${estimateTokens(input.prompt)} tok.) — krok obsługuje model tieru worker zamiast ${economyDemotedFrom}; budżet wyjścia ${effectiveMaxOutput} tok.`,
+    );
+    if (result.status === 'completed' && !(result.text ?? '').trim()) {
+      cascadeReasons.push(
+        `token_economy_escalation: mały model odpowiedział pustą treścią — krok ponowiony na przydzielonym modelu ${economyDemotedFrom} w tej samej misji`,
+      );
+      result = await attemptModel(economyDemotedFrom);
+      triedModels.push(economyDemotedFrom);
+    }
+  }
+
   // The route trace rides the result (and the step output, on
   // completion) so the audit shows which models the step actually
   // tried, which one served, and whether the route was degraded
@@ -1068,6 +1190,10 @@ export async function runModelStep(
   if (route) {
     result.route = route;
     if (result.status === 'completed' && result.output) result.output = { ...result.output, route };
+  }
+  if (input.taskType || input.maxOutputTokens !== undefined || input.outputShape !== undefined) {
+    result.economy = { weight_class: weightClass, output_budget: effectiveMaxOutput, demoted_from: economyDemotedFrom };
+    if (result.status === 'completed' && result.output) result.output = { ...result.output, economy: result.economy };
   }
   return result;
 }

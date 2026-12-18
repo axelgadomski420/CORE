@@ -25,6 +25,13 @@ import {
   type ChatRoutePlan,
 } from './llm-optimizer.js';
 import { forecastPoolSkips } from './forecast.js';
+import {
+  classifyTaskWeight,
+  estimateTextTokens,
+  historyBudgetForClass,
+  outputBudgetFor,
+  trimMessagesToBudget,
+} from './token-economy.js';
 import { quotaExhaustion, recordQuotaExhaustionIncident } from './quota-degradation.js';
 import {
   breakerFailure,
@@ -118,6 +125,26 @@ export const CHAT_MODELS: Record<Exclude<ChatProviderId, 'workers-ai'>, string> 
  * voice: configured by the binding alone, with no external key,
  * so a CORE with zero provider secrets still talks. */
 export const WORKERS_AI_CHAT_MODEL = '@cf/qwen/qwen3.8-27b';
+
+/** EKONOMIA TOKENÓW (2026-12-18): the LIGHT-turn model per
+ * provider — the small model that serves a turn whose weight
+ * classified light (src/token-economy.ts), so a short question
+ * never burns the big primary's pool. Every id here is already
+ * in the egress chat registry AND policy-seeded below; a light
+ * turn that fails over keeps walking the chain (each provider
+ * serves it with its own light model), and a light model that
+ * fails fails over exactly like a primary — the economy picks
+ * the first attempt, the chain still guarantees the answer.
+ * Mistral has no entry: its primary IS the small model. The
+ * Workers AI floor has none either: its chat model is already
+ * the worker tier — the light saving there is the output
+ * budget and the history trim, not a model swap. */
+export const CHAT_LIGHT_MODELS: Partial<Record<ChatProviderId, string>> = {
+  groq: 'openai/gpt-oss-20b',
+  gemini: 'gemini-3.6-flash',
+  nvidia: 'nvidia/nemotron-3.5-lightning-30b-a3b',
+  openrouter: 'qwen/qwen3-32b:free',
+};
 
 // ------------------------------------------------------------ CORE system prompt
 /**
@@ -235,7 +262,17 @@ export interface ChatAdapter {
     ctx: ChatCallContext,
     messages: ChatMessage[],
     policyDecisionId: string,
-    hooks?: { isCancelled?: () => Promise<boolean>; tools?: ChatToolDef[] },
+    hooks?: {
+      isCancelled?: () => Promise<boolean>;
+      tools?: ChatToolDef[];
+      /** EKONOMIA TOKENÓW: serve this attempt with the named
+       * model instead of the adapter's primary (the light-turn
+       * model). The router creates the policy decision for the
+       * EFFECTIVE model, so the gateway's re-validation matches. */
+      modelOverride?: string;
+      /** EKONOMIA TOKENÓW: the route plan's output budget. */
+      maxOutputTokens?: number;
+    },
   ): Promise<ChatCompletion>;
 }
 
@@ -266,17 +303,23 @@ class HttpChatAdapter implements ChatAdapter {
   get configured(): boolean {
     return Boolean(this.apiKey ?? this.apiKey2);
   }
-  async complete(env: Env, ctx: ChatCallContext, messages: ChatMessage[], policyDecisionId: string, hooks?: { tools?: ChatToolDef[] }): Promise<ChatCompletion> {
+  async complete(
+    env: Env,
+    ctx: ChatCallContext,
+    messages: ChatMessage[],
+    policyDecisionId: string,
+    hooks?: { tools?: ChatToolDef[]; modelOverride?: string; maxOutputTokens?: number },
+  ): Promise<ChatCompletion> {
     if (!this.apiKey && !this.apiKey2) {
       throw new ChatProviderError('unconfigured', `${this.provider} API key is not configured; nothing was called`, null, true);
     }
     const attempt = (credentialName?: string) =>
       callChatCompletion(env, egressCtx(ctx), {
         providerId: this.provider,
-        modelId: this.model,
+        modelId: hooks?.modelOverride ?? this.model,
         messages,
         policyDecisionId,
-        maxOutputTokens: 512,
+        maxOutputTokens: hooks?.maxOutputTokens ?? 512,
         ...(hooks?.tools && hooks.tools.length > 0 ? { tools: hooks.tools } : {}),
         ...(credentialName ? { credentialName } : {}),
       });
@@ -305,7 +348,13 @@ class WorkersAiChatAdapter implements ChatAdapter {
   get configured(): boolean {
     return Boolean(this.ai);
   }
-  async complete(env: Env, ctx: ChatCallContext, messages: ChatMessage[], policyDecisionId: string): Promise<ChatCompletion> {
+  async complete(
+    env: Env,
+    ctx: ChatCallContext,
+    messages: ChatMessage[],
+    policyDecisionId: string,
+    hooks?: { modelOverride?: string; maxOutputTokens?: number },
+  ): Promise<ChatCompletion> {
     if (!this.ai) {
       throw new ChatProviderError('no_provider', 'Workers AI binding (AI) is not bound in this environment', null, true);
     }
@@ -323,9 +372,10 @@ class WorkersAiChatAdapter implements ChatAdapter {
       dataClass: 'public',
     });
     const out = (await callWorkersAiBinding(env, egressCtx(ctx), {
-      modelId: this.model,
+      modelId: hooks?.modelOverride ?? this.model,
       payload,
       policyDecisionId,
+      ...(hooks?.maxOutputTokens ? { maxOutputTokens: hooks.maxOutputTokens } : {}),
     })) as { response?: unknown; usage?: { prompt_tokens?: number; completion_tokens?: number } };
     const text = typeof out?.response === 'string' ? out.response : '';
     return {
@@ -591,9 +641,33 @@ export async function runChatTurn(
      * with. Never throws for a domain failure — failures come back
      * as content with an error status, so the model can say so. */
     executeTool?: (call: ChatToolCall) => Promise<{ content: string; status: string }>;
+    /** EKONOMIA TOKENÓW (2026-12-18): the session is a voice
+     * conversation — spoken replies carry a tighter output
+     * budget (the CORE voice rules already cap them at 1–3
+     * short sentences; the budget now matches the rule). */
+    voiceMode?: boolean;
   },
 ): Promise<ChatTurnResult> {
   const db = env.DB;
+  // EKONOMIA TOKENÓW (polecenie właściciela 2026-12-18 04:31):
+  // the turn's weight is scored BEFORE the chain runs — from the
+  // estimated size of everything that would be sent — and the
+  // history is trimmed to the class budget (oldest turns first;
+  // the system prefix and the last user message always survive,
+  // see src/token-economy.ts). A light turn is then served by
+  // each provider's SMALL model (CHAT_LIGHT_MODELS) with a
+  // 192-token output budget; a heavy turn keeps the primaries
+  // and gets room. Tool-calling and vision turns never classify
+  // light — they need the primary's judgement and payload room.
+  const toolsOffered = Boolean(input.tools && input.tools.length > 0 && input.executeTool);
+  const hasImage = input.messages.some((m) => m.imageDataUrl);
+  const turnInputTokens = input.messages.reduce(
+    (sum, m) => sum + estimateTextTokens(m.content) + (m.imageDataUrl ? 800 : 0),
+    0,
+  );
+  const weightClass = classifyTaskWeight({ inputTokens: turnInputTokens, taskType: 'chat_fast', hasTools: toolsOffered, hasImage });
+  const turnMessages = trimMessagesToBudget(input.messages, historyBudgetForClass(weightClass));
+  const outputBudget = outputBudgetFor({ shape: 'chat', weightClass, voice: input.voiceMode === true, hasTools: toolsOffered });
   const adapters = new Map(chatAdapters(env).map((a) => [a.provider, a]));
   const order: ChatProviderId[] = [];
   if (input.preferredProvider && (CHAT_CHAIN as readonly string[]).includes(input.preferredProvider)) {
@@ -645,14 +719,14 @@ export async function runChatTurn(
   };
   let hadProviderFailure = false;
   let attemptStart = 0;
-  const promptHash = await sha256Hex(input.messages.map((m) => `${m.role}:${m.content}`).join('\n'));
+  const promptHash = await sha256Hex(turnMessages.map((m) => `${m.role}:${m.content}`).join('\n'));
   // CF-27: the failsafe ladder's cache key — the last user message,
   // normalized. Successful model answers are stored under it; when
   // no model can serve, the cache rung and then the rules rung
   // answer from it (src/failsafe.ts). Fuses guard real providers
   // only: deterministic test fakes (CF_TEST_MODE=1) bypass them.
   const fusesOn = failsafeEnabled(env as { CF_TEST_MODE?: string });
-  const lastUserMessage = [...input.messages].reverse().find((m) => m.role === 'user');
+  const lastUserMessage = [...turnMessages].reverse().find((m) => m.role === 'user');
   const cacheHash = lastUserMessage ? await cacheKeyFor(lastUserMessage.content).catch(() => null) : null;
   const ledger = async (
     attempt: ChatAttempt,
@@ -711,9 +785,15 @@ export async function runChatTurn(
 
   for (const providerId of order) {
     const adapter = adapters.get(providerId)!;
+    // EKONOMIA TOKENÓW: on a light turn this provider serves
+    // with its small model (CHAT_LIGHT_MODELS) — the policy
+    // gate, the policy decision, the ledger and the result all
+    // name the EFFECTIVE model, so the record never claims the
+    // primary answered when the small model did.
+    const effectiveModel = (weightClass === 'light' ? CHAT_LIGHT_MODELS[providerId] : undefined) ?? adapter.model;
     attemptStart = Date.now();
     if (input.isCancelled && (await input.isCancelled())) {
-      attempts.push({ provider: providerId, model: adapter.model, status: 'interrupted', error_code: 'barge_in' });
+      attempts.push({ provider: providerId, model: effectiveModel, status: 'interrupted', error_code: 'barge_in' });
       await finishRun('failed');
       return { status: 'interrupted', attempts };
     }
@@ -723,13 +803,13 @@ export async function runChatTurn(
       // model is cooling down after errors — do not spend the
       // attempt (and do not burn the user's remaining pool on a
       // provider-side failure streak).
-      const attempt: ChatAttempt = { provider: providerId, model: adapter.model, status: 'blocked_policy', error_code: `llm_${skipReason}` };
+      const attempt: ChatAttempt = { provider: providerId, model: effectiveModel, status: 'blocked_policy', error_code: `llm_${skipReason}` };
       attempts.push(attempt);
       await ledger(attempt);
       continue;
     }
     if (!adapter.configured) {
-      const attempt: ChatAttempt = { provider: providerId, model: adapter.model, status: 'unconfigured', error_code: 'unconfigured' };
+      const attempt: ChatAttempt = { provider: providerId, model: effectiveModel, status: 'unconfigured', error_code: 'unconfigured' };
       attempts.push(attempt);
       await ledger(attempt);
       continue;
@@ -741,16 +821,16 @@ export async function runChatTurn(
     if (fusesOn) {
       const gate = await breakerGate(db, `provider:${providerId}`);
       if (!gate.allowed) {
-        const attempt: ChatAttempt = { provider: providerId, model: adapter.model, status: 'blocked_policy', error_code: 'circuit_open' };
+        const attempt: ChatAttempt = { provider: providerId, model: effectiveModel, status: 'blocked_policy', error_code: 'circuit_open' };
         attempts.push(attempt);
         await ledger(attempt);
         continue;
       }
     }
-    const policy = await loadPolicy(db, input.organizationId, providerId, adapter.model, 'public');
+    const policy = await loadPolicy(db, input.organizationId, providerId, effectiveModel, 'public');
     const verdict = policyVerdict(policy, 'public');
     if (!verdict.allowed) {
-      const attempt: ChatAttempt = { provider: providerId, model: adapter.model, status: 'blocked_policy', error_code: 'blocked_policy' };
+      const attempt: ChatAttempt = { provider: providerId, model: effectiveModel, status: 'blocked_policy', error_code: 'blocked_policy' };
       attempts.push(attempt);
       await ledger(attempt);
       continue;
@@ -758,7 +838,7 @@ export async function runChatTurn(
     const policyDecisionId = await createModelPolicyDecision(db, {
       organizationId: input.organizationId,
       provider: providerId,
-      model: adapter.model,
+      model: effectiveModel,
       dataClass: 'public',
       decision: 'approved',
       reason: verdict.reason,
@@ -767,22 +847,27 @@ export async function runChatTurn(
     // stopped run ends the turn readably instead of looping.
     const guard = await guardRunStep(db, { organizationId: input.organizationId, runId, maxSteps: CHAT_MAX_STEPS_PER_RUN });
     if (!guard.allowed) {
-      const attempt: ChatAttempt = { provider: providerId, model: adapter.model, status: 'blocked_policy', error_code: 'llm_run_limit' };
+      const attempt: ChatAttempt = { provider: providerId, model: effectiveModel, status: 'blocked_policy', error_code: 'llm_run_limit' };
       attempts.push(attempt);
       await ledger(attempt, { errorMessage: `llmOptimizer stopped the run: ${guard.reason}` });
       await finishRun('failed');
       return { status: 'failed', attempts, error: `llm_optimizer_run_limit: ${guard.reason} after ${guard.steps} model calls in this turn` };
     }
     try {
-      const offerTools = Boolean(input.tools && input.tools.length > 0 && input.executeTool);
+      const offerTools = toolsOffered;
       const toolsForAdapter = offerTools && adapter.supportsTools ? input.tools : undefined;
-      const messages: ChatMessage[] = [...input.messages];
+      const messages: ChatMessage[] = [...turnMessages];
       let completion = await adapter.complete(
         env,
         { organizationId: input.organizationId, sessionId: input.sessionId, generation: input.generation },
         messages,
         policyDecisionId,
-        { isCancelled: input.isCancelled, ...(toolsForAdapter ? { tools: toolsForAdapter } : {}) },
+        {
+          isCancelled: input.isCancelled,
+          ...(toolsForAdapter ? { tools: toolsForAdapter } : {}),
+          ...(effectiveModel !== adapter.model ? { modelOverride: effectiveModel } : {}),
+          maxOutputTokens: outputBudget,
+        },
       );
       await settleRunStep(db, { organizationId: input.organizationId, runId, inputTokens: completion.inputTokens, outputTokens: completion.outputTokens });
       // CF-12 function-calling loop: the model asked for tools ->
@@ -805,7 +890,7 @@ export async function runChatTurn(
         messages.push({ role: 'assistant', content: completion.text ?? '', toolCalls: completion.toolCalls });
         for (const call of completion.toolCalls) {
           if (input.isCancelled && (await input.isCancelled())) {
-            attempts.push({ provider: providerId, model: adapter.model, status: 'interrupted', error_code: 'barge_in' });
+            attempts.push({ provider: providerId, model: effectiveModel, status: 'interrupted', error_code: 'barge_in' });
             await finishRun('failed');
             return { status: 'interrupted', attempts, toolsUsed, toolTurns };
           }
@@ -819,7 +904,7 @@ export async function runChatTurn(
         const continuationDecisionId = await createModelPolicyDecision(db, {
           organizationId: input.organizationId,
           provider: providerId,
-          model: adapter.model,
+          model: effectiveModel,
           dataClass: 'public',
           decision: 'approved',
           reason: verdict.reason,
@@ -829,16 +914,21 @@ export async function runChatTurn(
           { organizationId: input.organizationId, sessionId: input.sessionId, generation: input.generation },
           messages,
           continuationDecisionId,
-          { isCancelled: input.isCancelled, tools: toolsForAdapter },
+          {
+            isCancelled: input.isCancelled,
+            tools: toolsForAdapter,
+            ...(effectiveModel !== adapter.model ? { modelOverride: effectiveModel } : {}),
+            maxOutputTokens: outputBudget,
+          },
         );
         await settleRunStep(db, { organizationId: input.organizationId, runId, inputTokens: completion.inputTokens, outputTokens: completion.outputTokens });
       }
       if (input.isCancelled && (await input.isCancelled())) {
-        attempts.push({ provider: providerId, model: adapter.model, status: 'interrupted', error_code: 'barge_in' });
+        attempts.push({ provider: providerId, model: effectiveModel, status: 'interrupted', error_code: 'barge_in' });
         await finishRun('failed');
         return { status: 'interrupted', attempts, toolsUsed, toolTurns };
       }
-      const attempt: ChatAttempt = { provider: providerId, model: adapter.model, status: 'ok' };
+      const attempt: ChatAttempt = { provider: providerId, model: effectiveModel, status: 'ok' };
       attempts.push(attempt);
       await ledger(attempt, { inputTokens: completion.inputTokens, outputTokens: completion.outputTokens, latencyMs: Date.now() - attemptStart });
       await appendAudit(db, {
@@ -849,7 +939,7 @@ export async function runChatTurn(
         entityId: input.sessionId,
         metadata: {
           provider: providerId,
-          model: adapter.model,
+          model: effectiveModel,
           generation: input.generation,
           attempts: attempts.length,
           unverified_live: adapter.unverifiedLive && env.CF_TEST_MODE !== '1',
@@ -868,14 +958,14 @@ export async function runChatTurn(
       // the ladder's cache rung with the answer.
       if (fusesOn) {
         await breakerSuccess(db, `provider:${providerId}`);
-        if (cacheHash && finalText) await cacheStore(db, input.organizationId, cacheHash, finalText, providerId, adapter.model);
+        if (cacheHash && finalText) await cacheStore(db, input.organizationId, cacheHash, finalText, providerId, effectiveModel);
       }
       await finishRun('completed');
       return {
         status: 'completed',
         text: finalText,
         provider: providerId,
-        model: adapter.model,
+        model: effectiveModel,
         attempts,
         toolsUsed,
         toolTurns,
@@ -885,13 +975,13 @@ export async function runChatTurn(
     } catch (e) {
       const err = e instanceof ChatProviderError ? e : new ChatProviderError('provider_error', e instanceof Error ? e.message : String(e), null, true);
       if (err.code === 'interrupted' || (input.isCancelled && (await input.isCancelled()))) {
-        attempts.push({ provider: providerId, model: adapter.model, status: 'interrupted', error_code: 'barge_in' });
+        attempts.push({ provider: providerId, model: effectiveModel, status: 'interrupted', error_code: 'barge_in' });
         await finishRun('failed');
         return { status: 'interrupted', attempts };
       }
       const attempt: ChatAttempt = {
         provider: providerId,
-        model: adapter.model,
+        model: effectiveModel,
         status: err.code === 'unconfigured' ? 'unconfigured' : 'failed',
         error_code: err.code,
         http_status: err.httpStatus,
@@ -969,7 +1059,7 @@ export async function runChatTurn(
           {
             providerId: paidEntry.provider,
             modelId: paidEntry.model,
-            messages: input.messages.map((m) => ({ role: m.role, content: m.content })),
+            messages: turnMessages.map((m) => ({ role: m.role, content: m.content })),
             policyDecisionId: paidDecisionId,
           },
         );

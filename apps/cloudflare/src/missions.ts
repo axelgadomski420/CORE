@@ -751,6 +751,11 @@ async function executeModelStep(
     }
   }
   const prompt = buildModelPrompt(step, ctx);
+  // EKONOMIA TOKENÓW (2026-12-18): report-shaped steps declare
+  // their long form to the route plan (a 1536-token output
+  // budget instead of the standard 512); every other step lets
+  // the economy layer detect the shape from the task + prompt.
+  const outputShape = /report|raport|podsumowan|summary/i.test(step.step_key) ? ('long_form' as const) : undefined;
 
   let result = await runModelStep(db, env, {
     organizationId: mission.organization_id,
@@ -765,6 +770,7 @@ async function executeModelStep(
     // CF-26: Router v2 task domain — the collective's ladder and
     // domain-scoped Failure Memory apply to mission steps.
     taskType: 'mission',
+    ...(outputShape ? { outputShape } : {}),
   });
   // Escalation chain: a provider failure retries on the next tier up
   // until the coordinator — the top tier's failure is final.
@@ -790,6 +796,10 @@ async function executeModelStep(
       track,
       personLinked,
       taskType: 'mission',
+      // EKONOMIA TOKENÓW: a tier-escalation retry is never
+      // demoted back to the small model it escalates away from.
+      economyEscalation: true,
+      ...(outputShape ? { outputShape } : {}),
     });
   }
   if (result.status === 'blocked') {
@@ -870,6 +880,11 @@ async function executeModelStep(
             track,
             personLinked,
             taskType: 'mission',
+            // EKONOMIA TOKENÓW: the post-rejection retry exists
+            // BECAUSE the smaller output was judged insufficient
+            // — it is never demoted back to the small model.
+            economyEscalation: true,
+            ...(outputShape ? { outputShape } : {}),
           });
           if (retry.status === 'completed') {
             Object.assign(output, retry.output ?? {}, { tier: verifierTier, escalated_after_rejection: true });
