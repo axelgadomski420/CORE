@@ -11,6 +11,16 @@ import { createIncident, type IncidentRow } from './incidents.js';
  *      ról kolektywu i łańcuch czatu kończą się na podłodze, więc
  *      ten szczebel jest konstrukcyjny (planModelRoute /
  *      CHAT_CHAIN), a ten moduł go nazywa i raportuje;
+ *  (a2) kaskada kwotowa wewnątrz kroku misji (właściciel
+ *      2026-12-18 02:47): odmowa budżetowa albo 429 wybranego
+ *      modelu NIE odracza misji, dopóki inny skonfigurowany
+ *      kandydat planu (ta sama płaszczyzna, zapora danych
+ *      respektowana) ma kwotę — runModelStep w models.ts próbuje
+ *      kolejnych kandydatów w tym samym kroku, a budżet podąża
+ *      za modelem kandydata; dopiero wyczerpanie WSZYSTKICH
+ *      kandydatów planu jest „wyczerpaniem podłogi" w sensie
+ *      szczebla (c). Łańcuch czatu miał tę kaskadę od zawsze
+ *      (egress rzuca failover-429, CHAT_CHAIN idzie dalej);
  *  (b) tryb regułowy deterministyczny (src/failsafe.ts
  *      rulesReply) dla zadań, które go obsługują — czat schodzi
  *      na szczebel cache→reguły, gdy żaden model nie może

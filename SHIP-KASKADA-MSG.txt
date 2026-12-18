@@ -1,0 +1,86 @@
+KASKADA KWOTOWA: wyczerpanie limitu jednej trasy nie wyłącza już pracy CORE
+
+Polecenie właściciela (2026-12-18 02:47): „Czy jesteś w stanie ustawić tak,
+żeby nie wyłączało aplikacji? Jakie API nam jeszcze zostało?" — po nocy,
+w której misja sędziego logo AXUI została odroczona (deferred_quota_exhausted),
+bo dzienna pula neuronów Workers AI się skończyła.
+
+AUDYT (stan przed zmianą, z miejscami w kodzie):
+- Płaszczyzna czatu była domknięta od wcześniej: strażnik free-quota w
+  egress.ts rzuca failover-429 PRZED siecią, a pętla CHAT_CHAIN w
+  core-models.ts przechodzi na kolejnego dostawcę; llmOptimizer pomija
+  pule na marginesie, płatny fallback jest bramkowany WYŁĄCZONY przy
+  wyczerpaniu kwoty, a drabina kończy się cache → tryb regułowy (nazwana
+  degradacja, nigdy cisza). Bez zmian.
+- Płaszczyzna misji miała trzy luki:
+  1. runModelStep (apps/cloudflare/src/models.ts) wykonywał DOKŁADNIE
+     JEDNĄ próbę wybranego modelu; plan Router v2 (plane 'mission')
+     zawierał kolejnych kandydatów Workers AI, ale nikt ich nie próbował
+     w tym samym kroku — ślad trasy (candidates_tried) zawsze zawierał
+     jeden model.
+  2. Rezerwacja neuronów szła z tieru KROKU, nie z tieru modelu —
+     wyczerpanie budżetu jednego tieru odraczało całą misję do północy
+     UTC, mimo że pozostałe tiery miały wolne neurony. To jest dokładny
+     mechanizm zdarzenia z nocy 2026-12-17/18.
+  3. classifyModelError nie znał klasy rate_limited — platformowe 429
+     lądowało w provider_error, więc nie dało się odróżnić pogody
+     kwotowej od awarii dostawcy.
+  4. Dodatkowo: odroczenie kwotowe przywracało licznik prób kroku, ale
+     NIE zwracało zużytej jednostki budżetu kroków misji
+     (consumeReservedStep bez odwrotności) — wznowiona po resecie misja
+     blokowała się na step_budget_exhausted. Odroczenie po cichu gubiło
+     misję przy pierwszym wznowieniu.
+
+ZMIANY:
+- models.ts: kaskada kwotowa na końcu runModelStep. Gdy próba wybranego
+  modelu kończy się pogodą kwotową (blocked_budget albo porażka klasy
+  rate_limited), krok próbuje kolejnych skonfigurowanych kandydatów
+  planu w tej samej misji, w kolejności planu, z filtrem zapory danych
+  (firewall_blocked) — kaskada nigdy nie wychodzi poza plan, więc nie
+  sięga tras płatnych ani tras may_train/unknown dla danych klientów.
+  Inne blokady i błędy (policy, anti-repeat, guardian, circuit,
+  provider_error) NIE kaskadują — jak dotąd obsługuje je eskalacja
+  tierów i Failure Memory w missions.ts.
+- models.ts: rezerwacja neuronów podąża za MODELEM kandydata
+  (tierForModelId) — budżet tieru modelu, który faktycznie spala
+  neurony; dla ścieżki domyślnej (model tieru kroku) zachowanie bez zmian.
+- models.ts: sonda headroom (tierBudgetHeadroom) przed próbą
+  budżetową kaskady — kandydat, którego tier nie udźwignie rezerwacji,
+  jest pomijany bez wywołania i bez wiersza ledger (nazwany w śladzie
+  jako quota_cascade_skip), więc w pełni wyczerpana pula nadal daje
+  dokładnie jeden uczciwy wiersz blocked_budget.
+- models.ts: planModelRoute dostaje wreszcie dataClass kroku (wcześniej
+  flagi zapory liczyły się dla domyślnego 'public').
+- models.ts: ślad trasy mówi prawdę — candidates_tried zawiera wszystkie
+  próbowane modele, degradacja i powody kaskady (quota_cascade) są
+  nazywane w degradation_reasons.
+- models.ts: classifyModelError rozpoznaje 429 / rate limit / quota jako
+  osobną klasę rate_limited; learning.ts: klasa dodana do ModelErrorClass.
+- models.ts: adapter testowy zna marker RATELIMIT:<modelId> (429 tylko
+  dla wskazanego modelu) — testy kaskady bez sieci.
+- missions.ts: returnConsumedStep — odroczenie kwotowe zwraca zużytą
+  jednostkę budżetu kroków (rezerwową i pulową), symetrycznie do
+  przywracanego licznika prób; wznowienie po resecie działa.
+- quota-degradation.ts: drabina degradacji uzupełniona o szczebel (a2)
+  dokumentujący kaskadę.
+
+REGUŁY TWARDE — zachowane i przetestowane: tylko darmowe trasy; płatny
+wpis rejestru nadal wyłączony, a testy dowodzą 0 płatnych zdarzeń przy
+kaskadzie i przy pełnym wyczerpaniu; dostawca may_train/unknown nigdy
+nie dostaje danych klientów (kaskada filtruje kandydatów zapory);
+podłoga Workers AI przy pełnym wyczerpaniu odpowiada nazwaną degradacją
+(odroczenie ze znacznikiem resetu / tryb regułowy czatu), nigdy ciszą.
+
+TESTY: nowy plik apps/cloudflare/test/quota-cascade.test.ts (4 testy):
+429 na podłodze → krok kończy się na kolejnym kandydacie planu w tej
+samej misji; wyczerpany budżet tieru workera → rezerwacja z tieru
+kandydata i krok żyje; zwykły błąd dostawcy nie uruchamia kaskady;
+wszystkie budżety puste → jedna odmowa, misja odroczona i WZNOWIONA po
+resecie do 'done'. Pełna suita CORE: 13 plików, 374/374 testów PASS
+(w tym 4 nowe), typecheck czysty.
+
+ZAKRES: bez pusha i bez deployu — wdrożenie na produkcję za bramką
+właściciela. Uwaga repo: ~/workspace/core nie ma lokalnego .git (dostawy
+idą mechanizmem ship/snapshot), dlatego ten opis ląduje jako plik
+SHIP-KASKADA-MSG.txt w konwencji poprzednich przyrostów, gotowy do
+użycia jako opis commita/pusha.

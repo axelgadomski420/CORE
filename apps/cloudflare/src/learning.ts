@@ -360,7 +360,7 @@ export async function checkModelAntiRepeat(
   });
 }
 
-export type ModelErrorClass = 'provider_unavailable' | 'provider_error' | 'timeout' | 'validation_rejected';
+export type ModelErrorClass = 'provider_unavailable' | 'provider_error' | 'timeout' | 'validation_rejected' | 'rate_limited';
 
 export async function recordModelFailure(
   db: D1Database,

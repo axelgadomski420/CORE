@@ -240,6 +240,9 @@ export class FakeModelAdapter implements ModelAdapter {
   }
   async complete(_env: Env, call: ModelCallContext): Promise<ModelResponse> {
     const prompt = call.payload.userTask;
+    if (prompt.includes(`RATELIMIT:${this.modelId}`)) {
+      throw new Error('HTTP 429 Too Many Requests: rate limit exceeded (test marker)');
+    }
     if (prompt.includes('FAIL:provider')) {
       throw new Error('fake provider failure (test marker)');
     }
@@ -430,6 +433,42 @@ async function reserveNeurons(
   return { ok: false, sourceTier: null };
 }
 
+/** The pyramid tier a Workers AI model id belongs to, or null
+ * when the id is not a tier model. The neuron budget follows the
+ * MODEL actually called (its neurons are priced per model), not
+ * the step's nominal tier: when Router v2 — or the quota cascade
+ * — serves a step on another tier's model, the reservation and
+ * the settlement land on that model's tier budget. */
+export function tierForModelId(modelId: string): PyramidTier | null {
+  for (const [tier, m] of Object.entries(WORKERS_AI_MODELS)) {
+    if (m.id === modelId) return tier as PyramidTier;
+  }
+  return null;
+}
+
+/** Read-only headroom probe mirroring reserveNeurons exactly
+ * (own tier, plus the reserve tier for the coordinator): could a
+ * reservation of `amount` neurons land on this tier right now?
+ * The quota cascade consults it BEFORE attempting a candidate —
+ * a candidate whose tier cannot hold the reservation is skipped
+ * without a call and without a ledger row, so a fully exhausted
+ * pool still produces exactly one honest blocked_budget row. */
+async function tierBudgetHeadroom(db: D1Database, env: ModelEnv, modelTier: string, amount: number): Promise<boolean> {
+  const day = utcDay();
+  const { results } = await db
+    .prepare('SELECT tier, reserved_neurons, used_neurons FROM ai_budget_days WHERE day = ?')
+    .bind(day)
+    .all<{ tier: string; reserved_neurons: number; used_neurons: number }>()
+    .catch(() => ({ results: [] as { tier: string; reserved_neurons: number; used_neurons: number }[] }));
+  const remaining = (t: string): number => {
+    const row = results.find((r) => r.tier === t);
+    return tierBudget(env, t) - ((row?.reserved_neurons ?? 0) + (row?.used_neurons ?? 0));
+  };
+  if (remaining(modelTier) >= amount) return true;
+  if (modelTier === 'coordinator' && remaining('reserve') >= amount) return true;
+  return false;
+}
+
 async function settleNeurons(
   db: D1Database,
   sourceTier: string,
@@ -495,6 +534,12 @@ export interface ModelStepResult {
 function classifyModelError(err: unknown): ModelErrorClass {
   const msg = err instanceof Error ? err.message : String(err);
   if (/timeout|timed out|deadline/i.test(msg)) return 'timeout';
+  // Quota weather is its own class (owner 2026-12-18): a 429 /
+  // rate-limit / quota refusal is NOT a provider failure — the
+  // in-step quota cascade (runModelStep) keys on this class to
+  // move the step to the next configured route instead of
+  // recording an ordinary failure and escalating blindly.
+  if (/HTTP 429|too many requests|rate.?limit|quota/i.test(msg)) return 'rate_limited';
   if (/unavailable|network|fetch failed|HTTP 5\d\d/i.test(msg)) return 'provider_unavailable';
   return 'provider_error';
 }
@@ -548,18 +593,28 @@ export async function runModelStep(
   // candidate serves), and a verification step follows the plan's
   // cross-family order outright. Provider-failure fallback stays
   // where CF-7 put it — the caller's tier-escalation walks the
-  // same platform ladder (Qwen3 -> QwQ -> gpt-oss) between steps;
-  // the router's job is the choice, the escalation's job is the
-  // retry, and the route trace names both the choice and any
-  // degradation behind it.
+  // same platform ladder between steps; the router's job is the
+  // choice, the escalation's job is the retry. QUOTA weather is
+  // the one exception (owner 2026-12-18): a budget refusal or a
+  // 429 on the selected model walks the plan's remaining
+  // candidates inside this step (the quota cascade at the end of
+  // this function), because deferring the whole mission while a
+  // configured route still has quota is exactly the shutdown the
+  // owner ordered removed. The route trace names the choice, the
+  // cascade and any degradation behind them.
   let routePlan: ModelRoutePlan | null = null;
   let selectedModelId = tierModelId;
+  let planOrdered: ModelRoutePlan['candidates'] = [];
   if (track === 'workers-ai' && input.taskType) {
     routePlan = await planModelRoute(db, env as unknown as Env, {
       organizationId: input.organizationId,
       taskType: input.taskType,
       ...(input.producerModel ? { producerModel: input.producerModel } : {}),
       plane: 'mission',
+      // The plan's firewall flags must describe THIS step's data
+      // class, not the 'public' default — the quota cascade below
+      // filters its candidates by them.
+      dataClass: input.dataClass,
     }).catch(() => null);
     if (routePlan) {
       const planOrder = routePlan.candidates;
@@ -570,12 +625,17 @@ export async function runModelStep(
               ...planOrder.filter((c) => c.model === tierModelId),
               ...planOrder.filter((c) => c.model !== tierModelId),
             ];
+      planOrdered = ordered;
       const serving =
         ordered.find((c) => c.configured && !c.demoted_in_domain) ?? ordered.find((c) => c.configured);
       if (serving) selectedModelId = serving.model;
     }
   }
-  const routeTrace = (servedModel: string | null): ModelStepResult['route'] => {
+  const routeTrace = (
+    servedModel: string | null,
+    triedModels: string[] = servedModel ? [servedModel] : [],
+    extraReasons: string[] = [],
+  ): ModelStepResult['route'] => {
     if (!routePlan) return undefined;
     const servedKey = servedModel ? (routePlan.candidates.find((c) => c.model === servedModel)?.key ?? null) : null;
     const servedCandidate = servedModel ? routePlan.candidates.find((c) => c.model === servedModel) : undefined;
@@ -585,10 +645,11 @@ export async function runModelStep(
       serving_key: servedKey ?? routePlan.serving_key,
       degraded:
         routePlan.degraded ||
+        extraReasons.length > 0 ||
         (servedKey !== null && servedKey !== routePlan.serving_key) ||
         Boolean(servedCandidate?.demoted_in_domain),
-      degradation_reasons: routePlan.degradation_reasons,
-      candidates_tried: servedModel ? [servedModel] : [],
+      degradation_reasons: [...routePlan.degradation_reasons, ...extraReasons],
+      candidates_tried: triedModels,
     };
   };
 
@@ -654,6 +715,11 @@ export async function runModelStep(
       route: routeTrace(null),
     };
   }
+
+  // The per-call neuron reservation cap (the agent contract's
+  // maximum) — computed once: the quota cascade's headroom probe
+  // outside attemptModel reasons about the same amount.
+  const reserveCap = contract?.limits.maxNeuronsPerCall ?? 1000;
 
   // The selected model, through every CF-7 gate. The gates are
   // per (provider, model): a policy denial or an anti-repeat
@@ -777,10 +843,13 @@ export async function runModelStep(
   }
 
   // Gate 4 — neuron budget reservation (platform track only).
-  const reserveCap = contract?.limits.maxNeuronsPerCall ?? 1000;
+  // The budget follows the MODEL being attempted (tierForModelId),
+  // not the step's nominal tier — that is what lets the quota
+  // cascade cure one tier's exhaustion on another tier's model.
+  const modelTier = tierForModelId(modelId) ?? tier;
   let sourceTier: string | null = null;
   if (track === 'workers-ai') {
-    const reservation = await reserveNeurons(db, env, tier, reserveCap);
+    const reservation = await reserveNeurons(db, env, modelTier, reserveCap);
     if (!reservation.ok) {
       await ledger({ status: 'blocked_budget' });
       return {
@@ -788,7 +857,7 @@ export async function runModelStep(
         provider: adapter.provider,
         model: modelId,
         tier,
-        error: `blocked_budget: the ${tier} tier neuron budget for today is exhausted; no call was made`,
+        error: `blocked_budget: the ${modelTier} tier neuron budget for today is exhausted; no call was made`,
       };
     }
     sourceTier = reservation.sourceTier;
@@ -931,12 +1000,71 @@ export async function runModelStep(
   }
   };
 
-  // One attempt, of the selected model. The route trace rides
-  // the result (and the step output, on completion) so the audit
-  // shows which model the collective chose and whether the choice
-  // was a degraded one.
-  const result = await attemptModel(selectedModelId);
-  const route = routeTrace(result.status === 'completed' ? selectedModelId : null);
+  // KASKADA KWOTOWA (polecenie właściciela 2026-12-18 02:47:
+  // „ustawić tak, żeby wyczerpanie limitu nie wyłączało
+  // aplikacji"): quota exhaustion on ONE route must not stop the
+  // step while another configured route can still serve it. When
+  // the selected model's attempt ends in quota weather — the
+  // floor's neuron-budget refusal (blocked_budget) or a provider
+  // 429 (error class rate_limited) — the step walks the route
+  // plan's remaining configured, firewall-clear candidates IN
+  // THE SAME mission step, in plan order. Only when every
+  // candidate is quota-blocked does the step return the block —
+  // and only then does the caller's deferral (missions.ts,
+  // QuotaDeferralError) park the mission until the window reset.
+  // Other blocks and failures (policy, anti-repeat, guardian,
+  // circuit, provider_error) do NOT cascade here: they name this
+  // model or this platform, and the caller's tier escalation and
+  // Failure Memory already own them. The cascade never leaves
+  // the plan, so it can never reach a paid entry or a route the
+  // data firewall bars for this step's data class.
+  const cascadeCandidates: string[] = [selectedModelId];
+  if (routePlan && track === 'workers-ai') {
+    for (const c of planOrdered) {
+      if (c.configured && !c.firewall_blocked && !cascadeCandidates.includes(c.model)) cascadeCandidates.push(c.model);
+    }
+  }
+  const quotaTrigger = (r: ModelStepResult): 'budget' | 'rate_limit' | null => {
+    if (r.status === 'blocked' && typeof r.error === 'string' && r.error.startsWith('blocked_budget')) return 'budget';
+    if (r.status === 'failed' && typeof r.error === 'string' && r.error.startsWith('rate_limited:')) return 'rate_limit';
+    return null;
+  };
+  const triedModels: string[] = [];
+  const cascadeReasons: string[] = [];
+  let result = await attemptModel(cascadeCandidates[0]!);
+  triedModels.push(cascadeCandidates[0]!);
+  let trigger = quotaTrigger(result);
+  for (let i = 1; trigger !== null && i < cascadeCandidates.length; i++) {
+    const candidate = cascadeCandidates[i]!;
+    if (trigger === 'budget') {
+      // A budget cascade attempt is made only when the
+      // candidate's tier can actually hold the reservation —
+      // otherwise the attempt would be a guaranteed refusal, and
+      // skipping it (named in the trace, no call, no ledger row)
+      // keeps a fully exhausted pool at exactly one honest
+      // blocked_budget row, as before.
+      const candidateTier = tierForModelId(candidate) ?? tier;
+      const headroom = await tierBudgetHeadroom(db, env, candidateTier, reserveCap).catch(() => false);
+      if (!headroom) {
+        cascadeReasons.push(
+          `quota_cascade_skip: ${candidate} — budżet tieru ${candidateTier} też nie udźwignie rezerwacji; kandydat pominięty bez wywołania`,
+        );
+        continue;
+      }
+    }
+    cascadeReasons.push(
+      `quota_cascade: ${trigger === 'budget' ? 'budżet neuronów wyczerpany' : 'limit 429'} na ${triedModels[triedModels.length - 1]} — krok przechodzi na ${candidate} w tej samej misji`,
+    );
+    result = await attemptModel(candidate);
+    triedModels.push(candidate);
+    trigger = quotaTrigger(result);
+  }
+
+  // The route trace rides the result (and the step output, on
+  // completion) so the audit shows which models the step actually
+  // tried, which one served, and whether the route was degraded
+  // (and why) — the cascade included.
+  const route = routeTrace(result.status === 'completed' ? (result.model ?? null) : null, triedModels, cascadeReasons);
   if (route) {
     result.route = route;
     if (result.status === 'completed' && result.output) result.output = { ...result.output, route };

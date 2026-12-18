@@ -310,6 +310,37 @@ async function consumeUnreservedStep(db: D1Database, mission: MissionRow, limit:
   return true;
 }
 
+/** Return the one step-budget unit an attempt consumed (the
+ * inverse of consumeReservedStep / consumeUnreservedStep). A
+ * quota deferral restores the step's attempt count — the attempt
+ * officially never happened — so its budget unit goes back too;
+ * without this, a mission deferred on its FIRST attempt resumed
+ * after the reset only to block on step_budget_exhausted (the
+ * reservation was spent by an attempt the deferral had already
+ * un-burned), i.e. the deferral quietly lost the mission after
+ * all. Guards keep every counter non-negative. */
+async function returnConsumedStep(db: D1Database, mission: MissionRow, wasReserved: boolean): Promise<void> {
+  if (wasReserved) {
+    await db
+      .prepare('UPDATE step_budget_days SET reserved = reserved + 1, consumed = consumed - 1, updated_at = ? WHERE day = ? AND consumed >= 1')
+      .bind(nowIso(), mission.budget_day)
+      .run();
+    await db
+      .prepare('UPDATE missions SET steps_reserved = steps_reserved + 1, steps_consumed = steps_consumed - 1, updated_at = ? WHERE id = ? AND steps_consumed >= 1')
+      .bind(nowIso(), mission.id)
+      .run();
+  } else {
+    await db
+      .prepare('UPDATE step_budget_days SET consumed = consumed - 1, updated_at = ? WHERE day = ? AND consumed >= 1')
+      .bind(nowIso(), mission.budget_day)
+      .run();
+    await db
+      .prepare('UPDATE missions SET steps_consumed = steps_consumed - 1, updated_at = ? WHERE id = ? AND steps_consumed >= 1')
+      .bind(nowIso(), mission.id)
+      .run();
+  }
+}
+
 /** Release whatever reservation a mission still holds (terminal states
  * and blocked missions). Idempotent: a mission with steps_reserved = 0
  * releases nothing. */
@@ -1441,6 +1472,12 @@ async function runStepAttempt(env: Env, mission: MissionRow, step: MissionStepRo
     // spinning against the same wall.
     if (e instanceof QuotaDeferralError) {
       const marker = `deferred_quota_exhausted:reset_at=${e.resumeAt}`;
+      // The attempt is un-burned (attempt count restored below),
+      // so its step-budget unit is returned as well — otherwise
+      // the resumed mission's first attempt finds the reservation
+      // gone and blocks on step_budget_exhausted instead of
+      // running (returnConsumedStep).
+      if (consumed) await returnConsumedStep(db, fresh, firstAttempt).catch(() => undefined);
       await setStep(db, step.id, { status: 'queued', attempts: step.attempts, error: marker, finished_at: null });
       await setMission(db, mission.id, { status: 'queued', error: marker });
       await appendAudit(db, {

@@ -1,0 +1,214 @@
+CORE 0.35.0-axui — SHIP ZBIORCZY: kaskada kwotowa + czat poza pulami + motyw AXUI (wybory sędziego) + poczta 0036 + dowody 0035
+
+Polecenia właściciela: 2026-12-18 02:09 „wgrywaj wszędzie zaakceptowany motyw" (bramka deployu wspólnego UI zdjęta) oraz 2026-12-18 03:07 „powgrywaj wszystkie AI, rób testy czy są wgrane" (rozkaz nadrzędny po cofniętym STOP). Drzewo główne CORE jest jednym pakietem wdrożeniowym (jeden bundle Workera), dlatego przyrosty zebrane w wersji 0.35.0-axui idą jednym shipem — skład pakietu opisują załączone opisy przyrostów: SHIP-AXUI (motyw + czat poza pulami + poczta 0036), SHIP-KASKADA (kaskada kwotowa), SHIP-DOWODY (integracje dowodowe 0035).
+
+Migracje D1 0035 i 0036: zweryfikowane jako JUŻ ZASTOSOWANE na produkcyjnej bazie przed tym shipem (presety evidence_tavily/evidence_firecrawl w core_presets; tabela ecosystem_mail_addresses istnieje) — ship ich nie ponawia.
+
+Bramka testów przed shipem (2026-12-18 ~03:14–03:20): pełna suita vitest 374/374 PASS, 13 plików, typecheck czysty (pierwszy przebieg 373/374 — jeden test free-quota zależny od granicy minuty RPM padł pod obciążeniem równoległej suity; w izolacji 6/6 PASS i w pełnym powtórzeniu 374/374 PASS — flake czasowy, nie regresja).
+
+================================================================
+CZĘŚĆ 1: SHIP-AXUI (motyw + czat poza pulami + poczta 0036)
+================================================================
+CORE 0.35.0-axui: motyw AXUI Wygląd 1 (wybory sędziego z pokazu) + czat tekstowy poza pulami minut + przyrost pocztowy 0036 (@axui.pl)
+
+Zakres przyrostu (polecenie właściciela 2026-12-18 02:09: „wgrywaj wszędzie
+zaakceptowany motyw" — bramka deployu wspólnego UI zdjęta):
+
+1. Motyw AXUI — trzy wiążące wybory sędziego CORE z pokazu jedynego stylu
+   (~/workspace/ts-spaces/axui-jedyny-styl-pokaz-wygladu; dokument stylu:
+   ~/workspace/proactivity/STYL-AXUI-jedyny-2026-12-18.md), doimplementowane
+   minimalnie w warstwie motywu CORE (public/app.js, public/style.css,
+   regeneracja src/public-assets.ts przez scripts/build-public.mjs):
+   - linia sygnatury wariant B „Po — węzeł sprawy": pełna grubość linii
+     sygnału (2.2), wyraźny węzeł sprawy na środku przebiegu oraz etykieta
+     węzła z wartością z rekordów Mission Control (sprawy czekające na
+     decyzję) — linia nadal rysowana wyłącznie z prawdziwych danych
+     agregatu Mission Control, bez danych płaska linia i nazwany pusty stan;
+   - ceremonia startu wariant B „Rysowanie linii": czas domknięcia sygnatury
+     startowej skrócony z 3000 ms do ~900 ms (pieczęć decyzji bez zmian,
+     ceremonia nadal pomijalna i zgodna z prefers-reduced-motion);
+   - karta decyzji wariant A „Wniosek na górze": lista Potwierdzeń renderuje
+     karty decyzji z wnioskiem (tytułem akcji) na górze, rodzajem
+     i szczegółami pod nim oraz przyciskami decyzji na dole (klasa
+     .decision-card / .decision-conclusion w style.css) — zastępuje tabelę
+     decyzyjną; logika zatwierdzania/odrzucania bez zmian.
+
+2. Patch W-5 z audytu: czat tekstowy poza pulami minut — bramka minut tylko
+   dla sesji głosowych (predykat minutesGateApplies / requireTurnMinutes),
+   sesje tekstowe rozliczane jako 0 minut bez wpisów ledger, status
+   /v1/core/status pokazuje blok minutes_gate; poprawka rozbioru intencji
+   (modelParseStatus: 'ready' oraz 'unverified_live'). Testy:
+   test/text-minutes.test.ts.
+
+3. Przyrost pocztowy POCZTA-AXUI: migracja 0036_mail_identity.sql (tabela
+   ecosystem_mail_addresses) + atomowy przydział adresu
+   imienazwisko@axui.pl przy rejestracji konta ekosystemu w tym samym
+   batchu D1 co konto (src/mail-identity.ts, src/accounts.ts) — awaria
+   przydziału cofa całą rejestrację; konta sprzed migracji mają adres null.
+   Migracja zastosowana na produkcyjnej bazie D1 przy tym deployu
+   i zweryfikowana zapytaniem o tabelę.
+
+Wersja: APP_VERSION 0.34.2 (na żywo 0.34.1-wiertlo-fix) -> 0.35.0-axui.
+Bez zmian cen, pul minut i funkcji poza powyższym zakresem. Zero publikacji
+mechanizmów objętych opisami wynalazków — kod źródłowy w repozytorium
+prywatnym właściciela, powierzchnia produkcyjna bez opisów mechanizmów.
+
+Weryfikacja: typecheck czysty; pełna suita vitest (w tym launch-gate:
+serwowane pliki JS parsują się i osadzona kopia public-assets jest zgodna
+z public/); po deployu: /healthz zwraca 0.35.0-axui, serwowany /app.js
+pobrany i sprawdzony node --check, tabela ecosystem_mail_addresses obecna
+w produkcyjnej D1.
+
+================================================================
+CZĘŚĆ 2: SHIP-KASKADA (kaskada kwotowa)
+================================================================
+KASKADA KWOTOWA: wyczerpanie limitu jednej trasy nie wyłącza już pracy CORE
+
+Polecenie właściciela (2026-12-18 02:47): „Czy jesteś w stanie ustawić tak,
+żeby nie wyłączało aplikacji? Jakie API nam jeszcze zostało?" — po nocy,
+w której misja sędziego logo AXUI została odroczona (deferred_quota_exhausted),
+bo dzienna pula neuronów Workers AI się skończyła.
+
+AUDYT (stan przed zmianą, z miejscami w kodzie):
+- Płaszczyzna czatu była domknięta od wcześniej: strażnik free-quota w
+  egress.ts rzuca failover-429 PRZED siecią, a pętla CHAT_CHAIN w
+  core-models.ts przechodzi na kolejnego dostawcę; llmOptimizer pomija
+  pule na marginesie, płatny fallback jest bramkowany WYŁĄCZONY przy
+  wyczerpaniu kwoty, a drabina kończy się cache → tryb regułowy (nazwana
+  degradacja, nigdy cisza). Bez zmian.
+- Płaszczyzna misji miała trzy luki:
+  1. runModelStep (apps/cloudflare/src/models.ts) wykonywał DOKŁADNIE
+     JEDNĄ próbę wybranego modelu; plan Router v2 (plane 'mission')
+     zawierał kolejnych kandydatów Workers AI, ale nikt ich nie próbował
+     w tym samym kroku — ślad trasy (candidates_tried) zawsze zawierał
+     jeden model.
+  2. Rezerwacja neuronów szła z tieru KROKU, nie z tieru modelu —
+     wyczerpanie budżetu jednego tieru odraczało całą misję do północy
+     UTC, mimo że pozostałe tiery miały wolne neurony. To jest dokładny
+     mechanizm zdarzenia z nocy 2026-12-17/18.
+  3. classifyModelError nie znał klasy rate_limited — platformowe 429
+     lądowało w provider_error, więc nie dało się odróżnić pogody
+     kwotowej od awarii dostawcy.
+  4. Dodatkowo: odroczenie kwotowe przywracało licznik prób kroku, ale
+     NIE zwracało zużytej jednostki budżetu kroków misji
+     (consumeReservedStep bez odwrotności) — wznowiona po resecie misja
+     blokowała się na step_budget_exhausted. Odroczenie po cichu gubiło
+     misję przy pierwszym wznowieniu.
+
+ZMIANY:
+- models.ts: kaskada kwotowa na końcu runModelStep. Gdy próba wybranego
+  modelu kończy się pogodą kwotową (blocked_budget albo porażka klasy
+  rate_limited), krok próbuje kolejnych skonfigurowanych kandydatów
+  planu w tej samej misji, w kolejności planu, z filtrem zapory danych
+  (firewall_blocked) — kaskada nigdy nie wychodzi poza plan, więc nie
+  sięga tras płatnych ani tras may_train/unknown dla danych klientów.
+  Inne blokady i błędy (policy, anti-repeat, guardian, circuit,
+  provider_error) NIE kaskadują — jak dotąd obsługuje je eskalacja
+  tierów i Failure Memory w missions.ts.
+- models.ts: rezerwacja neuronów podąża za MODELEM kandydata
+  (tierForModelId) — budżet tieru modelu, który faktycznie spala
+  neurony; dla ścieżki domyślnej (model tieru kroku) zachowanie bez zmian.
+- models.ts: sonda headroom (tierBudgetHeadroom) przed próbą
+  budżetową kaskady — kandydat, którego tier nie udźwignie rezerwacji,
+  jest pomijany bez wywołania i bez wiersza ledger (nazwany w śladzie
+  jako quota_cascade_skip), więc w pełni wyczerpana pula nadal daje
+  dokładnie jeden uczciwy wiersz blocked_budget.
+- models.ts: planModelRoute dostaje wreszcie dataClass kroku (wcześniej
+  flagi zapory liczyły się dla domyślnego 'public').
+- models.ts: ślad trasy mówi prawdę — candidates_tried zawiera wszystkie
+  próbowane modele, degradacja i powody kaskady (quota_cascade) są
+  nazywane w degradation_reasons.
+- models.ts: classifyModelError rozpoznaje 429 / rate limit / quota jako
+  osobną klasę rate_limited; learning.ts: klasa dodana do ModelErrorClass.
+- models.ts: adapter testowy zna marker RATELIMIT:<modelId> (429 tylko
+  dla wskazanego modelu) — testy kaskady bez sieci.
+- missions.ts: returnConsumedStep — odroczenie kwotowe zwraca zużytą
+  jednostkę budżetu kroków (rezerwową i pulową), symetrycznie do
+  przywracanego licznika prób; wznowienie po resecie działa.
+- quota-degradation.ts: drabina degradacji uzupełniona o szczebel (a2)
+  dokumentujący kaskadę.
+
+REGUŁY TWARDE — zachowane i przetestowane: tylko darmowe trasy; płatny
+wpis rejestru nadal wyłączony, a testy dowodzą 0 płatnych zdarzeń przy
+kaskadzie i przy pełnym wyczerpaniu; dostawca may_train/unknown nigdy
+nie dostaje danych klientów (kaskada filtruje kandydatów zapory);
+podłoga Workers AI przy pełnym wyczerpaniu odpowiada nazwaną degradacją
+(odroczenie ze znacznikiem resetu / tryb regułowy czatu), nigdy ciszą.
+
+TESTY: nowy plik apps/cloudflare/test/quota-cascade.test.ts (4 testy):
+429 na podłodze → krok kończy się na kolejnym kandydacie planu w tej
+samej misji; wyczerpany budżet tieru workera → rezerwacja z tieru
+kandydata i krok żyje; zwykły błąd dostawcy nie uruchamia kaskady;
+wszystkie budżety puste → jedna odmowa, misja odroczona i WZNOWIONA po
+resecie do 'done'. Pełna suita CORE: 13 plików, 374/374 testów PASS
+(w tym 4 nowe), typecheck czysty.
+
+ZAKRES: bez pusha i bez deployu — wdrożenie na produkcję za bramką
+właściciela. Uwaga repo: ~/workspace/core nie ma lokalnego .git (dostawy
+idą mechanizmem ship/snapshot), dlatego ten opis ląduje jako plik
+SHIP-KASKADA-MSG.txt w konwencji poprzednich przyrostów, gotowy do
+użycia jako opis commita/pusha.
+
+================================================================
+CZĘŚĆ 3: SHIP-DOWODY (integracje dowodowe 0035)
+================================================================
+CORE — integracje dowodowe Tavily + Firecrawl: krok EVIDENCE misji i pakiety dowodów z cytowaniami (DOWODY)
+
+Zakres przyrostu (polecenie właściciela 2026-12-16 „dodać API w workflow
+CORE"; zastosowanie na drzewo główne po aktywacji Karty Wolnej Ręki
+2026-12-16, gdy przyczyna wstrzymania — prace 0.34.0 w tym samym drzewie —
+już zniknęła, a audyt potwierdził 0.34.1 na żywo):
+
+1. Rejestr integracji — migracja 0035_evidence_integrations.sql dokłada dwa
+   presety CF-12: evidence_tavily (narzędzie evidence_search, POST
+   https://api.tavily.com/search) i evidence_firecrawl (narzędzie
+   evidence_extract, POST https://api.firecrawl.dev/v2/scrape — wyłącznie
+   v2, bo v1 zwraca HTTP 410). Endpointy są stałe, więc szablon niesie je w
+   config_json, a aktywacja (src/presets.ts) bierze endpoint z config, gdy
+   właściciel nie poda własnego — właściciel podaje tylko NAZWĘ sekretu.
+   Żadnych nowych bytów ani nowych ścieżek sieciowych: wywołania idą
+   istniejącą bramką egress (audyt przed połączeniem, Bearer z nazwanego
+   sekretu Workera, breaker CF-27 per integracja), a odpowiedzi są
+   kształtowane w executorze (src/core.ts + kształtowanie w
+   src/presets.ts) do formy cytowań w księdze core_tool_calls.
+
+2. Krok misji EVIDENCE — nowy wbudowany krok w silniku (src/missions.ts) +
+   moduł src/evidence.ts (gatherEvidence): zapytanie → wyniki Tavily →
+   opcjonalna ekstrakcja Firecrawl dla top źródeł → pakiet dowodów z
+   cytowaniami [n] tytuł — URL jako output kroku (VERIFY liczy go jako
+   dowód typu source, REPORT i kroki modelowe czytają go jako kontekst).
+   Szablon misji evidence-brief v1 (plan → evidence → verify → report)
+   dołożony w tej samej migracji. Zadania Brain korzystają z tych samych
+   integracji przez istniejący mechanizm function-calling.
+
+3. Degradacja uczciwa: brak integracji / aktywacja bez sekretu / brak
+   sekretu Workera / otwarty breaker / wyczerpany limit → pakiet z
+   degraded: true i nazwaną listą missing/errors; misja idzie dalej bez
+   źródeł, nic nie jest fabrykowane, błąd dostawcy nigdy nie zabija
+   zadania.
+
+4. Limity i bezpieczeństwo: kapy free tierów (Tavily 1 000 kredytów/mies.
+   — basic 1, advanced 2; Firecrawl 1 000/mies. — 1 za scrape) liczone
+   deterministycznie z księgi core_tool_calls, kap z config preseta;
+   przekroczenie = pominięcie wywołania i degradacja
+   free_quota_exhausted. Strażnik zapytań screenEvidenceQuery: Tavily
+   przechowuje zapytania i może na nich trenować, więc zapytanie z
+   wzorcem e-maila albo ciągiem 9+ cyfr (PESEL/telefon) jest blokowane, a
+   jego treść nigdy nie trafia do żadnego outputu. Kluczy z sejfu Muse
+   nie użyto — Worker ich nie widzi.
+
+Weryfikacja: nowe test/evidence.test.ts (lokalny serwer fixture HTTP,
+prawdziwe D1 z Miniflare, wszystkie migracje) — presety i szablon,
+unconfigured bez nazwy sekretu, degradacja bez sekretu Workera, pakiet z
+cytowaniami i ekstrakcją, strażnik danych osobowych, kap kredytów,
+breaker po 5× HTTP 500, misja evidence-brief done w obu wariantach.
+Pełna suita i typecheck przed shipem; po deployu weryfikacja na żywo:
+healthz oraz presety evidence_* widoczne jako unconfigured.
+
+Ograniczenia uczciwie: aktywacja wymaga sekretów Workera TAVILY_API_KEY
+i FIRECRAWL_API_KEY, które właściciel wklei w panelu Cloudflare podczas
+sesji dostępu (sejf Muse jest jednokierunkowy) — do tego czasu
+integracje zgłaszają się jako unconfigured, a kroki EVIDENCE degradują
+się uczciwie, bez udawanych wyników. Historia przyrostu: zbudowany i
+przetestowany w kopii roboczej core-dowody-work (suita kopii 351/351),
+zastosowany jako zweryfikowany patch po zwolnieniu drzewa głównego.
