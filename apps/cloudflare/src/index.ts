@@ -123,7 +123,7 @@ import { enrollVoiceProfile, getVoiceProfile, recognizeSpeaker, voiceProfileDto 
 import { closeIncident, createIncident, qualityReport, runRegressionSet } from './incidents.js';
 import { calibrationReport, killSwitchEngaged, recordResolution, setKillSwitch, validateClaims, type ClaimInput } from './reliability.js';
 import { setZadarmaCredentials, clearZadarmaCredentials, zadarmaCredentialStatus } from './vault.js';
-import { optimizerAdminView } from './llm-optimizer.js';
+import { billingUnavailableProviders, optimizerAdminView } from './llm-optimizer.js';
 import { planMission, promoteVariant, strategiesAdminView, wakeDeferredMissions } from './strategies.js';
 import { refreshPoolForecasts } from './forecast.js';
 import { CHAT_CHAIN, chatProviderStatus, runVisionTurn, visionConfigured, visionProviderStatus } from './core-models.js';
@@ -1469,12 +1469,23 @@ async function handleFetch(req: Request, env: Env, ctx?: ExecutionContext): Prom
       // transitions. This is the surface apps poll to decide
       // between full work, degraded work and local/manual mode.
       const modeInfo = await currentBrainMode(db, env, key.organizationId, 'status');
+      // NAPRAWA 0.38.0: nazwana degradacja billingowa — dostawca
+      // z potwierdzonym HTTP 402 (konto nie serwuje) jest
+      // pomijany w drabinie czatu; status nazywa to wprost
+      // (degradation: 'billing_unavailable', skipped: true)
+      // zamiast udawać trasę gotową. Trasa zostaje w rejestrze.
+      const billingSkipped = await billingUnavailableProviders(db, key.organizationId).catch(() => [] as string[]);
       return json({
         product: 'CORE',
         contract: CORE_CONTRACT,
         version: env.APP_VERSION ?? 'unknown',
         session_engine: coreEngine(),
-        providers: chatProviderStatus(env),
+        providers: chatProviderStatus(env).map((p) =>
+          billingSkipped.includes(p.provider)
+            ? { ...p, degradation: 'billing_unavailable', skipped: true }
+            : { ...p, degradation: null, skipped: false },
+        ),
+        chat_degradations: billingSkipped.map((provider) => ({ provider, degradation: 'billing_unavailable' })),
         failsafe: {
           brain_mode: modeInfo.mode,
           brain: modeInfo,

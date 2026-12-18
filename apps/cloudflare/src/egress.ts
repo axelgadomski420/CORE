@@ -1211,7 +1211,20 @@ export async function callChatCompletion(
       latencyMs: Date.now() - started,
     });
     if (!res.ok) {
-      throw new ChatProviderError('http_error', `${request.providerId} returned HTTP ${res.status}`, res.status, res.status === 429 || res.status >= 500);
+      // NAPRAWA 0.38.0 (pomiar 0.37.0-ekonomia): KAŻDY błąd HTTP
+      // dostawcy — także 402 płatniczy i inne 4xx — jest
+      // failover=true. Wcześniej failover obejmował tylko 429/5xx,
+      // więc 402 z primary (Mistral z kontem 0 €) kończył turę
+      // czatu błędem 502 zamiast przejść w TEJ SAMEJ turze na
+      // kolejną skonfigurowaną trasę (podłoga Workers AI). Błąd
+      // HTTP dostawcy mówi o STANIE DOSTAWCY (billing, odmowa,
+      // limit), nie o naszym żądaniu — inne trasy mają własne
+      // konta i limity, więc drabina idzie dalej; dopiero
+      // wyczerpanie całej drabiny kończy turę (szczeble
+      // cache/rules w runChatTurn). Błędy LOKALNE bramki
+      // (destination/payload/policy denied) zostają bez zmian —
+      // one nazywają naszą konfigurację, nie dostawcę.
+      throw new ChatProviderError('http_error', `${request.providerId} returned HTTP ${res.status}`, res.status, true);
     }
     let json: {
       choices?: { message?: { content?: string; tool_calls?: { id?: string; function?: { name?: string; arguments?: string } }[] } }[];

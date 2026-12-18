@@ -13,7 +13,7 @@ import { checkGuardians } from './error-once.js';
 import { checkModelAntiRepeat, recordModelFailure, type ModelErrorClass } from './learning.js';
 import { planModelRoute, type ModelRoutePlan, type ModelTaskType } from './model-collective.js';
 import { beginRun, guardRunStep, recordUsage, settleRunStep, MISSION_MAX_STEPS_PER_RUN } from './llm-optimizer.js';
-import { classifyTaskWeight, detectOutputShape, outputBudgetFor, type OutputShape, type TaskWeightClass } from './token-economy.js';
+import { budgetForServingModel, classifyTaskWeight, detectOutputShape, outputBudgetFor, type OutputShape, type TaskWeightClass } from './token-economy.js';
 import { breakerFailure, breakerGate, breakerSuccess, failsafeEnabled } from './failsafe.js';
 
 /**
@@ -822,7 +822,17 @@ export async function runModelStep(
   // per (provider, model): a policy denial or an anti-repeat
   // block names THIS model in the ledger and the result, exactly
   // as CF-7 recorded it.
-  const attemptModel = async (modelId: string): Promise<ModelStepResult> => {
+  // NAPRAWA 0.38.0: budżet faktycznie użyty w ostatniej próbie
+  // (po podłodze rozumowania / podniesieniu po pustce) — wynik
+  // kroku raportuje tę liczbę, nie surowy budżet planu.
+  let lastAttemptBudget = effectiveMaxOutput;
+  const attemptModel = async (modelId: string, maxOutputTokensOverride?: number): Promise<ModelStepResult> => {
+    // Podłoga modelu rozumującego liczona per MODEL PRÓBY:
+    // model rozumujący (Qwen3/gpt-oss/QwQ/R1) zjada budżet
+    // rozumowaniem — przy budżecie klasy lekkiej (256) zwracał
+    // pusty tekst (pomiar 0.37.0). Patrz budgetForServingModel.
+    const attemptBudget = maxOutputTokensOverride ?? budgetForServingModel(effectiveMaxOutput, modelId, outputShape);
+    lastAttemptBudget = attemptBudget;
     const adapter: ModelAdapter =
       track === 'workers-ai'
         ? testMode
@@ -1001,7 +1011,7 @@ export async function runModelStep(
       organizationId: input.organizationId,
       missionId: input.missionId,
       stepId: input.stepId,
-      maxOutputTokens: effectiveMaxOutput,
+      maxOutputTokens: attemptBudget,
     });
     if (sourceTier) await settleNeurons(db, sourceTier, reserveCap, response.usage.neurons);
     await ledger({
@@ -1182,6 +1192,29 @@ export async function runModelStep(
     }
   }
 
+  // NAPRAWA 0.38.0 — ratunek po PUSTCE na modelu docelowym:
+  // krok misji (z typem zadania; wiertło kalibracyjne jest z
+  // tego wyłączone jak z democji — mierzy nazwany model, a
+  // puste ukończenie jest dla niego wynikiem platformowym),
+  // który zakończył się pustym/whitespace-only tekstem, jest
+  // ponawiany JEDEN raz w tym samym kroku z PODNIESIONYM
+  // budżetem wyjścia (×4, sufit 2048, nie mniej niż podłoga
+  // modelu rozumującego). Pustka nie jest błędem dostawcy —
+  // nie tworzy wiersza Failure Memory; to budżet zjadł
+  // odpowiedź. Gdy także ponowienie wraca puste, krok zwraca
+  // pustkę UCZCIWIE (weryfikator w missions.ts odrzuca ją
+  // werdyktem fail i eskaluje producenta — pustka nigdy nie
+  // dostaje „pass").
+  if (input.taskType && result.status === 'completed' && !(result.text ?? '').trim()) {
+    const servedModel = result.model ?? selectedModelId;
+    const raisedBudget = Math.min(2048, Math.max(lastAttemptBudget * 4, budgetForServingModel(effectiveMaxOutput, servedModel, outputShape)));
+    cascadeReasons.push(
+      `empty_output_retry: model ${servedModel} ukończył krok PUSTYM tekstem przy budżecie ${lastAttemptBudget} tok. — ponowienie w tym samym kroku z budżetem ${raisedBudget} tok.`,
+    );
+    result = await attemptModel(servedModel, raisedBudget);
+    triedModels.push(servedModel);
+  }
+
   // The route trace rides the result (and the step output, on
   // completion) so the audit shows which models the step actually
   // tried, which one served, and whether the route was degraded
@@ -1192,7 +1225,7 @@ export async function runModelStep(
     if (result.status === 'completed' && result.output) result.output = { ...result.output, route };
   }
   if (input.taskType || input.maxOutputTokens !== undefined || input.outputShape !== undefined) {
-    result.economy = { weight_class: weightClass, output_budget: effectiveMaxOutput, demoted_from: economyDemotedFrom };
+    result.economy = { weight_class: weightClass, output_budget: lastAttemptBudget, demoted_from: economyDemotedFrom };
     if (result.status === 'completed' && result.output) result.output = { ...result.output, economy: result.economy };
   }
   return result;

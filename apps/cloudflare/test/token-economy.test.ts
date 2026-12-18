@@ -312,7 +312,11 @@ describe('token-economy: płaszczyzna misji (democja lekkiej klasy + eskalacja)'
     });
     expect(result.status).toBe('completed');
     expect(result.model).toBe(WORKER_MODEL);
-    expect(result.economy).toEqual({ weight_class: 'light', output_budget: 256, demoted_from: COORDINATOR_MODEL });
+    // NAPRAWA 0.38.0: model workera (Qwen3) jest modelem
+    // ROZUMUJĄCYM — budżet klasy lekkiej (256) podnosi podłoga
+    // rozumowania do 1024, bo przy 256 model zwracał pusty
+    // tekst (budżet zjadało rozumowanie; pomiar 0.37.0).
+    expect(result.economy).toEqual({ weight_class: 'light', output_budget: 1024, demoted_from: COORDINATOR_MODEL });
     expect(result.route?.degradation_reasons.some((r) => r.startsWith('token_economy:'))).toBe(true);
   });
 
@@ -405,7 +409,7 @@ describe('token-economy: płaszczyzna misji (democja lekkiej klasy + eskalacja)'
     expect(result.economy).toBeUndefined();
   });
 
-  it('weryfikacja jest wyłączona z democji (producent ≠ weryfikator), a jej budżet wyjścia to 24 tokeny', async () => {
+  it('weryfikacja jest wyłączona z democji (producent ≠ weryfikator); jej budżet to 24 tokeny planu, podniesione podłogą rozumowania weryfikatora (gpt-oss) do 256', async () => {
     const result = await runModelStep(db, testModelEnv, {
       organizationId: 'org-te-verify',
       missionId: 'mission-te-verify',
@@ -423,7 +427,7 @@ describe('token-economy: płaszczyzna misji (democja lekkiej klasy + eskalacja)'
     // Jak w teście CF-26: weryfikatora wybiera Router v2 (kolejny
     // po producencie), nie ekonomia — tu: model koordynatora.
     expect(result.model).toBe(COORDINATOR_MODEL);
-    expect(result.economy?.output_budget).toBe(24);
+    expect(result.economy?.output_budget).toBe(256);
     expect(result.economy?.demoted_from).toBeNull();
   });
 });

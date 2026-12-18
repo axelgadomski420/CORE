@@ -671,6 +671,24 @@ function buildModelPrompt(step: MissionStepRow, ctx: StepExecutionContext): stri
 }
 
 /**
+ * NAPRAWA 0.38.0 (pomiar 0.37.0-ekonomia): reguła werdyktu
+ * weryfikacji, czysta i testowalna. „Pass" wymaga DWÓCH rzeczy:
+ * (1) tekst producenta NIE jest pusty (pusty / whitespace-only
+ * wynik kroku to fail z definicji — pomiar pokazał lekkie kroki
+ * zwracające pustkę przy budżecie 256, którym stary werdykt
+ * dawał „pass", bo pustka niczemu nie zaprzecza); (2) tekst
+ * weryfikatora zawiera JAWNE VERDICT:PASS i nie zawiera
+ * VERDICT:FAIL — pusty albo niejednoznaczny werdykt modelu
+ * (np. budżet zjedzony rozumowaniem) NIE jest zgodą.
+ */
+export function verdictForVerification(producerText: string, verifierText: string | null): 'pass' | 'fail' {
+  if (producerText.trim().length === 0) return 'fail';
+  if (verifierText === null) return 'fail';
+  if (verifierText.includes('VERDICT:FAIL')) return 'fail';
+  return verifierText.includes('VERDICT:PASS') ? 'pass' : 'fail';
+}
+
+/**
  * A model step (design §4.7): the step's agent must hold the `model`
  * tool in its contract; the call goes through every gate in
  * src/models.ts (configuration, anti-repeat, policy, neuron budget).
@@ -824,12 +842,68 @@ async function executeModelStep(
   // Producer != verifier (design §4.7).
   if ((input['verify'] === true || directive?.force_verify === true) && typeof result.text === 'string') {
     const verifierTier = escalateTier(tier);
-    if (verifierTier === null) {
+    // NAPRAWA 0.38.0: pustka producenta jest odrzucana
+    // DETERMINISTYCZNIE, przed jakimkolwiek wywołaniem
+    // weryfikatora (po co płacić neuronami za ocenę niczego) —
+    // werdykt fail i ta sama ścieżka eskalacji producenta, co
+    // przy odrzuceniu modelowym. Patrz verdictForVerification.
+    const producerEmpty = result.text.trim().length === 0;
+    const rejectAndEscalate = async (verificationRecord: Record<string, unknown>, failureMessage: string): Promise<void> => {
+      output['verification'] = verificationRecord;
+      await recordModelFailure(db, {
+        organizationId: mission.organization_id,
+        agentId: step.agent_id,
+        provider: result.provider ?? track,
+        model: result.model ?? '',
+        tier,
+        errorClass: 'validation_rejected',
+        errorMessage: failureMessage,
+        missionId: mission.id,
+      }).catch(() => undefined);
+      if (verifierTier === null) return;
+      // Escalate the producer once and keep the escalated output.
+      const retry = await runModelStep(db, env, {
+        organizationId: mission.organization_id,
+        missionId: mission.id,
+        stepId: step.id,
+        agentId: step.agent_id,
+        tier: verifierTier,
+        prompt,
+        dataClass,
+        track,
+        personLinked,
+        taskType: 'mission',
+        // EKONOMIA TOKENÓW: the post-rejection retry exists
+        // BECAUSE the smaller output was judged insufficient
+        // — it is never demoted back to the small model.
+        economyEscalation: true,
+        ...(outputShape ? { outputShape } : {}),
+      });
+      if (retry.status === 'completed') {
+        Object.assign(output, retry.output ?? {}, { tier: verifierTier, escalated_after_rejection: true });
+        // Pustka po eskalacji jest NAZWANA w wyniku kroku —
+        // nigdy nie przechodzi po cichu jako zwykły wynik.
+        if (typeof retry.text === 'string' && retry.text.trim().length === 0) {
+          output['empty_output_after_escalation'] = true;
+        }
+      }
+    };
+    if (producerEmpty) {
+      await rejectAndEscalate(
+        {
+          method: 'deterministic',
+          ...(verifierTier ? { verifier_tier: verifierTier } : {}),
+          verdict: 'fail',
+          note: 'empty producer output (empty/whitespace-only text) is rejected by rule — an empty result is not a result (naprawa 0.38.0, pomiar 0.37.0)',
+        },
+        `verification rejected the output: producer returned empty text (model ${result.model ?? ''})`,
+      );
+    } else if (verifierTier === null) {
       // Named ceiling (monolith parity): coordinator output has no
       // higher model tier — the deterministic module is the verifier.
       output['verification'] = {
         method: 'deterministic',
-        verdict: result.text.length > 0 ? 'pass' : 'fail',
+        verdict: verdictForVerification(result.text, 'VERDICT:PASS'),
         note: 'no higher model tier exists above the coordinator; deterministic checks are the verifier (named ceiling)',
       };
     } else {
@@ -850,45 +924,27 @@ async function executeModelStep(
         producerModel: { provider: result.provider ?? track, model: result.model ?? '' },
       });
       if (verification.status === 'completed') {
-        const verdict = (verification.text ?? '').includes('VERDICT:FAIL') ? 'fail' : 'pass';
-        output['verification'] = {
-          method: 'model',
-          verifier_tier: verifierTier,
-          verifier_model: verification.model,
-          verdict,
-        };
+        // NAPRAWA 0.38.0: „pass" tylko przy JAWNYM VERDICT:PASS —
+        // pusty/niejednoznaczny tekst weryfikatora to fail, nie
+        // milcząca zgoda (verdictForVerification).
+        const verdict = verdictForVerification(result.text, verification.text ?? '');
         if (verdict === 'fail') {
-          await recordModelFailure(db, {
-            organizationId: mission.organization_id,
-            agentId: step.agent_id,
-            provider: result.provider ?? track,
-            model: result.model ?? '',
-            tier,
-            errorClass: 'validation_rejected',
-            errorMessage: `verification by ${verifierTier} model ${verification.model ?? ''} rejected the output`,
-            missionId: mission.id,
-          }).catch(() => undefined);
-          // Escalate the producer once and keep the escalated output.
-          const retry = await runModelStep(db, env, {
-            organizationId: mission.organization_id,
-            missionId: mission.id,
-            stepId: step.id,
-            agentId: step.agent_id,
-            tier: verifierTier,
-            prompt,
-            dataClass,
-            track,
-            personLinked,
-            taskType: 'mission',
-            // EKONOMIA TOKENÓW: the post-rejection retry exists
-            // BECAUSE the smaller output was judged insufficient
-            // — it is never demoted back to the small model.
-            economyEscalation: true,
-            ...(outputShape ? { outputShape } : {}),
-          });
-          if (retry.status === 'completed') {
-            Object.assign(output, retry.output ?? {}, { tier: verifierTier, escalated_after_rejection: true });
-          }
+          await rejectAndEscalate(
+            {
+              method: 'model',
+              verifier_tier: verifierTier,
+              verifier_model: verification.model,
+              verdict,
+            },
+            `verification by ${verifierTier} model ${verification.model ?? ''} rejected the output`,
+          );
+        } else {
+          output['verification'] = {
+            method: 'model',
+            verifier_tier: verifierTier,
+            verifier_model: verification.model,
+            verdict,
+          };
         }
       } else {
         output['verification'] = {

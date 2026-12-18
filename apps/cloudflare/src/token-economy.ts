@@ -172,6 +172,44 @@ export function outputBudgetFor(input: {
   return budget;
 }
 
+// ------------------------------------------------------------ reasoning floor
+/**
+ * NAPRAWA 0.38.0 (pomiar 0.37.0-ekonomia): modele ROZUMUJĄCE
+ * (reasoning) wydają tokeny rozumowania z TEGO SAMEGO budżetu
+ * wyjścia co widoczną odpowiedź. Lekki krok przy budżecie 256
+ * na modelu rozumującym (podłoga Workers AI to Qwen3) zwracał
+ * PUSTY tekst: cały budżet zjadało rozumowanie, a widoczna
+ * odpowiedź nie zdążyła powstać — oszczędność klasy lekkiej
+ * była kosztem wyniku. Podłoga budżetu dla modelu rozumującego:
+ * werdykt 256 (krótkie rozumowanie + sam werdykt), pozostałe
+ * kształty 1024. Sufit, nie cel: dostawca rozlicza tylko to,
+ * co model faktycznie wyemituje, więc podłoga kosztuje neurony
+ * wyłącznie wtedy, gdy model realnie potrzebuje miejsca —
+ * dokładnie wtedy, gdy bez niej odpowiedź byłaby pusta.
+ * Lista wzorców jest konserwatywna i nazwana: rodziny, których
+ * rozumowanie jest udokumentowane w rejestrze kolektywu
+ * (Qwen3/QwQ, gpt-oss, DeepSeek-R1, modele z '-reasoning' /
+ * 'thinking' w identyfikatorze).
+ */
+export const REASONING_MODEL_PATTERN = /qwen3|qwq|gpt-oss|deepseek-r1|-reasoning|thinking/i;
+
+export function isReasoningModel(modelId: string): boolean {
+  return REASONING_MODEL_PATTERN.test(modelId);
+}
+
+export function reasoningOutputFloor(shape: OutputShape): number {
+  return shape === 'verdict' ? 256 : 1024;
+}
+
+/** The effective output budget for a call served by `modelId`:
+ * the shape/class budget, raised to the reasoning floor when
+ * the serving model reasons. Non-reasoning models keep the
+ * budget untouched (their savings are real). */
+export function budgetForServingModel(budget: number, modelId: string, shape: OutputShape): number {
+  if (!isReasoningModel(modelId)) return budget;
+  return Math.max(budget, reasoningOutputFloor(shape));
+}
+
 // ------------------------------------------------------------ history trimming
 /** Per-class conversation-history budgets (estimated tokens) for
  * the chat plane. The system prefix is NOT counted against them

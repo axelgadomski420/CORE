@@ -49,6 +49,43 @@ export interface LlmModelEntry {
 
 export const POOL_MARGIN = 0.9; // free pools are treated as spent at 90%
 export const COOLDOWN_MS = 5 * 60_000; // circuit breaker: after a streak of >=2 infrastructure errors, a model rests 5 minutes (a lone 429 is rate-limit weather, not an outage)
+/** NAPRAWA 0.38.0 (pomiar 0.37.0-ekonomia): okno stanu
+ * billingowego. Potwierdzony HTTP 402 (konto bez środków —
+ * dostawca NIE serwuje) nie jest pogodą limitową ani awarią
+ * infrastruktury: to STAN KONTA, który sam się nie zmieni.
+ * Dostawca, którego NAJNOWSZE zdarzenie w telemetrii (okno
+ * 24 h) to błąd 402, jest POMIJANY w drabinie czatu z nazwaną
+ * degradacją 'billing_unavailable' — bez cichych prób
+ * kończących się 402. Po oknie drabina robi JEDNĄ próbę
+ * kontrolną: sukces (najnowsze zdarzenie ok/fallback) zdejmuje
+ * stan, kolejny 402 go odnawia. Trasa NIE jest usuwana z
+ * rejestru — zmienia się tylko jej udział w drabinie. */
+export const BILLING_UNAVAILABLE_LOOKBACK_MS = 24 * 60 * 60_000;
+
+/** Providers whose account is in a confirmed billing-unavailable
+ * state: the provider's LATEST usage event inside the lookback
+ * window is an HTTP 402 error. Any later success clears the
+ * state (the latest event wins — the account demonstrably
+ * served again). Derived purely from llm_usage_events, so the
+ * state is evidence, not configuration. */
+export async function billingUnavailableProviders(db: D1Database, organizationId: string): Promise<string[]> {
+  const since = new Date(Date.now() - BILLING_UNAVAILABLE_LOOKBACK_MS).toISOString();
+  const { results } = await db
+    .prepare(
+      `SELECT provider, status, http_status, ts FROM llm_usage_events
+        WHERE organization_id = ? AND ts >= ? ORDER BY ts ASC`,
+    )
+    .bind(organizationId, since)
+    .all<{ provider: string; status: string; http_status: number | null; ts: string }>()
+    .catch(() => ({ results: [] as { provider: string; status: string; http_status: number | null; ts: string }[] }));
+  const latest = new Map<string, { status: string; http_status: number | null }>();
+  for (const ev of results) latest.set(ev.provider, { status: ev.status, http_status: ev.http_status });
+  const out: string[] = [];
+  for (const [provider, ev] of latest) {
+    if (ev.status === 'error' && ev.http_status === 402) out.push(provider);
+  }
+  return out.sort();
+}
 export const CHAT_MAX_STEPS_PER_RUN = 12; // provider attempts per CORE turn
 export const MISSION_MAX_STEPS_PER_RUN = 60; // model steps per mission
 
@@ -421,6 +458,17 @@ export async function planChatRoute(db: D1Database, organizationId: string, env:
     if (!pool.entry.chatPrimary || pool.entry.billingType !== 'free') continue;
     if (pool.status === 'cooldown') skip.set(pool.entry.provider, 'cooldown');
     else if (pool.pctUsed !== null && pool.pctUsed >= POOL_MARGIN) skip.set(pool.entry.provider, 'pool_margin');
+  }
+  // NAPRAWA 0.38.0: potwierdzony stan billingowy (ostatnie
+  // zdarzenie = HTTP 402) POMIJA trasę w drabinie z nazwaną
+  // degradacją 'billing_unavailable' — powód billingowy
+  // NADPISUJE cooldown/margines, bo jest bardziej konkretny:
+  // konto nie serwuje, dopóki jego stan się nie zmieni (patrz
+  // billingUnavailableProviders wyżej). Dotyczy każdego
+  // dostawcy drabiny, nie tylko Mistrala — 402 jest faktem
+  // o koncie, nie o nazwie firmy.
+  for (const provider of await billingUnavailableProviders(db, organizationId).catch(() => [] as string[])) {
+    skip.set(provider, 'billing_unavailable');
   }
   const month = nowIso().slice(0, 7);
   const day = nowIso().slice(0, 10);
