@@ -139,8 +139,9 @@ def gh_push(delta, message):
 
 
 # ---------- Cloudflare deploy przez cf_deploy.call ----------
-def apply_migration_0040():
-    sql = open(os.path.join(CF_DIR, "migrations/0040_tool_registry.sql")).read()
+def apply_migration_0041():
+    # 0040 jest już na produkcji od shipu 0.51 (runda 1); tu tylko 0041.
+    sql = open(os.path.join(CF_DIR, "migrations/0041_capability_gaps.sql")).read()
     # zdejmij komentarze liniowe, podziel na polecenia
     lines = [ln for ln in sql.splitlines() if not ln.strip().startswith("--")]
     stmts = [s.strip() for s in "\n".join(lines).split(";") if s.strip()]
@@ -148,7 +149,7 @@ def apply_migration_0040():
         status, data = cf_deploy.d1(DB, st)
         if status != 200 or not data.get("success"):
             raise RuntimeError(f"migration stmt failed HTTP {status}: {json.dumps(data.get('errors'))[:300]} :: {st[:80]}")
-    log("migration", f"0040 applied: {len(stmts)} statements")
+    log("migration", f"0041 applied: {len(stmts)} statements")
 
 
 def deploy_bundle(bundle_path, version):
@@ -272,7 +273,7 @@ def main():
     deploy_res = None
     if not a.skip_deploy:
         t = time.time()
-        apply_migration_0040()
+        apply_migration_0041()
         deploy_res = deploy_bundle(bundle_path, version)
         timings["deploy"] = round(time.time() - t, 1)
         log("deploy", f"result keys: {list(deploy_res.keys())}")
@@ -310,6 +311,20 @@ def main():
         code2, body2 = http_get(f"{LIVE}/v1/core/tools")
         vres["tools_noauth_http"] = code2
         log("verify", f"/v1/core/tools bez klucza HTTP {code2} (oczekiwane 401/403)")
+        # rejestr braków 0.52: lista ze scope core:read (klucz ma core:read+write)
+        codeg, bodyg = http_get(f"{LIVE}/v1/core/capability-gaps", headers=[f"Authorization: Bearer {key}"])
+        gaps = json.loads(bodyg)
+        gitems = gaps.get("gaps") or gaps.get("items") or gaps.get("capability_gaps") or []
+        vres["gaps_http"] = codeg
+        vres["gaps_count"] = len(gitems) if isinstance(gitems, list) else None
+        log("verify", f"/v1/core/capability-gaps HTTP {codeg} count={vres['gaps_count']}")
+        if codeg != 200:
+            raise RuntimeError(f"verify: capability-gaps HTTP {codeg}: {bodyg[:300]}")
+        codeg2, _ = http_get(f"{LIVE}/v1/core/capability-gaps")
+        vres["gaps_noauth_http"] = codeg2
+        log("verify", f"/v1/core/capability-gaps bez klucza HTTP {codeg2} (oczekiwane 401)")
+        if codeg2 != 401:
+            raise RuntimeError(f"verify: capability-gaps bez klucza = {codeg2}, oczekiwane 401")
         # serwowany app.js parsuje się
         code3, appjs = http_get("https://core.axui.pl/app.js")
         open("/tmp/core-app-served.js", "w").write(appjs)

@@ -1,5 +1,6 @@
 import { newId, nowIso } from './db.js';
 import { validateAgainstSchema } from './core.js';
+import { recordCapabilityGap, shapeFromArgs } from './capability-gaps.js';
 
 /**
  * E1 — REJESTR NARZĘDZI v1 (projekt środowiska CORE po bramce
@@ -469,6 +470,25 @@ export async function dispatchToolCall(
   }
   if (!scopesSatisfy(presented, tool.required_scope)) {
     await logToolRejection(db, { organizationId: input.organizationId, toolName: tool.name, requiredScope: tool.required_scope, presentedScopes: presented, reason: 'missing_scope', actorId: input.actorId, sessionId: input.sessionId });
+    // SKOK 1 (rejestr braków, src/capability-gaps.ts): to samo
+    // zdarzenie odrzucenia scope zasila rejestr braków —
+    // propozycja niesie kontrakt ISTNIEJĄCEGO narzędzia (pełny
+    // schemat wejścia/wyjścia z wpisu rejestru) i kształt
+    // argumentów odrzuconego wywołania, bez ich wartości.
+    // Odrzucenie mogło znaczyć „scope za wąski" albo „narzędzie
+    // powinno istnieć w wariancie dla tego wywołującego" —
+    // rozstrzyga właściciel, rejestr tylko liczy. Awaria zapisu
+    // braku nigdy nie zmienia wyniku bramki.
+    await recordCapabilityGap(db, {
+      organizationId: input.organizationId,
+      source: 'scope_rejection',
+      proposedName: tool.name,
+      shape: shapeFromArgs(input.args),
+      proposedInputSchema: JSON.parse(tool.input_schema_json) as Record<string, unknown>,
+      proposedOutputSchema: JSON.parse(tool.output_schema_json) as Record<string, unknown>,
+      actorId: input.actorId,
+      sessionId: input.sessionId,
+    }).catch(() => undefined);
     return { ok: false, status: 'missing_scope', content: `Tool '${tool.name}' requires scope '${tool.required_scope}', which the caller does not carry; the call was rejected and the rejection was logged.`, fillerPhrase: null };
   }
   if (tool.daily_call_limit !== null) {

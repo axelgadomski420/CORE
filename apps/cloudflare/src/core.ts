@@ -9,6 +9,7 @@ import { assembleContextPack } from './context.js';
 import type { ChatToolCall, ChatToolDef } from './egress.js';
 import { applyFieldMapping, parseIcsEvents, shapeFirecrawlScrapeResult, shapeTavilySearchResult } from './presets.js';
 import { dispatchToolCall, listTools, resolveTool, syncIntegrationTools, type ToolRegistryRow } from './tool-registry.js';
+import { recordCapabilityGap, shapeFromArgs } from './capability-gaps.js';
 import type { BrainApplicationRow } from './people.js';
 
 /**
@@ -1170,6 +1171,22 @@ export async function executeCoreToolCall(
     }
     const integration = await findIntegrationForApp(db, input.organizationId, input.applicationId, input.call.name);
     if (!integration) {
+      // SKOK 1 (rejestr braków, src/capability-gaps.ts): żądanie
+      // narzędzia, którego system nie ma, NIE znika już bez
+      // śladu — staje się propozycją nowej zdolności z kształtem
+      // argumentów (nazwy kluczy + typy, zero wartości) i licznikiem
+      // wystąpień. Wewnętrzne narzędzie statusu jest wyłączone:
+      // jego brak wpisu to stan sprzed migracji, nie brak zdolności.
+      if (input.call.name !== CORE_INTERNAL_TOOL_STATUS) {
+        await recordCapabilityGap(db, {
+          organizationId: input.organizationId,
+          source: 'missing_tool',
+          proposedName: input.call.name,
+          shape: shapeFromArgs(args),
+          actorId: input.actorId,
+          sessionId: input.sessionId,
+        }).catch(() => undefined);
+      }
       return { content: `Tool '${input.call.name}' is not registered for this application in this organization; it was not executed.`, status: 'not_registered', fillerPhrase: null };
     }
     return invokeIntegrationAsToolResult(env, input, integration, args);
@@ -1197,6 +1214,18 @@ export async function executeCoreToolCall(
           (tool.handler_ref ? await loadIntegration(db, input.organizationId, tool.handler_ref).catch(() => null) : null) ??
           (await findIntegrationForApp(db, input.organizationId, input.applicationId, tool.name));
         if (!integration) {
+          // SKOK 1: wpis rejestru istnieje (np. preset globalny),
+          // ale organizacja nie ma za nim żadnej integracji —
+          // zdolność jest nazwana, lecz niedostarczona. Ten sam
+          // rejestr braków, to samo źródło 'missing_tool'.
+          await recordCapabilityGap(db, {
+            organizationId: input.organizationId,
+            source: 'missing_tool',
+            proposedName: tool.name,
+            shape: shapeFromArgs(handlerArgs),
+            actorId: input.actorId,
+            sessionId: input.sessionId,
+          }).catch(() => undefined);
           return { content: `Tool '${tool.name}' is not registered for this application in this organization; it was not executed.`, status: 'not_registered', fillerPhrase: null };
         }
         return invokeIntegrationAsToolResult(env, input, integration, handlerArgs);

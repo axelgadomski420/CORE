@@ -6,6 +6,7 @@ import { forecastPoolSkips } from './forecast.js';
 import { quotaExhaustion } from './quota-degradation.js';
 import { modelCalibrationCapital, recordModelForecast, settleModelForecast } from './model-collective.js';
 import { estimateTextTokens, LIGHT_INPUT_MAX_TOKENS, type TaskWeightClass } from './token-economy.js';
+import { recordCapabilityGap } from './capability-gaps.js';
 import type { Env } from './providers.js';
 
 /**
@@ -880,6 +881,41 @@ export async function settleScenario(
     entityId: row.id,
     metadata: { title: row.title, outcome: input.outcome, brier_score: brier, detector_missed: detectorMissed, generator: `${row.generator_provider}/${row.generator_model}` },
   }).catch(() => undefined);
+  if (detectorMissed) {
+    // SKOK 1 (rejestr braków, src/capability-gaps.ts): przeoczenie
+    // detektora to brak zdolności wykrywania, nie tylko statystyka
+    // kalibracji. Propozycja jest wyprowadzona z KSZTAŁTU
+    // scenariusza — obszar, liczba terminów sygnałów, horyzont —
+    // bez tytułu, sytuacji ani treści sygnałów (rejestr braków
+    // nie niesie treści, patrz nagłówek capability-gaps.ts).
+    // Nazwa jest per obszar: powtarzające się przeoczenia w tym
+    // samym obszarze podbijają jeden licznik.
+    await recordCapabilityGap(db, {
+      organizationId: input.organizationId,
+      source: 'detector_missed',
+      proposedName: `scenario_detector:${row.area}`,
+      shape: { area: 'string', signals: 'array<string>', signal_count: 'number', horizon_days: 'number' },
+      proposedInputSchema: {
+        type: 'object',
+        properties: {
+          area: { type: 'string', enum: [row.area] },
+          signals: { type: 'array', items: { type: 'string' }, description: 'Terminy sygnałów do obserwacji (kształt; treść zostaje w scenariuszu)' },
+          horizon_days: { type: 'integer', minimum: 1, maximum: 365 },
+        },
+        required: ['area', 'signals'],
+        additionalProperties: false,
+      },
+      proposedOutputSchema: {
+        type: 'object',
+        properties: {
+          detected: { type: 'boolean' },
+          matched_signals: { type: 'array', items: { type: 'string' } },
+        },
+        required: ['detected'],
+        additionalProperties: false,
+      },
+    }).catch(() => undefined);
+  }
   const updated = await getScenario(db, input.organizationId, row.id);
   return { scenario: updated ?? row, brier_score: brier, detector_missed: detectorMissed };
 }

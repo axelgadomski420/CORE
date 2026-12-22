@@ -103,6 +103,7 @@ import {
 } from './core.js';
 import { handleCoreEventsBatch } from './corequeue.js';
 import { listToolRejections, listTools, toolRegistryDto } from './tool-registry.js';
+import { capabilityGapDto, listCapabilityGaps } from './capability-gaps.js';
 import {
   ensureCoreMainNumber,
   getTelephonySettings,
@@ -1975,6 +1976,24 @@ async function handleFetch(req: Request, env: Env, ctx?: ExecutionContext): Prom
       const { key } = await requireBrain(env, req, 'core:read');
       const items = await listToolRejections(db, key.organizationId);
       return json({ items });
+    }
+    // SKOK 1 (rejestr braków): odczyt propozycji nowych zdolności
+    // policzonych z prawdziwych braków (brak narzędzia, odrzucenie
+    // scope, detector_missed) — ten sam scope 'core:read'; sortowanie
+    // po liczbie wystąpień, więc rozmowa z właścicielem czyta listę
+    // w kolejności wdrożeniowej („brak nr 3"). Wiersze niosą wyłącznie
+    // kształty żądań, nigdy treści (src/capability-gaps.ts).
+    if (path === '/v1/core/capability-gaps' && method === 'GET') {
+      const { key } = await requireBrain(env, req, 'core:read');
+      const url = new URL(req.url);
+      const statusParam = url.searchParams.get('status');
+      const status = statusParam === 'accepted' || statusParam === 'dismissed' || statusParam === 'all' ? statusParam : 'proposed';
+      const limitParam = Number(url.searchParams.get('limit') ?? '');
+      const gaps = await listCapabilityGaps(db, key.organizationId, {
+        status,
+        ...(Number.isFinite(limitParam) && limitParam > 0 ? { limit: limitParam } : {}),
+      });
+      return json({ items: gaps.map(capabilityGapDto) });
     }
     if (path === '/v1/core/integrations' && method === 'GET') {
       const { key } = await requireBrain(env, req, 'core:read');
