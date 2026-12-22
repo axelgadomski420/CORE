@@ -971,3 +971,111 @@ tbody tr { transition: background .12s ease; }
 .decision-card { border: 1px solid var(--border, #2a2f3a); border-radius: 12px; padding: 12px 14px; margin: 0 0 10px; }
 .decision-card .decision-conclusion { font-size: 1.05em; font-weight: 600; margin: 0.15em 0 0.35em; }
 .decision-card p { margin: 0.25em 0; }
+
+/* 10. Wygląd 3 „Meta Muse Apple" (AETHER §13, decyzja właściciela
+   2026-12-22) — motyw główny i domyślny rodziny. Muse = struktura
+   rozmowy (miękkie dymki, oddech), Meta = kształty społeczne (piguły,
+   awatary, pływający dock), Apple = wykończenie (przygaszona aura
+   wyłącznie za treścią, szkło blur+saturacja z krawędzią 1 px,
+   typografia systemowa z ciasnym trackingiem, siatka 8 pt).
+   Aktywny przez html[data-look="wyglad-3"] z silnika motywu CORE;
+   tokeny (--aura/--glass/--dock/--acc…) pochodzą z profilu, nie stąd.
+   Kontrast tekstu liczy się na kryjącej warstwie szkła
+   (--glass-strong = --panel), zweryfikowanej w test/theme.test.ts. */
+html[data-look="wyglad-3"] body {
+  letter-spacing: var(--font-tracking, -0.02em);
+}
+html[data-look="wyglad-3"] body::before {
+  /* Aura: przygaszony gradient-mesh w tonacji podmiotu, tylko za
+     treścią (z-index ujemny), nigdy jako tło pracy pod tekstem. */
+  content: "";
+  position: fixed;
+  inset: 0;
+  background: var(--aura);
+  pointer-events: none;
+  z-index: -1;
+}
+html[data-look="wyglad-3"] .card {
+  background: var(--glass);
+  -webkit-backdrop-filter: var(--glass-blur);
+  backdrop-filter: var(--glass-blur);
+  border: 1px solid var(--glass-edge);
+  border-radius: var(--radius-card, 24px);
+  padding: 16px;
+  margin-bottom: 16px;
+  box-shadow: 0 8px 32px rgba(10, 8, 30, 0.18);
+}
+html[data-look="wyglad-3"] .view-title {
+  letter-spacing: var(--font-tracking, -0.02em);
+  margin: 8px 0 16px;
+}
+html[data-look="wyglad-3"] body { padding-bottom: 96px; }
+html[data-look="wyglad-3"] nav {
+  /* Pływający dock zamiast sztywnego paska: piguła szkła unosząca
+     się nad aurą przy dolnej krawędzi; treść ma pod nią margines
+     bezpieczeństwa (padding-bottom body powyżej). */
+  position: fixed;
+  bottom: 16px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: fit-content;
+  max-width: calc(100% - 32px);
+  margin: 16px auto 0;
+  padding: 8px;
+  gap: 8px;
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  background: var(--dock);
+  -webkit-backdrop-filter: var(--glass-blur);
+  backdrop-filter: var(--glass-blur);
+  border: 1px solid var(--glass-edge);
+  border-radius: var(--radius-pill, 999px);
+  box-shadow: 0 16px 40px rgba(10, 8, 30, 0.28);
+  z-index: 40;
+}
+html[data-look="wyglad-3"] nav button {
+  border-radius: var(--radius-pill, 999px);
+  border-color: transparent;
+  background: transparent;
+  white-space: nowrap;
+}
+html[data-look="wyglad-3"] nav button.on {
+  /* Aktywna destynacja: wypełnienie kolorem głównym podmiotu
+     z tekstem wg P-4; etykieta przycisku zostaje widoczna (P-6). */
+  background: var(--acc);
+  color: var(--acc-ink);
+  border-color: transparent;
+  box-shadow: none;
+  font-weight: 650;
+}
+html[data-look="wyglad-3"] button.act {
+  border-radius: var(--radius-pill, 999px);
+}
+html[data-look="wyglad-3"] #msgs { gap: 16px; }
+html[data-look="wyglad-3"] .msg {
+  /* Miękkie dymki rozmowy: wypowiedź użytkownika niesie kolor
+     podmiotu (tekst wg P-4), asystent = neutralne szkło. */
+  border-radius: 24px;
+  padding: 12px 16px;
+}
+html[data-look="wyglad-3"] .msg.user {
+  background: var(--acc);
+  color: var(--acc-ink);
+  border-bottom-right-radius: 8px;
+}
+html[data-look="wyglad-3"] .msg.assistant {
+  background: var(--glass);
+  -webkit-backdrop-filter: var(--glass-blur);
+  backdrop-filter: var(--glass-blur);
+  border: 1px solid var(--glass-edge);
+  border-bottom-left-radius: 8px;
+}
+html[data-look="wyglad-3"] .msg.tool {
+  border: 1px dashed var(--glass-edge);
+  border-radius: 16px;
+}
+html[data-look="wyglad-3"] .pill { border-radius: var(--radius-pill, 999px); }
+html[data-look="wyglad-3"] main { padding-bottom: 32px; }
+@media (prefers-reduced-motion: reduce) {
+  html[data-look="wyglad-3"] body::before { background: var(--aura); }
+}

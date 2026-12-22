@@ -16,10 +16,14 @@ import { rejectPlannedMission } from './missions.js';
 import { chatProviderStatus, runChatTurn } from './core-models.js';
 import {
   THEME_CLARIFICATION_OPTIONS,
+  THEME_LOOKS,
   applyThemePrefs,
+  extractThemeLook,
   extractThemePreference,
+  loadThemePrefs,
   prefsForVariant,
   revertThemePrefs,
+  type ThemeLook,
   type ThemeVariant,
 } from './theme.js';
 
@@ -151,9 +155,10 @@ export const CAPABILITIES: readonly Capability[] = [
     availability: 'live',
     params: [
       { name: 'preference', type: 'string', required: false, hint: 'Kierunek zmiany: ciemniejszy, jaśniejszy, spokojniejszy, żywszy, wiekszy-druk, wysoki-kontrast, mniej-ruchu albo domyslny. Bez kierunku CORE podpytuje.' },
+      { name: 'look', type: 'string', required: false, hint: 'Wygląd rodziny (AETHER §13): wyglad-3 „Meta Muse Apple" (główny, domyślny), wyglad-1 „spokój i praca" albo wyglad-2 „energia i gry". Rozumiane też opisy: „ten normalny główny" = 3, „ten spokojny" = 1, „ten do gier" = 2.' },
       { name: 'note', type: 'string', required: false, hint: 'Własnymi słowami: co się nie podoba i co wolisz' },
     ],
-    examples: ['Zmień mi motyw', 'Zmień motyw na ciemniejszy', 'Motyw: większy druk i wysoki kontrast'],
+    examples: ['Zmień mi motyw', 'Zmień motyw na ciemniejszy', 'Motyw: większy druk i wysoki kontrast', 'Zmień wygląd na trzeci', 'Wróć do wyglądu pierwszego'],
   },
   {
     id: 'halo.secretary.task',
@@ -280,9 +285,12 @@ const RULES: { capabilityId: string; patterns: RegExp[]; extract?: (text: string
   },
   {
     capabilityId: 'core.theme.change',
-    patterns: [/zmień (mi )?motyw/i, /zmien (mi )?motyw/i, /zmiana motywu/i, /motyw:/i, /\bchange (the |my )?theme\b/i, /\btheme:/i],
+    patterns: [/zmień (mi )?motyw/i, /zmien (mi )?motyw/i, /zmiana motywu/i, /motyw:/i, /zmień (mi )?wygląd/i, /zmien (mi )?wyglad/i, /wygląd\s*(nr\s*)?[123]/i, /wyglad\s*(nr\s*)?[123]/i, /meta muse apple/i, /\bchange (the |my )?theme\b/i, /\btheme:/i],
     extract: (t) => {
+      const look = extractThemeLook(t);
       const preference = extractThemePreference(t);
+      if (look && preference) return { look, preference };
+      if (look) return { look };
       return preference ? { preference } : { note: t.trim() };
     },
   },
@@ -505,8 +513,10 @@ function effectLine(cap: Capability, params: Record<string, unknown>): string {
     case 'core.forecast.accuracy':
       return 'CORE pokaże trafność i kalibrację prognoz (tylko odczyt).';
     case 'core.theme.change': {
+      const lookLabel = params['look'] ? THEME_LOOKS.find((o) => o.look === params['look'])?.label : undefined;
       const label = THEME_CLARIFICATION_OPTIONS.find((o) => o.preference === params['preference'])?.label ?? String(params['preference'] ?? '');
-      return `CORE zmieni Twój motyw w całej rodzinie aplikacji na: ${label}. Tokeny zastosują się na żywo, preferencja zapisze się w Twoim profilu CORE. Odwracalne — Cofnij przywróci poprzedni motyw.`;
+      const what = lookLabel ? `wygląd: ${lookLabel}${params['preference'] ? `; wariant: ${label}` : ''}` : label;
+      return `CORE zmieni Twój motyw w całej rodzinie aplikacji na: ${what}. Tokeny zastosują się na żywo, preferencja zapisze się w Twoim profilu CORE. Odwracalne — Cofnij przywróci poprzedni motyw.`;
     }
     default:
       return `${cap.app.toUpperCase()}: ${cap.title}.`;
@@ -995,15 +1005,24 @@ async function executeStep(ctx: HandlerCtx, step: PlanStep): Promise<StepProof> 
       };
     }
     case 'core.theme.change': {
-      const preference = String(step.params['preference'] ?? '') as ThemeVariant;
-      const next = prefsForVariant(preference);
+      const { prefs: current } = await loadThemePrefs(db, key.organizationId, key.keyId);
+      const look = step.params['look'] ? (String(step.params['look']) as ThemeLook) : null;
+      const preference = step.params['preference'] ? (String(step.params['preference']) as ThemeVariant) : null;
+      // Zmiana samego wyglądu zachowuje wariant i profile użytkownika;
+      // zmiana samego wariantu zachowuje zapisany wygląd (§13.8 pkt 3:
+      // wdrożenie i zmiany cząstkowe nigdy nie przestawiają wyboru).
+      const next = preference ? prefsForVariant(preference) : { ...current };
+      next.look = look ?? current.look;
       const { before, after } = await applyThemePrefs(db, key, next, 'intent');
-      const label = THEME_CLARIFICATION_OPTIONS.find((o) => o.preference === preference)?.label ?? preference;
+      const lookLabel = THEME_LOOKS.find((o) => o.look === after.look)?.label ?? after.look;
+      const label = preference
+        ? (THEME_CLARIFICATION_OPTIONS.find((o) => o.preference === preference)?.label ?? preference)
+        : `wariant bez zmian (${before.variant})`;
       return {
         capability_id: step.capability_id,
         app: 'core',
         ref_id: key.keyId,
-        summary: `Motyw zmieniony na: ${label}. Poprzedni wariant: ${before.variant} — Cofnij go przywróci.`,
+        summary: `Motyw zmieniony: wygląd — ${lookLabel}; ${label}. Poprzedni: wygląd ${before.look}, wariant ${before.variant} — Cofnij go przywróci.`,
         data: { before, after },
         at,
       };
@@ -1150,7 +1169,7 @@ export async function submitIntent(
   // podpytuje właściciela, co mu się nie podoba i co woli. Odpowiedź
   // wraca jako nowe zdanie z kierunkiem (opcje niosą gotowe zdania).
   const themeStep = outcome.steps.find((s) => s.capability_id === 'core.theme.change');
-  if (themeStep && !themeStep.params['preference']) {
+  if (themeStep && !themeStep.params['preference'] && !themeStep.params['look']) {
     const plan: IntentPlan = {
       steps: [],
       mandate_level: 'read',
@@ -1386,7 +1405,7 @@ export async function undoIntent(env: Env, key: ApiKeyContext, id: string): Prom
         undoSteps.push({
           capability_id: stepProof.capability_id,
           result: 'theme_reverted',
-          note: `Przywrócono poprzedni motyw (wariant: ${reverted.restored.variant}).`,
+          note: `Przywrócono poprzedni motyw (wygląd: ${reverted.restored.look}, wariant: ${reverted.restored.variant}).`,
         });
       } else {
         undoSteps.push({ capability_id: stepProof.capability_id, result: 'nothing_to_undo', note: 'Brak zapisanego poprzedniego motywu do przywrócenia.' });

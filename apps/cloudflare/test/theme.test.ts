@@ -9,8 +9,11 @@ import { IDENTITY_REGISTRY } from '../src/identity.js';
 import { approveIntent, submitIntent, undoIntent } from '../src/intent.js';
 import type { Env } from '../src/providers.js';
 import {
+  DEFAULT_THEME_LOOK,
   DEFAULT_THEME_PREFS,
+  applyThemePrefs,
   effectiveTokens,
+  extractThemeLook,
   extractThemePreference,
   loadThemePrefs,
   prefsForVariant,
@@ -192,18 +195,94 @@ describe('UI-UNIF theme engine', () => {
   });
 
   it('effective tokens come from the registry and honour profiles', () => {
-    const base = effectiveTokens('CORE', { ...DEFAULT_THEME_PREFS });
+    // Powierzchnia Wyglądu 1 (dotychczasowa baza) — reguły bez zmian;
+    // domyślny wygląd to od 2026-12-22 Wygląd 3 (osobny describe niżej).
+    const base = effectiveTokens('CORE', { ...DEFAULT_THEME_PREFS, look: 'wyglad-1' });
     expect(base.css_vars['--acc']).toBe(IDENTITY_REGISTRY.CORE.accentDark);
     expect(base.motion_physics).not.toBeNull();
-    const light = effectiveTokens('CORE', prefsForVariant('jasniejszy'));
+    const light = effectiveTokens('CORE', { ...prefsForVariant('jasniejszy'), look: 'wyglad-1' });
     expect(light.css_vars['--acc']).toBe(IDENTITY_REGISTRY.CORE.accentLight);
     expect(light.css_vars['--bg']).toBe('#f6f7f9');
-    const still = effectiveTokens('LUMLIST', prefsForVariant('mniej-ruchu'));
+    const still = effectiveTokens('LUMLIST', { ...prefsForVariant('mniej-ruchu'), look: 'wyglad-1' });
     expect(still.css_vars['--acc']).toBe('#ffd166');
     expect(still.motion_physics).toBeNull();
     expect(still.data_attrs.motion).toBe('reduced');
     const big = effectiveTokens('CORE', prefsForVariant('wiekszy-druk'));
     expect(big.data_attrs.font_scale).toBe('1.25');
+  });
+});
+
+describe('Wygląd 3 „Meta Muse Apple" (AETHER §13, decyzja 2026-12-22)', () => {
+  it('is the default look for profiles without a saved choice', () => {
+    expect(DEFAULT_THEME_LOOK).toBe('wyglad-3');
+    expect(DEFAULT_THEME_PREFS.look).toBe('wyglad-3');
+    const eff = effectiveTokens('CORE', { ...DEFAULT_THEME_PREFS });
+    expect(eff.data_attrs.look).toBe('wyglad-3');
+  });
+
+  it('extracts the look from Polish descriptions (§13.8 pkt 2)', () => {
+    expect(extractThemeLook('Zmień wygląd na trzeci')).toBe('wyglad-3');
+    expect(extractThemeLook('daj ten normalny główny')).toBe('wyglad-3');
+    expect(extractThemeLook('Meta Muse Apple')).toBe('wyglad-3');
+    expect(extractThemeLook('wróć do wyglądu 1, ten spokojny')).toBe('wyglad-1');
+    expect(extractThemeLook('wygląd 2, ten do gier')).toBe('wyglad-2');
+    expect(extractThemeLook('zmień mi motyw')).toBeNull();
+  });
+
+  it('dark variant: graphite-indigo aura base, never pure black, CORE indigo sign', () => {
+    const eff = effectiveTokens('CORE', { ...DEFAULT_THEME_PREFS });
+    expect(eff.css_vars['--bg']).toBe('#1c1b2e');
+    expect(eff.css_vars['--bg']).not.toBe('#000000');
+    expect(eff.css_vars['--acc']).toBe('#a5a0ff');
+    expect(eff.css_vars['--acc-ink']).toBe('#1a1a1a');
+    expect(eff.css_vars['--aura']).toContain('radial-gradient');
+    expect(eff.css_vars['--glass']).toContain('rgba(38, 36, 73');
+    expect(eff.css_vars['--glass-edge']).toBeTruthy();
+    expect(eff.css_vars['--radius-card']).toBe('24px');
+    expect(eff.css_vars['--radius-pill']).toBe('999px');
+    const darker = effectiveTokens('CORE', { ...DEFAULT_THEME_PREFS, variant: 'ciemniejszy' });
+    expect(darker.css_vars['--bg']).not.toBe('#000000');
+  });
+
+  it('light variant: light aura and glass, CORE main as working colour', () => {
+    const eff = effectiveTokens('CORE', { ...DEFAULT_THEME_PREFS, variant: 'jasniejszy' });
+    expect(eff.css_vars['--bg']).toBe('#f5f5f7');
+    expect(eff.css_vars['--acc']).toBe('#3d348b');
+    expect(eff.css_vars['--acc-ink']).toBe('#ffffff');
+    expect(eff.css_vars['--glass']).toContain('rgba(255, 255, 255');
+    expect(eff.css_vars['--aura']).toContain('radial-gradient');
+  });
+
+  it('every text/background pair of Wygląd 3 (incl. glass) passes >= 4.5:1 in both variants, for every identity', () => {
+    for (const id of Object.values(IDENTITY_REGISTRY)) {
+      const dark = effectiveTokens(id.id, { ...DEFAULT_THEME_PREFS }).css_vars;
+      expect(contrast(dark['--txt']!, dark['--bg']!), `${id.id} dark txt/bg`).toBeGreaterThanOrEqual(4.5);
+      expect(contrast(dark['--txt']!, dark['--glass-strong']!), `${id.id} dark txt/glass`).toBeGreaterThanOrEqual(4.5);
+      expect(contrast(dark['--mut']!, dark['--glass-strong']!), `${id.id} dark mut/glass`).toBeGreaterThanOrEqual(4.5);
+      expect(contrast(dark['--acc']!, dark['--bg']!), `${id.id} dark acc/bg`).toBeGreaterThanOrEqual(4.5);
+      expect(contrast(dark['--acc-ink']!, dark['--acc']!), `${id.id} dark ink/acc`).toBeGreaterThanOrEqual(4.5);
+      const light = effectiveTokens(id.id, { ...DEFAULT_THEME_PREFS, variant: 'jasniejszy' }).css_vars;
+      expect(contrast(light['--txt']!, light['--bg']!), `${id.id} light txt/bg`).toBeGreaterThanOrEqual(4.5);
+      expect(contrast(light['--txt']!, light['--glass-strong']!), `${id.id} light txt/glass`).toBeGreaterThanOrEqual(4.5);
+      expect(contrast(light['--mut']!, light['--glass-strong']!), `${id.id} light mut/glass`).toBeGreaterThanOrEqual(4.5);
+      expect(contrast(light['--acc']!, light['--bg']!), `${id.id} light acc/bg`).toBeGreaterThanOrEqual(4.5);
+      expect(contrast(light['--acc-ink']!, light['--acc']!), `${id.id} light ink/acc`).toBeGreaterThanOrEqual(4.5);
+    }
+  });
+
+  it('a saved Wygląd 1/2 choice survives a round-trip and a variant-only change keeps it', async () => {
+    const key2: ApiKeyContext = {
+      keyId: 'key-theme-look',
+      organizationId: 'org-uiunif',
+      scopes: ['core:read', 'core:write'],
+      keyName: 'theme-look-test',
+      applicationId: null,
+    };
+    const fresh = await loadThemePrefs(db, key2.organizationId, key2.keyId);
+    expect(fresh.prefs.look).toBe('wyglad-3');
+    await applyThemePrefs(db, key2, { ...fresh.prefs, look: 'wyglad-1' }, 'settings');
+    const saved = await loadThemePrefs(db, key2.organizationId, key2.keyId);
+    expect(saved.prefs.look).toBe('wyglad-1');
   });
 });
 
@@ -241,5 +320,26 @@ describe('UI-UNIF intent flow (podpytanie -> plan -> dowód -> Cofnij)', () => {
     expect(undone['status']).toBe('undone');
     const after = await loadThemePrefs(db, key.organizationId, key.keyId);
     expect(after.prefs.variant).toBe('domyslny');
+  });
+
+  it('changes the look by conversation, keeps it across a variant change, and undoes', async () => {
+    const key3: ApiKeyContext = { ...key, keyId: 'key-theme-look-intent' };
+    const { status, dto } = await submitIntent(env(), key3, { text: 'Zmień wygląd na pierwszy' });
+    expect(status).toBe(201);
+    const approved = await approveIntent(env(), key3, String(dto['id']));
+    expect(approved['status']).toBe('executed');
+    let now = await loadThemePrefs(db, key3.organizationId, key3.keyId);
+    expect(now.prefs.look).toBe('wyglad-1');
+    expect(now.previous?.look).toBe('wyglad-3');
+    const v = await submitIntent(env(), key3, { text: 'Zmień motyw na ciemniejszy' });
+    await approveIntent(env(), key3, String(v.dto['id']));
+    now = await loadThemePrefs(db, key3.organizationId, key3.keyId);
+    expect(now.prefs.variant).toBe('ciemniejszy');
+    expect(now.prefs.look).toBe('wyglad-1');
+    const back = await submitIntent(env(), key3, { text: 'Zmień wygląd na trzeci' });
+    await approveIntent(env(), key3, String(back.dto['id']));
+    now = await loadThemePrefs(db, key3.organizationId, key3.keyId);
+    expect(now.prefs.look).toBe('wyglad-3');
+    expect(now.prefs.variant).toBe('ciemniejszy');
   });
 });

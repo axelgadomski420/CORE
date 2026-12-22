@@ -70,7 +70,48 @@ export type ThemeVariant =
   | 'wysoki-kontrast'
   | 'mniej-ruchu';
 
+/**
+ * Wyglądy rodziny AXUI (standard AETHER §13, decyzja właściciela
+ * 2026-12-22 01:11): trzy powierzchnie na tych samych tokenach §5.
+ *  - wyglad-1 „spokój i praca" — dotychczasowa powierzchnia (baza);
+ *  - wyglad-2 „energia i gry" — powierzchnia gamingowa/HUD;
+ *  - wyglad-3 „Meta Muse Apple" — MOTYW GŁÓWNY I DOMYŚLNY rodziny:
+ *    struktura rozmowy Muse, kształty społeczne Meta (piguły,
+ *    awatary, pływający dock), wykończenie Apple (przygaszona aura,
+ *    szkło blur+saturacja z krawędzią 1 px, siatka 8 pt).
+ * Wygląd jest polem profilu użytkownika w CORE (§13.8): profil bez
+ * zapisanego wyboru startuje z Wyglądu 3; zapisany wybór Wyglądu 1
+ * albo 2 zostaje zachowany — wdrożenie nikogo nie przestawia siłą.
+ */
+export type ThemeLook = 'wyglad-1' | 'wyglad-2' | 'wyglad-3';
+
+export const DEFAULT_THEME_LOOK: ThemeLook = 'wyglad-3';
+
+export const THEME_LOOKS: { look: ThemeLook; label: string; sentence: string }[] = [
+  { look: 'wyglad-3', label: 'Wygląd 3 „Meta Muse Apple" (główny)', sentence: 'Zmień wygląd na trzeci' },
+  { look: 'wyglad-1', label: 'Wygląd 1 „spokój i praca"', sentence: 'Zmień wygląd na pierwszy' },
+  { look: 'wyglad-2', label: 'Wygląd 2 „energia i gry"', sentence: 'Zmień wygląd na drugi' },
+];
+
+const LOOK_SET = new Set<string>(THEME_LOOKS.map((o) => o.look));
+
+export function isThemeLook(v: unknown): v is ThemeLook {
+  return typeof v === 'string' && LOOK_SET.has(v);
+}
+
+/** Wyciąga wybór wyglądu (1/2/3) ze zdania użytkownika (PL/EN).
+ * Opisy słowne z §13.8 pkt 2: „ten spokojny" = 1, „ten do gier" = 2,
+ * „ten normalny główny" = 3. */
+export function extractThemeLook(text: string): ThemeLook | null {
+  const t = text.toLowerCase();
+  if (/wygl[ąa]d\s*(nr\s*)?3|\btrzeci\w*|meta muse apple|ten normalny|g[łl]ówny (motyw|wygl[ąa]d)|main (look|theme)|third look/.test(t)) return 'wyglad-3';
+  if (/wygl[ąa]d\s*(nr\s*)?2|\bdrugi\w*|energia i gry|ten do gier|gaming|second look/.test(t)) return 'wyglad-2';
+  if (/wygl[ąa]d\s*(nr\s*)?1|\bpierwsz\w*|spokój i praca|spokoj i praca|ten spokojny|first look/.test(t)) return 'wyglad-1';
+  return null;
+}
+
 export interface ThemePrefs {
+  look: ThemeLook;
   variant: ThemeVariant;
   font_scale: 1 | 1.25;
   contrast: 'normal' | 'high';
@@ -79,6 +120,7 @@ export interface ThemePrefs {
 }
 
 export const DEFAULT_THEME_PREFS: ThemePrefs = {
+  look: DEFAULT_THEME_LOOK,
   variant: 'domyslny',
   font_scale: 1,
   contrast: 'normal',
@@ -142,6 +184,7 @@ export interface EffectiveTheme {
   /** Zmienne CSS nakładki/gospodarza (nazwy jak w public/style.css). */
   css_vars: Record<string, string>;
   data_attrs: {
+    look: ThemeLook;
     contrast: 'normal' | 'high';
     motion: 'full' | 'reduced';
     font_scale: string;
@@ -203,11 +246,67 @@ export function effectiveTokens(identity: IdentityId, prefs: ThemePrefs): Effect
     vars['--mut'] = '#aeb9c6';
     vars['--edge'] = '#57687e';
   }
+  if (prefs.look === 'wyglad-3') {
+    // Wygląd 3 „Meta Muse Apple" (AETHER §13.3–§13.5): aura to
+    // przygaszony gradient-mesh w tonacji podmiotu (softLight/
+    // softDark rejestru) ZA treścią, nigdy pod tekstem pracy;
+    // powierzchnie to szkło (blur + saturacja + krawędź 1 px)
+    // z kryjącą warstwą tak dobraną, by pary tekst/tło trzymały
+    // ≥ 4,5:1 na złożonym tle (policzone w test/theme.test.ts).
+    // Siatka 8 pt: promienie i odstępy są wielokrotnościami 8.
+    const light = prefs.variant === 'jasniejszy';
+    if (light) {
+      vars['--bg'] = '#f5f5f7';
+      vars['--panel'] = '#ffffff';
+      vars['--panel2'] = '#eeedff';
+      vars['--line'] = '#c9c9d6';
+      vars['--txt'] = '#17142e';
+      vars['--mut'] = '#4d4a6b';
+      vars['--acc'] = idn.accentLight;
+      vars['--acc-ink'] = '#ffffff';
+      vars['--glass'] = 'rgba(255, 255, 255, 0.78)';
+      vars['--glass-strong'] = '#ffffff';
+      vars['--glass-edge'] = 'rgba(23, 20, 46, 0.14)';
+      vars['--aura'] =
+        `radial-gradient(120% 90% at 12% 0%, ${idn.softLight} 0%, rgba(255,255,255,0) 55%), ` +
+        `radial-gradient(100% 80% at 88% 12%, ${idn.softLight} 0%, rgba(255,255,255,0) 60%)`;
+      vars['--dock'] = 'rgba(255, 255, 255, 0.82)';
+    } else {
+      // Wariant ciemny: aura grafitowo-indygowa w tonacji podmiotu —
+      // NIGDY czysta czerń #000 jako tło pracy (§13.5). Dla CORE
+      // baza to ciemny odcień podmiotowy #1c1b2e (§5.3); dla
+      // pozostałych podmiotów pochodna ich akcentu ciemnego.
+      vars['--bg'] = identity === 'CORE' ? '#1c1b2e' : mix(idn.accentDark, '#101018', 0.88);
+      vars['--panel'] = identity === 'CORE' ? '#262449' : mix(idn.accentDark, '#141422', 0.86);
+      vars['--panel2'] = identity === 'CORE' ? '#2e2b57' : mix(idn.accentDark, '#191930', 0.84);
+      vars['--line'] = identity === 'CORE' ? '#4a4780' : mix(idn.accentDark, '#2a2a3d', 0.55);
+      vars['--txt'] = '#f2f1fa';
+      vars['--mut'] = '#c6c3e4';
+      vars['--acc'] = idn.accentDark;
+      vars['--acc-ink'] = '#1a1a1a';
+      vars['--glow'] = idn.softDark;
+      vars['--light'] = idn.accentDark;
+      vars['--glass'] = identity === 'CORE' ? 'rgba(38, 36, 73, 0.78)' : 'rgba(24, 24, 40, 0.78)';
+      vars['--glass-strong'] = vars['--panel'];
+      vars['--glass-edge'] = 'rgba(242, 241, 250, 0.16)';
+      vars['--aura'] =
+        `radial-gradient(120% 90% at 12% 0%, ${idn.softDark} 0%, rgba(0,0,0,0) 55%), ` +
+        `radial-gradient(100% 80% at 88% 12%, ${idn.softDark} 0%, rgba(0,0,0,0) 60%)`;
+      vars['--dock'] = identity === 'CORE' ? 'rgba(38, 36, 73, 0.85)' : 'rgba(24, 24, 40, 0.85)';
+      if (prefs.variant === 'ciemniejszy') vars['--bg'] = '#141326';
+    }
+    vars['--radius-card'] = '24px';
+    vars['--radius-pill'] = '999px';
+    vars['--space-unit'] = '8px';
+    vars['--glass-blur'] = 'blur(18px) saturate(1.5)';
+    vars['--font-tracking'] = '-0.02em';
+  }
   return {
     identity,
     prefs,
     css_vars: vars,
     data_attrs: {
+      look: prefs.look,
       contrast: prefs.contrast,
       motion: prefs.motion,
       font_scale: String(prefs.font_scale),
@@ -238,6 +337,10 @@ function parsePrefs(json: string | null | undefined): ThemePrefs {
   try {
     const raw = JSON.parse(json) as Partial<ThemePrefs>;
     return {
+      // Profil bez zapisanego wyglądu (sprzed wdrożenia Wyglądu 3)
+      // dostaje motyw domyślny rodziny: wyglad-3 (§13.8 pkt 3).
+      // Zapisany wyglad-1 / wyglad-2 jest zachowywany bez zmian.
+      look: isThemeLook(raw.look) ? raw.look : DEFAULT_THEME_LOOK,
       variant: isThemeVariant(raw.variant) ? raw.variant : 'domyslny',
       font_scale: raw.font_scale === 1.25 ? 1.25 : 1,
       contrast: raw.contrast === 'high' ? 'high' : 'normal',
@@ -298,7 +401,7 @@ export async function applyThemePrefs(
     action: 'theme.changed',
     entityType: 'user_theme_prefs',
     entityId: key.keyId,
-    metadata: { source, variant: next.variant, font_scale: next.font_scale, contrast: next.contrast, motion: next.motion, motion_mode: next.motion_mode },
+    metadata: { source, look: next.look, variant: next.variant, font_scale: next.font_scale, contrast: next.contrast, motion: next.motion, motion_mode: next.motion_mode },
   });
   return { before, after: next };
 }
@@ -326,6 +429,8 @@ export async function themeDto(env: Env, key: ApiKeyContext, identity: IdentityI
   const eff = effectiveTokens(identity, prefs);
   return {
     overlay: OVERLAY_CONTRACT,
+    looks: THEME_LOOKS,
+    default_look: DEFAULT_THEME_LOOK,
     identity,
     identity_accent: { light: IDENTITY_REGISTRY[identity].accentLight, dark: IDENTITY_REGISTRY[identity].accentDark, icon: IDENTITY_REGISTRY[identity].icon },
     prefs,
@@ -338,9 +443,15 @@ export async function themeDto(env: Env, key: ApiKeyContext, identity: IdentityI
 export async function updateThemeFromSettings(env: Env, key: ApiKeyContext, body: Record<string, unknown>): Promise<Record<string, unknown>> {
   const { prefs } = await loadThemePrefs(env.DB, key.organizationId, key.keyId);
   const next: ThemePrefs = { ...prefs };
+  if (body['look'] !== undefined) {
+    if (!isThemeLook(body['look'])) throw new HttpError(400, 'invalid_theme_look', 'Nieznany wygląd (wyglad-1, wyglad-2 albo wyglad-3).');
+    next.look = body['look'] as ThemeLook;
+  }
   if (body['variant'] !== undefined) {
     if (!isThemeVariant(body['variant'])) throw new HttpError(400, 'invalid_theme_variant', 'Nieznany wariant motywu.');
+    const keepLook = next.look;
     Object.assign(next, prefsForVariant(body['variant'] as ThemeVariant));
+    next.look = keepLook;
   }
   if (body['font_scale'] !== undefined) next.font_scale = body['font_scale'] === 1.25 || body['font_scale'] === '1.25' ? 1.25 : 1;
   if (body['contrast'] !== undefined) next.contrast = body['contrast'] === 'high' ? 'high' : 'normal';

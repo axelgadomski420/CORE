@@ -2408,6 +2408,8 @@ function applyThemeDto(dto) {
   document.body.setAttribute('data-motion-mode', attrs.motion_mode ? 'on' : 'off');
   document.body.classList.toggle('hc', attrs.contrast === 'high');
   var p = dto.prefs || {};
+  root.setAttribute('data-look', p.look || 'wyglad-3');
+  if ($('themeLookSel')) $('themeLookSel').value = p.look || 'wyglad-3';
   if ($('themeVariantSel')) $('themeVariantSel').value = p.variant || 'domyslny';
   if ($('themeFontChk')) $('themeFontChk').checked = p.font_scale === 1.25;
   if ($('themeMotionChk')) $('themeMotionChk').checked = p.motion === 'reduced';
@@ -2428,6 +2430,7 @@ function putTheme(patch, msg) {
     }
   });
 }
+if ($('themeLookSel')) $('themeLookSel').addEventListener('change', function () { putTheme({ look: $('themeLookSel').value }, 'Wygląd zapisany w profilu CORE — obowiązuje w całej rodzinie.'); });
 if ($('themeVariantSel')) $('themeVariantSel').addEventListener('change', function () { putTheme({ variant: $('themeVariantSel').value }); });
 if ($('themeFontChk')) $('themeFontChk').addEventListener('change', function () { putTheme({ font_scale: $('themeFontChk').checked ? 1.25 : 1 }); });
 if ($('themeMotionChk')) $('themeMotionChk').addEventListener('change', function () { putTheme({ motion: $('themeMotionChk').checked ? 'reduced' : 'full' }); });
