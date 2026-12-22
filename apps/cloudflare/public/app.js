@@ -247,6 +247,12 @@ $('btnSession').addEventListener('click', function () {
       $('sessionInfo').textContent = 'sesja ' + state.sessionId.slice(0, 8) + ' · silnik: ' + (r.body.session_engine || '—');
       $('btnEnd').disabled = false;
       addMsg('tool', 'Sesja rozpoczęta (' + r.body.mode + ').');
+      // 0.46 pkt 5: punkt odniesienia licznika uczenia dla tej sesji.
+      fetchLearningPending().then(function (d) {
+        var n = (d.mem ? d.mem.length : 0) + (d.props ? d.props.length : 0);
+        learningState.sessionBaseline = (d.mem === null && d.props === null) ? null : n;
+      });
+      scheduleLearningBelt();
       if ($('modeSel').value === 'voice' && $('wakeLockChk').checked) acquireWakeLock();
     } else {
       addMsg('tool', 'Nie udało się rozpocząć sesji: ' + errText(r.body, r.status));
@@ -260,6 +266,19 @@ $('btnEnd').addEventListener('click', function () {
   releaseWakeLock();
   api('/v1/core/sessions/' + state.sessionId + '/end', { method: 'POST', body: '{}' }).then(function (r) {
     addMsg('tool', 'Sesja zakończona. Naliczenie: ' + (r.body.charged_minutes != null ? r.body.charged_minutes : '—') + ' min · podsumowanie: ' + (r.body.summary_mode || '—'));
+    // 0.46 pkt 5 (bramka CORE: PRZYJĘTA): podsumowanie uczenia sesji
+    // jedną linią w rozmowie — liczniki z tych samych endpointów co pas.
+    if (learningState.sessionBaseline !== null) {
+      var base = learningState.sessionBaseline;
+      learningState.sessionBaseline = null;
+      fetchLearningPending().then(function (d) {
+        if (d.mem === null && d.props === null) return;
+        var total = (d.mem ? d.mem.length : 0) + (d.props ? d.props.length : 0);
+        var fresh = Math.max(0, total - base);
+        addMsg('tool', 'Uczenie: w tej sesji przybyło ' + fresh + ' propozycji czekających na decyzję; łącznie na Twoją decyzję czeka ' + total + '.');
+        scheduleLearningBelt();
+      });
+    }
     state.sessionId = null;
     $('btnEnd').disabled = true;
     $('sessionInfo').textContent = 'brak aktywnej sesji';
@@ -290,7 +309,17 @@ function sendTurn() {
       if (r.body.tools_used && r.body.tools_used.length) {
         r.body.tools_used.forEach(function (t) { addMsg('tool', 'Narzędzie modelu: ' + t.tool_name + ' → ' + t.status + (t.mode === 'approval' ? ' (czeka na potwierdzenie)' : '')); });
       }
-      addMsg('assistant', r.body.reply, r.body.provider + ' · ' + r.body.model);
+      // 0.46 (bramka CORE, propozycja 3 PRZYJĘTA): linia pochodzenia
+      // odpowiedzi — skąd przyszła ta odpowiedź, nazwane po ludzku.
+      // Pola zwraca endpoint tury; brak pola = nie zgadujemy.
+      var prov = r.body.provider + ' · ' + r.body.model;
+      var servedMap = { model: 'odpowiedź modelu', cache: 'odpowiedź z pamięci podręcznej', rules: 'odpowiedź z reguł (bez modelu)', fallback: 'odpowiedź zapasowa' };
+      if (r.body.served_by && servedMap[r.body.served_by]) prov += ' · ' + servedMap[r.body.served_by];
+      else if (r.body.served_by) prov += ' · źródło: ' + r.body.served_by;
+      if (failover) prov += ' · po przełączeniu na dostawcę zapasowego';
+      if (r.body.brain_mode && r.body.brain_mode !== 'full') prov += ' · tryb ograniczony: ' + r.body.brain_mode;
+      addMsg('assistant', r.body.reply, prov);
+      scheduleLearningBelt();
       speak(r.body.reply);
     } else if (r.body.status === 'interrupted') {
       addMsg('tool', 'Odpowiedź przerwana (barge-in).');
@@ -304,6 +333,100 @@ function sendTurn() {
 }
 $('btnSend').addEventListener('click', sendTurn);
 $('chatInput').addEventListener('keydown', function (e) { if (e.key === 'Enter') sendTurn(); });
+
+// ------------------------------------------------------------ 0.46 pas uczenia w rozmowie
+// Bramka CORE 2026-12-22 (BRAMKA-CORE-CORE.md): propozycje 1, 4 i 5
+// PRZYJĘTE (1 i 4 z poprawkami). Propozycje pamięci systemu
+// (brain_memories o statusie 'proposed') i propozycje uczenia
+// (learning_proposals przed decyzją) były dotąd niewidoczne w PWA —
+// pas pokazuje je W ROZMOWIE, tylko do odczytu. Decyzja właściciela
+// nadal zapada wyłącznie w rozmowie / na istniejącej bramce:
+// propozycja NIE jest aktywna, dopóki właściciel jej nie przyjmie.
+// Poprawka bramki do pkt 1: odświeżanie z debounce ~300 ms, żeby nie
+// przerywać bieżącej wypowiedzi. Poprawka do pkt 4: zapis miejsca
+// na zdarzeniu scroll (z debounce), nie na turach.
+var learningState = { pendingTotal: null, sessionBaseline: null, beltTimer: null };
+function learningSummaryText(content) {
+  if (typeof content === 'string') return content;
+  if (content && typeof content === 'object') {
+    var pick = content.text || content.fact || content.summary || content.title || '';
+    if (typeof pick === 'string' && pick) return pick;
+    try { return JSON.stringify(content); } catch (e) { return 'propozycja (szczegóły w rozmowie)'; }
+  }
+  return 'propozycja (szczegóły w rozmowie)';
+}
+function fetchLearningPending() {
+  return Promise.all([
+    api('/v1/brain/memory?status=proposed&limit=20').catch(function () { return null; }),
+    api('/v1/learning/proposals').catch(function () { return null; }),
+  ]).then(function (rs) {
+    var mem = rs[0] && rs[0].status === 200 && rs[0].body && rs[0].body.data ? (rs[0].body.data.items || []) : null;
+    var props = rs[1] && rs[1].status === 200 && rs[1].body ? (rs[1].body.items || []) : null;
+    var openStages = { proposed: 1, review: 1, reviewed: 1, backtested: 1, tested: 1, pending: 1 };
+    var openProps = props ? props.filter(function (p) { return !p.stage || openStages[p.stage]; }) : null;
+    return { mem: mem, props: openProps };
+  });
+}
+function refreshLearningBelt() {
+  return fetchLearningPending().then(function (d) {
+    var belt = $('learningBelt');
+    if (!belt) return d;
+    if (d.mem === null && d.props === null) { belt.hidden = true; return d; }
+    var cards = [];
+    (d.mem || []).forEach(function (m) {
+      var conf = typeof m.confidence === 'number' ? ' · pewność ' + Math.round(m.confidence * 100) + '%' : '';
+      var src = m.provenance && m.provenance.source_kind ? ' · źródło: ' + m.provenance.source_kind : '';
+      cards.push({ title: 'Pamięć: ' + learningSummaryText(m.content), meta: (m.kind || 'fakt') + ' · ' + (m.subject_key || '') + conf + src });
+    });
+    (d.props || []).forEach(function (p) {
+      cards.push({ title: 'Uczenie: ' + (p.strategy_key || p.scope || 'propozycja'), meta: 'zakres: ' + (p.scope || '—') + ' · etap: ' + (p.stage || 'proposed') });
+    });
+    learningState.pendingTotal = cards.length;
+    belt.hidden = cards.length === 0;
+    $('learningBeltCount').textContent = cards.length ? cards.length + ' w kolejce' : '';
+    $('learningBeltCards').innerHTML = '';
+    cards.slice(0, 6).forEach(function (c) {
+      var div = document.createElement('div');
+      div.className = 'learn-card';
+      var t = document.createElement('div'); t.textContent = c.title; div.appendChild(t);
+      var mm = document.createElement('div'); mm.className = 'meta'; mm.textContent = c.meta; div.appendChild(mm);
+      $('learningBeltCards').appendChild(div);
+    });
+    if (cards.length > 6) {
+      var more = document.createElement('div');
+      more.className = 'meta';
+      more.textContent = '…i jeszcze ' + (cards.length - 6) + ' — zapytaj CORE w rozmowie.';
+      $('learningBeltCards').appendChild(more);
+    }
+    return d;
+  });
+}
+function scheduleLearningBelt() {
+  if (learningState.beltTimer) clearTimeout(learningState.beltTimer);
+  learningState.beltTimer = setTimeout(refreshLearningBelt, 300);
+}
+// Powrót do miejsca (pkt 4): miejsce zapisuje scroll, nie tury.
+var placeTimer = null;
+window.addEventListener('scroll', function () {
+  if (placeTimer) clearTimeout(placeTimer);
+  placeTimer = setTimeout(function () {
+    try { sessionStorage.setItem('core_chat_place', JSON.stringify({ y: window.scrollY, at: Date.now() })); } catch (e) {}
+  }, 150);
+}, { passive: true });
+(function initResumeAnchor() {
+  var btn = $('resumeAnchor');
+  if (!btn) return;
+  var saved = null;
+  try { saved = JSON.parse(sessionStorage.getItem('core_chat_place') || 'null'); } catch (e) {}
+  if (saved && saved.y > 240) {
+    btn.hidden = false;
+    btn.addEventListener('click', function () {
+      window.scrollTo({ top: saved.y, behavior: reducedMotion() ? 'auto' : 'smooth' });
+      btn.hidden = true;
+    });
+  }
+})();
+scheduleLearningBelt();
 $('btnBarge').addEventListener('click', function () {
   // Barge-in: cut playback NOW (speechSynthesis.cancel + mic stop),
   // then tell the session — the in-flight generation is discarded
@@ -1613,7 +1736,7 @@ document.querySelectorAll('#chipRow .chip').forEach(function (b) {
       $('hcChk').dispatchEvent(new Event('change'));
       return;
     }
-    var phrases = { balance: 'ile mam minut', approvals: 'co czeka na akceptację', learn: 'czego się nauczyłeś' };
+    var phrases = { balance: 'ile mam minut', approvals: 'co czeka na akceptację', learn: 'czego się nauczyłeś', learnlist: 'pokaż, czego się nauczyłeś', gate: 'co czeka na moją decyzję?', summary: 'podsumuj sesję' };
     if (phrases[kind]) dockHandleTranscript(phrases[kind]);
   });
 });

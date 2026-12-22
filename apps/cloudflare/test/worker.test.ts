@@ -205,6 +205,8 @@ let mistralChatCount = 0;
 const mistralAuths: string[] = [];
 let openrouterChatCount = 0;
 let openrouterLastAuthorization: string | undefined;
+let qwenChatCount = 0;
+let qwenLastAuthorization: string | undefined;
 let nvidiaChatCount = 0;
 let nvidiaLastAuthorization: string | undefined;
 let nvidiaSttCount = 0;
@@ -488,7 +490,7 @@ beforeAll(async () => {
         res.writeHead(pushStatusByPath.get(req.url ?? '') ?? pushResponseStatus);
         res.end();
       });
-    } else if (req.url?.startsWith('/groq/') || req.url?.startsWith('/mistral/') || req.url?.startsWith('/openrouter/') || req.url?.startsWith('/nvidia/') || req.url?.startsWith('/nvcf-stt/') || req.url?.startsWith('/nvcf-tts/') || req.url?.startsWith('/googleai/') || req.url?.startsWith('/google-stt/') || req.url?.startsWith('/google-tts/') || req.url?.startsWith('/hooks/') || req.url?.startsWith('/inthandler/') || req.url?.startsWith('/zadarma/') || req.url?.startsWith('/stripe/') || req.url?.startsWith('/gusbir') || req.url?.startsWith('/vatlist/')) {
+    } else if (req.url?.startsWith('/groq/') || req.url?.startsWith('/mistral/') || req.url?.startsWith('/openrouter/') || req.url?.startsWith('/qwen/') || req.url?.startsWith('/nvidia/') || req.url?.startsWith('/nvcf-stt/') || req.url?.startsWith('/nvcf-tts/') || req.url?.startsWith('/googleai/') || req.url?.startsWith('/google-stt/') || req.url?.startsWith('/google-tts/') || req.url?.startsWith('/hooks/') || req.url?.startsWith('/inthandler/') || req.url?.startsWith('/zadarma/') || req.url?.startsWith('/stripe/') || req.url?.startsWith('/gusbir') || req.url?.startsWith('/vatlist/')) {
       // CF-11 fixture: Groq/Mistral chat completions, Groq Whisper
       // transcriptions and generic integration hooks. These routes
       // need the request body, so they collect it first.
@@ -741,6 +743,32 @@ beforeAll(async () => {
           } else {
             res.writeHead(404, { 'content-type': 'application/json' });
             res.end(JSON.stringify({ error: { message: 'No endpoints found for this model (fixture)' } }));
+          }
+        } else if (req.url === '/qwen/compatible-mode/v1/chat/completions') {
+          // DashScope fixture (przyrost Qwen 2026-12-21): the
+          // compatible-mode chat path of Model Studio — answers
+          // only the two registered models (flagship + Flash);
+          // any other id gets a 404, like the real service
+          // answers an unknown model.
+          qwenChatCount++;
+          qwenLastAuthorization = req.headers.authorization;
+          if (bodyText.includes('FORCE_QWEN_429')) {
+            res.writeHead(429, { 'content-type': 'application/json' });
+            res.end(JSON.stringify({ error: { message: 'Rate limit reached (fixture)' } }));
+            return;
+          }
+          let model: string | undefined;
+          try {
+            model = (JSON.parse(bodyText) as { model?: string }).model;
+          } catch {
+            /* not JSON */
+          }
+          if (model === 'qwen3.8-max' || model === 'qwen3.8-flash') {
+            res.writeHead(200, { 'content-type': 'application/json' });
+            res.end(JSON.stringify({ choices: [{ message: { role: 'assistant', content: 'qwen-fixture-reply' } }], usage: { prompt_tokens: 9, completion_tokens: 5 } }));
+          } else {
+            res.writeHead(404, { 'content-type': 'application/json' });
+            res.end(JSON.stringify({ error: { message: 'Model not found (fixture)' } }));
           }
         } else if (req.url?.startsWith('/zadarma/')) {
           // CF-15 fixture: the Zadarma API. Signature is verified
@@ -1125,6 +1153,8 @@ beforeAll(async () => {
             MISTRAL_BASE_URL: { type: 'text', value: `${fixtureBase}/mistral` },
             OPENROUTER_API_KEY: { type: 'text', value: 'test-openrouter-key' },
             OPENROUTER_BASE_URL: { type: 'text', value: `${fixtureBase}/openrouter` },
+            DASHSCOPE_API_KEY: { type: 'text', value: 'test-dashscope-key' },
+            DASHSCOPE_BASE_URL: { type: 'text', value: `${fixtureBase}/qwen/compatible-mode` },
             NVIDIA_API_KEY: { type: 'text', value: 'test-nvidia-key' },
             NVIDIA_BASE_URL: { type: 'text', value: `${fixtureBase}/nvidia` },
             NVIDIA_STT_BASE_URL: { type: 'text', value: `${fixtureBase}/nvcf-stt` },
@@ -4864,8 +4894,9 @@ describe('CORE CF-11 (talking assistant in the CF edition)', () => {
     expect(status.body['product']).toBe('CORE');
     expect(status.body['session_engine']).toBe('durable_object');
     const providers = status.body['providers'] as { provider: string; status: string }[];
-    expect(providers.map((p) => p.provider)).toEqual(['groq', 'mistral', 'gemini', 'workers-ai', 'nvidia', 'openrouter']);
+    expect(providers.map((p) => p.provider)).toEqual(['groq', 'mistral', 'gemini', 'workers-ai', 'nvidia', 'qwen', 'openrouter']);
     expect(providers.find((p) => p.provider === 'gemini')?.status).toBe('unverified_live');
+    expect(providers.find((p) => p.provider === 'qwen')?.status).toBe('unverified_live');
     expect(providers.find((p) => p.provider === 'workers-ai')?.status).toBe('unconfigured');
     const voice = status.body['voice'] as { stt: { status: string; provider?: string }; tts: { status: string; provider?: string; voice?: string; haloVoice?: string } };
     // Google Cloud speech is wired (owner increment 2026-12-15):
@@ -4965,8 +4996,13 @@ describe('CORE CF-11 (talking assistant in the CF edition)', () => {
   });
 
   it('openrouter registry is free-only and sits last in the chat chain (owner rule 2026-12-15)', () => {
-    expect(CHAT_CHAIN).toEqual(['groq', 'mistral', 'gemini', 'workers-ai', 'nvidia', 'openrouter']);
+    expect(CHAT_CHAIN).toEqual(['groq', 'mistral', 'gemini', 'workers-ai', 'nvidia', 'qwen', 'openrouter']);
     expect(CHAT_CHAIN[CHAT_CHAIN.length - 1]).toBe('openrouter');
+    // Przyrost Qwen 2026-12-21: DashScope siada PRZED ostatnią
+    // instancją — first-party trasa rodziny podstawowej wyprzedza
+    // agregator, a reguła „OpenRouter ostatni" zostaje nietknięta.
+    expect(CHAT_CHAIN[CHAT_CHAIN.length - 2]).toBe('qwen');
+    expect(CHAT_MODELS.qwen).toBe('qwen3.8-max');
     expect(CHAT_MODELS.openrouter).toBe('z-ai/glm-5.3:free');
     expect(OPENROUTER_CHAT_MODELS.length).toBeGreaterThan(0);
     for (const m of OPENROUTER_CHAT_MODELS) {
@@ -5001,11 +5037,11 @@ describe('CORE CF-11 (talking assistant in the CF edition)', () => {
     expect(attempts[attempts.length - 1]).toMatchObject({ provider: 'nvidia', status: 'ok' });
   });
 
-  it('last resort: Groq 429 + Mistral 429 + NVIDIA 429 with Workers AI unconfigured — the free GLM-5.3 endpoint serves the turn (0.40.0)', async () => {
+  it('last resort: Groq 429 + Mistral 429 + NVIDIA 429 + Qwen 429 with Workers AI unconfigured — the free GLM-5.3 endpoint serves the turn (0.40.0; Qwen dołącza do wymuszonych błędów od 0.44.0)', async () => {
     const orBefore = openrouterChatCount;
     const turn = await api(`/v1/core/sessions/${sessionA}/turns`, KEY_CORE_A, {
       method: 'POST',
-      body: JSON.stringify({ text: 'FORCE_GROQ_429 FORCE_MISTRAL_429 FORCE_GEMINI_429 FORCE_NVIDIA_429 — ostatnia deska ratunku.' }),
+      body: JSON.stringify({ text: 'FORCE_GROQ_429 FORCE_MISTRAL_429 FORCE_GEMINI_429 FORCE_NVIDIA_429 FORCE_QWEN_429 — ostatnia deska ratunku.' }),
     });
     expect(turn.status).toBe(200);
     expect(turn.body['status']).toBe('completed');
@@ -5022,6 +5058,36 @@ describe('CORE CF-11 (talking assistant in the CF edition)', () => {
     const status = await api('/v1/core/status', KEY_CORE_A);
     const providers = status.body['providers'] as { provider: string; model: string }[];
     expect(providers[providers.length - 1]).toMatchObject({ provider: 'openrouter', model: 'z-ai/glm-5.3:free' });
+  });
+
+  it('qwen (DashScope) serves the turn when every earlier HTTP provider is rate-limited — before the OpenRouter last resort (przyrost 2026-12-21)', async () => {
+    const qwenBefore = qwenChatCount;
+    const orBefore = openrouterChatCount;
+    // ŚWIEŻA sesja: historia sesji A niesie już marker
+    // FORCE_QWEN_429 z testu ostatniej deski powyżej, a ciało
+    // żądania czatu zawiera historię — na sesji A Qwen padałby
+    // wiecznie. Tu historia jest czysta i decyduje tylko tekst
+    // tej tury.
+    const fresh = await api('/v1/core/sessions', KEY_CORE_A, { method: 'POST', body: JSON.stringify({ mode: 'text' }) });
+    expect(fresh.status).toBe(201);
+    const turn = await api(`/v1/core/sessions/${String(fresh.body['id'])}/turns`, KEY_CORE_A, {
+      method: 'POST',
+      body: JSON.stringify({ text: 'FORCE_GROQ_429 FORCE_MISTRAL_429 FORCE_GEMINI_429 FORCE_NVIDIA_429 — przejmij, Qwen.' }),
+    });
+    expect(turn.status).toBe(200);
+    expect(turn.body['status']).toBe('completed');
+    expect(turn.body['provider']).toBe('qwen');
+    expect(turn.body['model']).toBe('qwen3.8-max');
+    expect(turn.body['reply']).toBe('qwen-fixture-reply');
+    expect(qwenChatCount).toBe(qwenBefore + 1);
+    // The gateway injected the DashScope key itself, only to the
+    // registered DashScope destination.
+    expect(qwenLastAuthorization).toBe('Bearer test-dashscope-key');
+    // OpenRouter (the last resort) was NOT touched — Qwen sits
+    // before it in the chain.
+    expect(openrouterChatCount).toBe(orBefore);
+    const attempts = turn.body['attempts'] as { provider: string; status: string }[];
+    expect(attempts[attempts.length - 1]).toMatchObject({ provider: 'qwen', status: 'ok' });
   });
 
   it('barge-in discards the in-flight generation: the slow answer never enters the history', async () => {
@@ -6327,7 +6393,7 @@ describe('CF-13 LUMEN (visual identity layer)', () => {
     const icon = await (await worker.fetch('http://radar.local/icon.svg')).text();
     expect(icon).toContain('polyline');
     const sw = await (await worker.fetch('http://radar.local/sw.js')).text();
-    expect(sw).toContain('core-shell-v22-aether'); // AETHER bumped the shell cache for the 0.32 frontend build
+    expect(sw).toContain('core-shell-v23-aether'); // AETHER bumped the shell cache for the 0.32 frontend build
   }, 60_000);
 
   it('buildSignalShape: seeded Mission Control data draws a real deterministic line; no data stays flat', async () => {
@@ -7441,7 +7507,7 @@ describe('CORE CF-20 (single-cron DREAMS + ULTRA shell)', () => {
   it('the served shell is the CF-20 ULTRA build (cache name + help view present)', async () => {
     const worker = await mf.getWorker();
     const sw = await (await worker.fetch('http://radar.local/sw.js')).text();
-    expect(sw).toContain('core-shell-v22-aether');
+    expect(sw).toContain('core-shell-v23-aether');
     const html = await (await worker.fetch('http://radar.local/')).text();
     expect(html).toContain('id="view-help"');
     expect(html).toContain('data-view="help"');

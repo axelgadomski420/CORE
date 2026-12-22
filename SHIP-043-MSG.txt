@@ -1,0 +1,106 @@
+CORE 0.46.0-uczenie-w-rozmowie — uczenie systemu WIDOCZNE w rozmowie: pas „Czeka na Twoją decyzję", chipsy uczenia, linia pochodzenia odpowiedzi, powrót do miejsca i podsumowanie uczenia sesji (przyrost dopracowania „jak w Purre", bramka CORE 5/5)
+
+Program właściciela (2026-12-22 05:01): dopracowanie + innowacje
+z bramką CORE we wszystkich aplikacjach AXUI, wzór = przyrosty
+Purre R1–R3. Dla CORE priorytet właściciela: powierzchnia rozmowy
++ widoczność uczenia się systemu — propozycje pamięci czekające
+na bramkę właściciela mają być WIDOCZNE w rozmowie, nie ukryte.
+
+STAN WYJŚCIOWY (fakt, nie założenie): serwerowo propozycje
+pamięci istniały od dawna — brain_memories o statusie 'proposed'
+(brain.ts: wszystko poza explicit_statement ląduje jako proposed
+i NIE jest używane, dopóki bramka właściciela nie przepuści;
+konsumpcja filtruje wyłącznie 'active'), z endpointem
+GET /v1/brain/memory?status=proposed, a obok propozycje uczenia
+GET /v1/learning/proposals. PWA nie pokazywała ŻADNEGO z nich —
+właściciel nie widział, co czeka na jego decyzję. Ten przyrost
+zamyka tę lukę wyłącznie po stronie powierzchni rozmowy:
+zero zmian backendu, zero nowych endpointów, zero ekranów
+ustawień.
+
+BRAMKA CORE (żywy CORE, core.axui.pl, sesja tekstowa kluczem
+aplikacji — ta sama droga co załoga Purre R2; pełny przebieg:
+~/workspace/axui-polish-2026-12-22/BRAMKA-CORE-CORE.md):
+5/5 propozycji PRZYJĘTYCH, w tym 1 i 4 Z POPRAWKAMI:
+1. Pas „Czeka na Twoją decyzję" — PRZYJĘTA Z POPRAWKĄ
+   (odświeżanie z debounce ~300 ms, by nie przerywać wypowiedzi).
+2. Chipsy szybkich poleceń rozmowy — PRZYJĘTA.
+3. Linia pochodzenia odpowiedzi — PRZYJĘTA.
+4. Powrót do miejsca w rozmowie — PRZYJĘTA Z POPRAWKĄ
+   (zapis miejsca na zdarzeniu scroll, nie na turach).
+5. Podsumowanie uczenia na końcu sesji — PRZYJĘTA.
+Kolejność wdrożenia wg CORE: chipsy → linia pochodzenia →
+pas → powrót do miejsca → podsumowanie. Obie poprawki wdrożone.
+
+CO POWSTAŁO (apps/cloudflare/public/: index.html, app.js,
+style.css, sw.js; src/public-assets.ts regenerowany
+scripts/build-public.mjs)
+
+1. Pas „Czeka na Twoją decyzję" (nad polem czatu, w karcie
+   rozmowy): karty propozycji pamięci (status=proposed: treść,
+   rodzaj, podmiot, pewność, źródło z provenance) i propozycji
+   uczenia przed decyzją (strategy_key, zakres, etap), licznik
+   kolejki, maks. 6 kart + linia „…i jeszcze N — zapytaj CORE
+   w rozmowie". TYLKO ODCZYT — pas nie woła żadnego endpointu
+   decyzji ani transycji; decyzja nadal zapada w rozmowie /
+   na istniejącej bramce, a pod pasem stoi to wprost:
+   „To propozycje systemu — nie działają, dopóki ich nie
+   przyjmiesz w rozmowie z CORE." Odświeżanie: start strony,
+   start sesji i po każdej turze — przez scheduleLearningBelt
+   z debounce 300 ms (poprawka bramki). Gdy endpointy są
+   niedostępne dla bieżącego klucza, pas po prostu się nie
+   pokazuje (uczciwa degradacja, bez fałszywych danych).
+
+2. Chipsy uczenia w istniejącym rzędzie chipsów rozmowy:
+   „Pokaż, czego się nauczyłeś", „Co czeka na moją decyzję?",
+   „Podsumuj sesję" — idą tą samą drogą co pozostałe chipsy
+   (dockHandleTranscript, kanoniczna fraza jako zwykła tura
+   rozmowy), czyli sterowanie rozmową, nie ustawienia.
+
+3. Linia pochodzenia odpowiedzi: meta pod każdą odpowiedzią
+   asystenta dokłada — z pól, które endpoint tury już zwraca —
+   served_by po ludzku (odpowiedź modelu / z pamięci
+   podręcznej / z reguł (bez modelu) / zapasowa), dopisek
+   „po przełączeniu na dostawcę zapasowego" przy failoverze
+   (attempts > 1) i „tryb ograniczony: X" przy brain_mode
+   innym niż full. Brak pola = brak dopisku (bez zgadywania).
+
+4. Powrót do miejsca: pozycja przewijania zapisywana do
+   sessionStorage na zdarzeniu scroll z debounce 150 ms
+   (poprawka bramki — nie na turach); po powrocie na stronę,
+   gdy zapisane miejsce jest głębokie (>240 px), pokazuje się
+   przycisk „↩ Wróć do miejsca, w którym skończyłeś"
+   (scroll smooth, przy reduced-motion natychmiastowy).
+
+5. Podsumowanie uczenia sesji: start sesji zapamiętuje
+   licznik oczekujących propozycji (punkt odniesienia);
+   zakończenie sesji dokłada do rozmowy jedną linię:
+   „Uczenie: w tej sesji przybyło X propozycji czekających
+   na decyzję; łącznie na Twoją decyzję czeka Y." Liczniki
+   z tych samych endpointów co pas; gdy endpointy niedostępne,
+   linia się nie pokazuje.
+
+6. Styl: .learning-belt/.learn-card na tokenach Wyglądu 3
+   (glass/line/acc), animacja jednorazowa core-belt-in tylko
+   przy prefers-reduced-motion: no-preference; motyw główny
+   bez zmian. Cache powłoki PWA: core-shell-v22 → v23.
+   Wersja: APP_VERSION 0.45.0-wyglad3 → 0.46.0-uczenie-w-rozmowie.
+
+TESTY
+- Nowy test/learning-belt.test.ts: 6 testów kontraktu
+  powierzchni (obecność pasa/kotwicy/chipsów w HTML, endpointy
+  odczytu i BRAK wywołań decyzji w kodzie pasa, poprawki
+  bramki: debounce 300 ms + zapis na scrollu, pola linii
+  pochodzenia, licznik podsumowania, tokeny/reduced-motion
+  w CSS).
+- node --check public/app.js: OK.
+- Pełna suita repo: patrz AUDYT-CORE.md (liczby końcowe).
+
+GRANICE DOTRZYMANE
+- Tylko darmowe trasy; ceny i pule minut bez zmian; motyw
+  Wyglądu 3 bez zmian; bez ekranów ustawień (wszystko przez
+  rozmowę); zero zmian backendu i schematu D1.
+- Przyrost LOKALNY: zero pusha, zero deployu — deploy wykonuje
+  koordynator sekwencyjnie (instrukcja w AUDYT-CORE.md).
+- Klucz aplikacji użyty do bramki CORE istniał wyłącznie
+  w pamięci procesu wykonawcy; nie ma go w żadnym pliku.

@@ -209,10 +209,22 @@
     <div class="card">
       <div id="msgs"><div class="msg tool">Cześć! Jestem CORE. Naciśnij przycisk telefonu i powiedz, co masz dziś do zrobienia — albo napisz tutaj. Odpowiadam na żywo, z Twoich danych.</div></div>
       <div id="filler"></div>
+      <!-- 0.46: pas uczenia — propozycje pamięci i uczenia czekające na
+           decyzję właściciela, WIDOCZNE w rozmowie (tylko odczyt;
+           decyzja nadal zapada w rozmowie / na istniejącej bramce). -->
+      <div id="learningBelt" class="learning-belt" hidden>
+        <div class="learning-belt-head"><span>✦ Czeka na Twoją decyzję</span><span class="meta" id="learningBeltCount"></span></div>
+        <div id="learningBeltCards"></div>
+        <div class="meta">To propozycje systemu — nie działają, dopóki ich nie przyjmiesz w rozmowie z CORE.</div>
+      </div>
+      <button id="resumeAnchor" class="ghost resume-anchor" hidden>↩ Wróć do miejsca, w którym skończyłeś</button>
       <div class="row chips" id="chipRow">
         <button class="chip" data-chip="balance">Saldo minut</button>
         <button class="chip" data-chip="approvals">Co czeka na akceptację?</button>
         <button class="chip" data-chip="learn">Ostatnie ustalenia</button>
+        <button class="chip" data-chip="learnlist">Pokaż, czego się nauczyłeś</button>
+        <button class="chip" data-chip="gate">Co czeka na moją decyzję?</button>
+        <button class="chip" data-chip="summary">Podsumuj sesję</button>
         <button class="chip" data-chip="contrast">Tryb wysokiego kontrastu</button>
       </div>
       <div class="row" style="margin-top:10px">

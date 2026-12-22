@@ -1079,3 +1079,24 @@ html[data-look="wyglad-3"] main { padding-bottom: 32px; }
 @media (prefers-reduced-motion: reduce) {
   html[data-look="wyglad-3"] body::before { background: var(--aura); }
 }
+
+/* 0.46: pas uczenia w rozmowie + kotwica powrotu do miejsca.
+   Tokeny Wyglądu 3 (glass/acc/line), animacja jednorazowa,
+   prefers-reduced-motion respektowane jak reszta systemu ruchu. */
+.learning-belt {
+  margin: 12px 0 4px; padding: 12px 14px;
+  background: var(--glass-lo); border: 1px solid var(--line);
+  border-radius: 16px;
+}
+.learning-belt-head { display: flex; justify-content: space-between; align-items: baseline; font-weight: 650; color: var(--txt); margin-bottom: 8px; }
+.learn-card {
+  padding: 8px 10px; margin: 6px 0;
+  background: var(--glass); border: 1px solid var(--glass-edge);
+  border-radius: 12px; color: var(--txt); font-size: 14.5px;
+}
+.resume-anchor { margin: 10px 0 2px; }
+@media (prefers-reduced-motion: no-preference) {
+  .learning-belt { animation: core-belt-in 0.28s ease both; }
+  .learn-card { animation: core-belt-in 0.28s ease both; }
+}
+@keyframes core-belt-in { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
