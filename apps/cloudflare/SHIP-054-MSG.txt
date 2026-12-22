@@ -1,0 +1,94 @@
+CORE 0.54.0-dokumenty — MIEJSCE DOKUMENTÓW W CORE (widok dokumentów ekosystemu)
+
+Przyrost domyka wątek wzorów dokumentów z 2026-12-22: każdy wzór ma
+swoje miejsce w aplikacji, która go używa (SALDO — wzory firmowe,
+live; LEGAL — wzory z analizy umów, live; Purre Pets — dokumenty
+hodowli, live), a CORE dostaje miejsce, z którego właściciel widzi
+wszystkie rejestry naraz. Generowanie dokumentów zostaje w rozmowie
+(zasada ekosystemu: wszystko wykonuje LLM) — widok jest miejscem
+dokumentów, nie formularzem i nie bramką.
+
+Zakres:
+- src/documents.ts: lustro odczytowe rejestrów wzorów SALDO i LEGAL.
+  GET /v1/core/documents (scope core:read) pobiera na żywo katalogi
+  obu aplikacji przez bramę egress (source_read) i normalizuje je do
+  wspólnego kształtu (id, nazwa, kategoria, podstawa, liczba pól).
+  Statusy uczciwe, zero fikcji: live (katalog pobrany),
+  auth_required (rejestr za sesją tamtej aplikacji — dziś SALDO:
+  pozycji nie wymyślamy, lista pusta, notka prowadzi do aplikacji),
+  unavailable / error przy awarii odczytu.
+- src/egress.ts: dwie nowe zarejestrowane destynacje source_read —
+  'legal-templates' (legal.axui.pl) i 'saldo-templates'
+  (saldo.axui.pl), z nadpisaniami LEGAL_TEMPLATES_BASE_URL /
+  SALDO_TEMPLATES_BASE_URL w Env (src/providers.ts), wzorem
+  pozostałych destynacji rejestru.
+- UI Wyglądu 3: widok „Dokumenty" (public/index.html + public/app.js,
+  refreshDocuments) — karty źródeł ze statusem na żywo (pill z kropką),
+  tabela wzorów z podstawą i liczbą pól, stempel czasu odczytu
+  i wskazówka, że dokument powstaje w rozmowie z CORE. Pozycja
+  w menu „Więcej" obok Integracji.
+- test/documents.test.ts: 9 testów (normalizacja kształtu LEGAL
+  i kształtów tolerowanych, odrzucanie pozycji bez id/nazwy,
+  klasyfikacja statusów, auth_required bez pozycji, unavailable
+  przy wyjątku fetchera, kompozycja obu źródeł, rejestracja
+  destynacji egress na właściwe hosty). Sieć w testach: brak
+  (fetcher wstrzykiwany).
+
+Weryfikacja przy budowie: typecheck czysty; documents.test.ts 9/9,
+theme.test.ts 14/14, worker.test.ts 260/260, pełna suita zielona
+(wynik w raporcie przyrostu).
+
+Granice i kolejność shipu (stan na wieczór 2026-12-22): przyrost
+powstał na gałęzi dokumenty-widok na wierzchu 0.52.0, bez deployu
+w przebiegu budowy. Ship idzie w kolejce po 0.53.0-glowa-gpt-oss
+(zmiana głowy wyshipowana wcześniej tego wieczoru): gałąź
+dokumenty-widok zmergowana do main na wierzch 0.53.0, a numer wersji
+poprawiony z 0.53.0-dokumenty na 0.54.0-dokumenty z powodu kolizji
+numerów 0.53.0 (audyt zbiorczy, pozycja B2). Ship drogą bez kart
+(DEPLOY-BEZ-KART), migracja 0042 w kroku shipu.
+APP_VERSION w wrangler.toml: 0.54.0-dokumenty.
+
+DOPISANE W TYM SAMYM PRZYROŚCIE (polecenie właściciela 2026-12-22
+19:16): GENEROWANIE DOKUMENTÓW ROZMOWĄ. Gdy żądanie dokumentowe
+w czacie CORE nie jest pokryte przez żaden katalog wzorów
+SALDO/LEGAL, CORE generuje profesjonalny szkic dokumentu z opisu
+użytkownika — „bez przesady, ma być profesjonalnie":
+- src/document-generation.ts: (1) wykrywanie żądania
+  dokumentowego (heurystyka PL: czasownik tworzenia + rzeczownik
+  dokumentowy albo rzeczownik na początku wypowiedzi; zwykła
+  rozmowa o dokumentach żądaniem nie jest); (2) wykrywanie braku
+  pokrycia na TYCH SAMYCH katalogach co widok (reuse
+  getEcosystemDocuments z documents.ts, brama egress) —
+  dopasowanie po znormalizowanych tokenach z tolerancją odmiany;
+  pokrywać mogą tylko źródła 'live', katalog auth_required /
+  unavailable jest raportowany jako pokrycie NIEPEWNE
+  (unknown_sources), nigdy jako udowodniony brak wzoru;
+  (3) generowanie kolektywem CORE przez runChatTurn (istniejący
+  routing, tylko darmowe modele) ze ścisłym promptem: szkielet
+  właściwy dla typu dokumentu (strony, przedmiot, postanowienia
+  w paragrafach, terminy, postanowienia końcowe, podpisy),
+  wyłącznie fakty z opisu użytkownika, luki wyłącznie jako
+  [DO UZUPEŁNIENIA: …], zero wymyślonych stron/kwot/dat/podstaw
+  prawnych, oznaczenie „wygenerowany z opisu — wzór roboczy do
+  weryfikacji, nie porada prawna" wymuszane KODEM (ensureDraft
+  Marking), nie posłuszeństwem modelu; (4) porażka kolektywu =
+  status generation_failed i ZERO zapisu — CORE nie udaje szkicu.
+- Magazyn: migracja 0042, tabela generated_documents w D1 CORE
+  (wzorzec trwałości tego Workera) — treść, żądanie-źródło jako
+  dowód pochodzenia, lista luk (gaps_json), provider/model trasy.
+- Widok: GET /v1/core/documents zwraca dodatkowo pole `generated`
+  (DTO ze statusem 'generated', źródło 'core') — szkice widoczne
+  w widoku „Dokumenty" Wyglądu 3 osobną kartą, z wypisanymi
+  lukami i treścią, wyraźnie odróżnione od wzorów rejestrów.
+  POST /v1/core/documents/generate (scope core:write) to wejście
+  rozmowy: 'covered' (200, ze wskazanymi wzorami) / 'generated'
+  (201, ze szkicem) / generation_failed (502) / 400, gdy tekst
+  nie jest żądaniem dokumentowym.
+- test/document-generation.test.ts: 13 testów (wykrywanie,
+  pokrycie i jego brak, katalog nielive, prompt i jego zasady,
+  extractGaps, wymuszenie oznaczenia, generowanie przy
+  zamockowanym modelu — runner i fetcher wstrzykiwane, sieć:
+  brak — zapis w prawdziwym D1 Miniflare ze wszystkimi
+  migracjami, widoczność w kształcie GET /v1/core/documents,
+  porażka bez zapisu). worker.test.ts: licznik migracji 41→42.
+  public-assets.ts przeregenerowane skryptem build-public.mjs.

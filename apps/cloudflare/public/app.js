@@ -42,6 +42,7 @@ function showView(name) {
     if (name === 'ecosystem') refreshEcosystem();
     if (name === 'counter') refreshCounter();
     if (name === 'integrations') refreshIntegrations();
+    if (name === 'documents') refreshDocuments();
     if (name === 'memory') { refreshMemory(); refreshSummaries(); refreshLogs(); }
     if (name === 'mission') refreshMission();
     if (name === 'approvals') refreshApprovals();
@@ -990,6 +991,62 @@ function refreshIntegrations() {
       html += '<tr><td>' + esc(i.tool_name) + '</td><td>' + esc(i.app_key) + '</td><td>' + esc(i.endpoint_url) + '</td><td>' + esc(i.method) + '</td><td>' + esc(i.status) + '</td><td>' + esc(i.preset_key || '—') + '</td><td>' + (i.async_queue_after ? 'tak' : 'nie') + '</td><td>' + (i.requires_approval ? 'tak' : 'nie') + '</td><td>' + esc(i.filler_phrase || '—') + '</td></tr>';
     });
     $('intList').innerHTML = html + '</table>';
+  });
+}
+// ------------------------------------------------------------ dokumenty (miejsce dokumentów ekosystemu)
+// Lustro rejestrów wzorów SALDO i LEGAL z /v1/core/documents.
+// Statusy są uczciwe: 'live' = katalog pobrany; 'auth_required' =
+// rejestr za sesją tamtej aplikacji (pozycji nie wymyślamy);
+// 'unavailable'/'error' = odczyt się nie udał. Generowanie
+// dokumentów zostaje w rozmowie — ten widok nie ma formularza.
+var DOC_STATUS_LABEL = {
+  live: 'na żywo',
+  auth_required: 'wymaga zalogowania w aplikacji',
+  unavailable: 'niedostępny',
+  error: 'błąd odczytu'
+};
+function refreshDocuments() {
+  var box = $('docSources');
+  if (!box) return;
+  api('/v1/core/documents').then(function (r) {
+    if (r.status !== 200) { box.innerHTML = '<span class="empty">Brak danych — sprawdź klucz API.</span>'; return; }
+    var sources = (r.body && r.body.sources) || [];
+    if (!sources.length) { box.innerHTML = '<span class="empty">Brak rejestrów dokumentów.</span>'; return; }
+    // Szkice wygenerowane rozmową (status 'generated'): osobna
+    // karta, wyraźnie odróżniona od wzorów rejestrów — szkic CORE
+    // powstaje tylko, gdy żaden wzór SALDO/LEGAL nie pokrywa
+    // żądania; treść niesie oznaczenie wzoru roboczego i luki
+    // [DO UZUPEŁNIENIA: …] wypisane wprost pod tytułem.
+    var generated = (r.body && r.body.generated) || [];
+    var genHtml = '';
+    if (generated.length) {
+      genHtml = '<div class="card"><span class="pill"><span class="dot"></span><b>CORE</b>&nbsp;szkice wygenerowane rozmową</span>'
+        + '<div class="meta" style="margin-top:6px">Wzór roboczy do weryfikacji, nie porada prawna. Powstały z opisu w rozmowie, bo żaden wzór SALDO ani LEGAL nie pokrywał żądania.</div>'
+        + generated.map(function (g) {
+          var h = '<div style="margin-top:10px"><b>' + esc(g.title) + '</b> <span class="meta">(' + esc(g.doc_type) + ', ' + new Date(g.created_at).toLocaleString('pl-PL') + (g.model ? ', model: ' + esc(g.model) : '') + ')</span>';
+          if (g.gaps && g.gaps.length) h += '<div class="meta">Do uzupełnienia: ' + g.gaps.map(esc).join('; ') + '</div>';
+          h += '<details><summary class="meta">Treść szkicu</summary><pre style="white-space:pre-wrap">' + esc(g.content) + '</pre></details></div>';
+          return h;
+        }).join('') + '</div>';
+    }
+    box.innerHTML = genHtml + sources.map(function (s) {
+      var dotCls = s.status === 'live' ? 'dot live' : 'dot';
+      var html = '<div class="card"><span class="pill"><span class="' + dotCls + '"></span><b>' + esc(s.app) + '</b>&nbsp;' + esc(DOC_STATUS_LABEL[s.status] || s.status) + '</span>';
+      html += ' <a class="meta" href="' + esc(s.app_url) + '" target="_blank" rel="noopener">' + esc(s.app_url) + '</a>';
+      html += '<div class="meta" style="margin-top:6px">' + esc(s.note || '') + '</div>';
+      if (s.items && s.items.length) {
+        html += '<table><tr><th>Wzór</th><th>Kategoria</th><th>Podstawa</th><th>Pola</th></tr>';
+        s.items.forEach(function (i) {
+          html += '<tr><td>' + esc(i.name) + '</td><td>' + esc(i.category || '—') + '</td><td>' + esc(i.basis || '—') + '</td><td>' + (i.fields_count == null ? '—' : i.fields_count) + '</td></tr>';
+        });
+        html += '</table>';
+      }
+      return html + '</div>';
+    }).join('');
+    var meta = $('docMeta');
+    if (meta && r.body.generated_at) meta.textContent = 'Stan rejestrów z ' + new Date(r.body.generated_at).toLocaleString('pl-PL') + '. Nowy dokument utworzysz w rozmowie z CORE.';
+  }).catch(function () {
+    box.innerHTML = '<span class="empty">Nie udało się pobrać rejestrów dokumentów.</span>';
   });
 }
 $('appKeySel').addEventListener('change', function () {

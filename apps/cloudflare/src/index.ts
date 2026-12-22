@@ -104,6 +104,13 @@ import {
 import { handleCoreEventsBatch } from './corequeue.js';
 import { listToolRejections, listTools, toolRegistryDto } from './tool-registry.js';
 import { capabilityGapDto, listCapabilityGaps } from './capability-gaps.js';
+import { getEcosystemDocuments } from './documents.js';
+import {
+  generateDocumentFromConversation,
+  generatedDocumentDto,
+  listGeneratedDocuments,
+} from './document-generation.js';
+import { systemEgressContext } from './egress.js';
 import {
   ensureCoreMainNumber,
   getTelephonySettings,
@@ -1994,6 +2001,78 @@ async function handleFetch(req: Request, env: Env, ctx?: ExecutionContext): Prom
         ...(Number.isFinite(limitParam) && limitParam > 0 ? { limit: limitParam } : {}),
       });
       return json({ items: gaps.map(capabilityGapDto) });
+    }
+    // Miejsce dokumentów (0.53.0-dokumenty): lustro rejestrów
+    // wzorów SALDO i LEGAL dla widoku „Dokumenty" w UI CORE —
+    // odczyt na żywo przez bramę egress (src/documents.ts),
+    // statusy uczciwe (live / auth_required / unavailable /
+    // error), generowanie dokumentów zostaje w rozmowie.
+    if (path === '/v1/core/documents' && method === 'GET') {
+      const { key } = await requireBrain(env, req, 'core:read');
+      // Szkice CORE z D1 (migracja 0042): awaria magazynu nie
+      // wywraca odczytu katalogów — pusta lista, katalogi uczciwe.
+      let generated: ReturnType<typeof generatedDocumentDto>[] = [];
+      try {
+        generated = (await listGeneratedDocuments(db, key.organizationId)).map(generatedDocumentDto);
+      } catch (e) {
+        console.error('generated documents list failed:', e instanceof Error ? e.message : String(e));
+      }
+      const data = await getEcosystemDocuments(
+        env,
+        systemEgressContext('documents_registry_read', { organizationId: key.organizationId }),
+        undefined,
+        generated,
+      );
+      return json({ sources: data.sources, generated: data.generated, generated_at: data.generated_at });
+    }
+    // Generowanie rozmową (0.53.0, część 2): żądanie dokumentowe
+    // z czatu/misji — treść żądania w polu request (albo text).
+    // Pokrycie w katalogach SALDO/LEGAL = odpowiedź 'covered'
+    // ze wskazanymi wzorami (dokument powstaje w aplikacji
+    // rejestru); brak pokrycia = profesjonalny szkic CORE zapisany
+    // w D1 i widoczny powyżej ze statusem 'generated' (201).
+    // Zapis wymaga 'core:write'; porażka kolektywu = 502 bez zapisu.
+    if (path === '/v1/core/documents/generate' && method === 'POST') {
+      const { key } = await requireBrain(env, req, 'core:write');
+      const body = (await req.json().catch(() => null)) as Record<string, unknown> | null;
+      const requestText =
+        (typeof body?.['request'] === 'string' && body['request']) ||
+        (typeof body?.['text'] === 'string' && body['text']) ||
+        '';
+      if (!requestText.trim()) throw new HttpError(400, 'invalid_body', 'request (the document request from the conversation) is required');
+      const outcome = await generateDocumentFromConversation(env, {
+        organizationId: key.organizationId,
+        requestText,
+        actorId: key.keyId,
+        sessionId: typeof body?.['session_id'] === 'string' ? body['session_id'] : null,
+        egressCtx: systemEgressContext('documents_coverage_check', { organizationId: key.organizationId }),
+      });
+      if (outcome.status === 'not_document_request') {
+        throw new HttpError(400, 'not_document_request', 'The request does not name a document to prepare');
+      }
+      if (outcome.status === 'generation_failed') {
+        return json(
+          { status: outcome.status, doc_type: outcome.detection.doc_type, coverage: outcome.coverage, attempts: outcome.attempts, error: outcome.error },
+          502,
+        );
+      }
+      if (outcome.status === 'covered') {
+        return json({
+          status: outcome.status,
+          doc_type: outcome.detection.doc_type,
+          matches: outcome.coverage.matches.map((m) => ({ source: m.item.source, id: m.item.id, name: m.item.name })),
+          unknown_sources: outcome.coverage.unknown_sources,
+        });
+      }
+      return json(
+        {
+          status: outcome.status,
+          doc_type: outcome.detection.doc_type,
+          unknown_sources: outcome.coverage.unknown_sources,
+          document: outcome.document,
+        },
+        201,
+      );
     }
     if (path === '/v1/core/integrations' && method === 'GET') {
       const { key } = await requireBrain(env, req, 'core:read');

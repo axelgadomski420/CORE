@@ -153,6 +153,10 @@ export interface Env {
   // CF-4 watch adapters (Sejm proceedings/votings, dane.gov.pl, GitHub).
   SEJM_BASE_URL?: string;
   DANE_GOV_PL_BASE_URL?: string;
+  /** Katalogi wzorów dokumentów ekosystemu (widok dokumentów
+   * w CORE, src/documents.ts) — nadpisania baz LEGAL i SALDO. */
+  LEGAL_TEMPLATES_BASE_URL?: string;
+  SALDO_TEMPLATES_BASE_URL?: string;
   GITHUB_BASE_URL?: string;
   /** Optional GitHub token (SECRET — `wrangler secret put GITHUB_TOKEN`).
    * Without it GitHub allows 60 core requests/hour per egress IP; with

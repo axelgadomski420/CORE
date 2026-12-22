@@ -121,7 +121,7 @@ crons = ["*/15 * * * *", "30 1 * * *"]
 # cannot reach private ranges from the edge anyway, and this flag exists
 # solely so Miniflare tests can use a local HTTP fixture server.
 ALLOW_PRIVATE_TARGETS = "false"
-APP_VERSION = "0.53.0-glowa-gpt-oss"
+APP_VERSION = "0.54.0-dokumenty"
 # CF-12 global D1 write governor (src/governor.ts). Default in code:
 # 90000 = the Free plan's 100,000 rows written/day minus a 10% margin.
 # D1_WRITES_DAILY_LIMIT = "90000"

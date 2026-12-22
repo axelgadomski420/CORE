@@ -143,6 +143,10 @@ export function resolveSourceDestination(env: Env, destinationId: string): Sourc
       return fixed('eur-lex', base(env.EURLEX_BASE_URL, 'https://publications.europa.eu'));
     case 'vat-whitelist':
       return fixed('vat-whitelist', base(env.VAT_WHITELIST_BASE_URL, 'https://wl-api.mf.gov.pl'));
+    case 'legal-templates':
+      return fixed('legal-templates', base(env.LEGAL_TEMPLATES_BASE_URL, 'https://legal.axui.pl'));
+    case 'saldo-templates':
+      return fixed('saldo-templates', base(env.SALDO_TEMPLATES_BASE_URL, 'https://saldo.axui.pl'));
     default:
       return null;
   }
