@@ -113,11 +113,12 @@ export const LLM_POOL: readonly LlmModelEntry[] = [
   // probe of the owner's Groq account returned 404
   // model_not_found; the live catalog (11 models) carries no
   // Llama chat id at all.
-  { provider: 'mistral', model: 'mistral-small-latest', billingType: 'free', priceInPer1M: 0.1, priceOutPer1M: 0.3, dailyRequests: 2000, dailyTokens: 1_000_000, chatPrimary: true },
-  { provider: 'mistral', model: 'mistral-large-latest', billingType: 'free', priceInPer1M: 2.0, priceOutPer1M: 6.0, dailyRequests: 2000, dailyTokens: 1_000_000 },
-  { provider: 'gemini', model: 'gemini-4-hydrogen', billingType: 'free', priceInPer1M: 1.5, priceOutPer1M: 7.5, dailyRequests: 20, dailyTokens: null },
-  { provider: 'gemini', model: 'gemini-3.8-flash', billingType: 'free', priceInPer1M: 1.5, priceOutPer1M: 7.5, dailyRequests: 500, dailyTokens: null, chatPrimary: true },
-  { provider: 'gemini', model: 'gemini-3.6-flash', billingType: 'free', priceInPer1M: 1.5, priceOutPer1M: 7.5, dailyRequests: 500, dailyTokens: null },
+  // Wiersze puli Mistral i Gemini REMOVED 2026-12-22
+  // (0.48.0): obie trasy zdemotowane decyzją właściciela
+  // (Mistral — martwy billing 402; Gemini — zero żywych
+  // odpowiedzi + trening/ryzyko płatnego Tier 1). Pula nie
+  // mierzy dostawców, których CORE nie woła — jak przy
+  // democji Qwen w 0.47.0.
   // CF-26: the Workers AI chat primary is the collective's
   // foundation (Qwen3.8-27B since the 2026-12-16 pyramid
   // increment replaced the withdrawn Qwen3-30B-A3B id); the rest
@@ -165,7 +166,9 @@ export const LLM_POOL: readonly LlmModelEntry[] = [
   // Muse paid entry activates only through a future paid route;
   // it is config-honest here (priced, budgeted, never called
   // while unreachable).
-  { provider: 'gemini', model: 'gemini-3.6-flash', billingType: 'paid', priceInPer1M: 1.5, priceOutPer1M: 7.5, dailyRequests: null, dailyTokens: null, paidFallback: true },
+  // Płatny wpis Gemini REMOVED 2026-12-22 (0.48.0) wraz
+  // z democją dostawcy — płatna instancja awaryjna nie może
+  // prowadzić na trasę, której CORE nie woła wcale.
   { provider: 'openrouter', model: 'meta/muse-ember-1.1', billingType: 'paid', priceInPer1M: 0.07, priceOutPer1M: 0.35, dailyRequests: null, dailyTokens: null, paidFallback: true },
 ];
 
@@ -509,11 +512,14 @@ export async function planChatRoute(db: D1Database, organizationId: string, env:
   const budget = paidBudget(env);
   let paid: LlmModelEntry | null = null;
   if (budget.enabled && paidSpendTodayUsd < budget.dailyUsd && paidSpendMonthUsd < budget.monthlyUsd) {
-    // Reachability is the gateway's business: gemini's registry
-    // carries the Flash-Lite model, so it is the live candidate.
-    // (The OpenRouter paid entry stays unreachable while that
-    // gateway is free-only — by design, not by accident.)
-    paid = LLM_POOL.find((e) => e.paidFallback && e.provider === 'gemini') ?? null;
+    // Po democji Gemini (0.48.0, 2026-12-22) NIE MA dziś
+    // osiągalnego kandydata płatnej instancji: jedyny wpis
+    // paidFallback, który zostaje (OpenRouter Muse), jest
+    // nieosiągalny, bo forteca OpenRouter jest free-only —
+    // z założenia, nie przez pomyłkę. Kandydat zostaje więc
+    // null, dopóki właściciel nie odblokuje płatnej trasy
+    // z prawdziwą destynacją egress.
+    paid = null;
   }
   return { skip, paid, paidSpendTodayUsd, paidSpendMonthUsd };
 }

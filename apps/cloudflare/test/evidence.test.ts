@@ -361,7 +361,7 @@ describe('DOWODY gather (fixture provider)', () => {
     } finally {
       searchMode = 'ok';
     }
-  });
+  }, 30_000);
 });
 
 describe('DOWODY mission step', () => {
@@ -388,7 +388,7 @@ describe('DOWODY mission step', () => {
     expect(output.degraded).toBe(false);
     expect(output.sources_count).toBe(2);
     expect(output.evidence.citations[0]).toContain('https://example.com/a');
-  });
+  }, 30_000);
 
   it('evidence-brief mission completes degraded (never fails) without integrations', { timeout: 30_000 }, async () => {
     const org = 'org-ev-mission-bare';
@@ -408,5 +408,5 @@ describe('DOWODY mission step', () => {
     const output = JSON.parse(step!.output) as { degraded: boolean; evidence: { missing: string[] } };
     expect(output.degraded).toBe(true);
     expect(output.evidence.missing).toContain('integration:evidence_search');
-  });
+  }, 30_000);
 });

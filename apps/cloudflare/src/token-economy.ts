@@ -20,6 +20,10 @@
  *       FAILURE keeps the caller's tier-escalation ladder —
  *       which now starts from the small model — and
  *       caller-flagged escalation calls are never demoted);
+ *       only EXTERNAL tools bar the light class (hasMainClassTools
+ *       below): internal/status tools are offered on session turns
+ *       unconditionally, and letting them bar light made the class
+ *       unreachable in practice (fix 2026-12-22, audit L2);
  *     - heavy is NEVER throttled down to a small model: long-form
  *       task types have a weight floor, and a large input is
  *       heavy whatever its type.
@@ -88,8 +92,12 @@ export interface TaskWeightInput {
   /** Router v2 task type (mission plane) or the chat plane's
    * pseudo-type ('chat_fast' for a plain turn). */
   taskType?: string;
-  /** Tool definitions offered: a tool-calling turn needs room
-   * and judgement — never light. */
+  /** EXTERNAL tool definitions offered: a turn that may call a
+   * real integration needs room and judgement — never light.
+   * Internal/status tools (read-only, D1-only, no egress, no
+   * side effects) do NOT set this flag: callers pass
+   * hasMainClassTools(tools) here, not "any tools at all" —
+   * see the helper below and the 2026-12-22 fix note there. */
   hasTools?: boolean;
   /** An image rides the turn (vision): never light. */
   hasImage?: boolean;
@@ -104,6 +112,32 @@ export function classifyTaskWeight(input: TaskWeightInput): TaskWeightClass {
   if (heavyFloor) return tokens > HEAVY_FLOOR_INPUT_TOKENS ? 'heavy' : 'standard';
   if (tokens <= LIGHT_INPUT_MAX_TOKENS) return 'light';
   return 'standard';
+}
+
+/**
+ * NAPRAWA KLASY LEKKIEJ (audyt workflow 2026-12-22, luka L2 /
+ * przyrost P1): do 2026-12-22 the chat plane passed
+ * `hasTools: tools.length > 0` — and buildCoreTools ALWAYS
+ * appends the internal account-status tool, so every session
+ * turn "had tools" and the light class was constructively dead
+ * on the session path (bench 2026-12-22: 19/19 turns served by
+ * the primary model, even one-line questions). The rule's INTENT
+ * was never "any tool object exists" — it was "the turn may call
+ * a REAL integration, whose choice and arguments need the
+ * primary's judgement and payload room". Internal tools are
+ * CORE's own read-only status reads (D1-only, no egress, no
+ * side effects, no parameters worth judging): the small model
+ * may call them exactly like the primary can, so they must not
+ * force the main class. This helper is the one place that draws
+ * the line: TRUE iff at least one offered tool is EXTERNAL
+ * (not marked `internal` on its ChatToolDef). Callers pass its
+ * result as classifyTaskWeight's `hasTools` and as the
+ * output-budget tool flag (an internal call's JSON is a fixed
+ * empty-arguments object — it needs no payload room either).
+ */
+export function hasMainClassTools(tools: readonly { internal?: boolean }[] | undefined | null): boolean {
+  if (!tools) return false;
+  return tools.some((t) => !t.internal);
 }
 
 // ------------------------------------------------------------ output shape + budget
@@ -189,9 +223,13 @@ export function outputBudgetFor(input: {
  * Lista wzorców jest konserwatywna i nazwana: rodziny, których
  * rozumowanie jest udokumentowane w rejestrze kolektywu
  * (Qwen3/QwQ, gpt-oss, DeepSeek-R1, modele z '-reasoning' /
- * 'thinking' w identyfikatorze).
+ * 'thinking' w identyfikatorze). ETAP 4 (2026-12-22): doszło
+ * 'nemotron' — głowa kolektywu (Nemotron 3 Ultra) jest modelem
+ * rozumującym i od tego przyrostu realnie wykonuje kroki
+ * verify/forecast/mission; bez podłogi werdykt weryfikatora
+ * zjadłoby rozumowanie, jak wcześniej u Qwena.
  */
-export const REASONING_MODEL_PATTERN = /qwen3|qwq|gpt-oss|deepseek-r1|-reasoning|thinking/i;
+export const REASONING_MODEL_PATTERN = /qwen3|qwq|gpt-oss|deepseek-r1|-reasoning|thinking|nemotron/i;
 
 export function isReasoningModel(modelId: string): boolean {
   return REASONING_MODEL_PATTERN.test(modelId);

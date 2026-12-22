@@ -61,6 +61,15 @@ export interface FreeQuotaLimits {
 export const FREE_QUOTA_LIMITS: Record<string, FreeQuotaLimits> = {
   groq: { rpm: 30, rpd: null, minIntervalMs: 1200, dayTz: 'UTC' },
   nvidia: { rpm: 40, rpd: null, minIntervalMs: 0, dayTz: 'UTC' },
+  // gemini: po democji 0.48.0 (2026-12-22) wiersz był pasem
+  // ewidencyjnym mierzącym zero wywołań; od przywrócenia
+  // 0.49.0 tego samego dnia (klucz AI Studio właściciela
+  // zweryfikowany na żywo) pas ZNÓW JEST ŻYWYM HAMULCEM
+  // trasy Gemini — to on trzyma twardy stop, gdy API nie
+  // raportuje tieru klucza. mistral: wiersz ZOSTAJE po
+  // democji 0.48.0 wyłącznie jako pas ewidencyjny strażnika
+  // (trasa zdjęta, mierzy zero wywołań) — wzór wiersza qwen
+  // z 0.47.0 poniżej.
   gemini: { rpm: 15, rpd: 1000, minIntervalMs: 0, dayTz: 'America/Los_Angeles' },
   openrouter: { rpm: 20, rpd: 50, minIntervalMs: 0, dayTz: 'UTC' },
   mistral: { rpm: 30, rpd: null, minIntervalMs: 0, dayTz: 'UTC' },
@@ -79,8 +88,14 @@ export const FREE_QUOTA_LIMITS: Record<string, FreeQuotaLimits> = {
 };
 
 /** Per-MODEL free caps, keyed `provider/model`, for models whose
- * free quota is far tighter than their provider's. Today:
- * gemini-4-hydrogen — the pyramid's head works rarely by design.
+ * free quota is far tighter than their provider's. Jedyny wpis:
+ * gemini-4-hydrogen — historyczna głowa piramidy. Po
+ * przywróceniu Gemini (0.49.0, 2026-12-22) hydrogen NIE
+ * wraca do rejestru ani do żadnej trasy (głową zostaje
+ * Nemotron 3 Ultra), więc kap zostaje pasem strażniczym dla
+ * identyfikatora, którego CORE nie woła — mierzy zero
+ * wywołań, a gdyby identyfikator kiedykolwiek wrócił do
+ * fortecy, jego twardy stop już stoi.
  * Google's docs publish NO static rate table for this model
  * (per-project values live in AI Studio); a measured project
  * console (November 2026) showed 5 RPM / 250k TPM / 20 RPD, and

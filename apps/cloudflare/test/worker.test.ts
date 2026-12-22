@@ -120,7 +120,7 @@ import {
 import { buildZadarmaQuery, md5Hex, zadarmaSignature } from '../src/zadarma.js';
 import { executeNumberOrder, requestNumberOrder, scanNumberRenewals } from '../src/numbers.js';
 import { setZadarmaCredentials, clearZadarmaCredentials, resolveZadarmaCredentials, zadarmaCredentialStatus } from '../src/vault.js';
-import { buildCoreSystemPrompt, CHAT_CHAIN, CHAT_MODELS, runVisionTurn, visionConfigured, visionProviderStatus, VISION_PROVIDERS } from '../src/core-models.js';
+import { buildCoreSystemPrompt, CHAT_CHAIN, CHAT_MODELS, runChatTurn, runVisionTurn, visionConfigured, visionProviderStatus, VISION_PROVIDERS } from '../src/core-models.js';
 import { IDENTITY_REGISTRY, SEMANTIC_COLORS } from '../src/identity.js';
 import { exchangeApplinkToken, issueApplinkToken } from '../src/applink.js';
 import { assertPurchasable, createCheckoutSession, handleStripeWebhook, isAdminKey, stripeConfigured } from '../src/stripe.js';
@@ -724,11 +724,14 @@ beforeAll(async () => {
           }
         } else if (req.url === '/openrouter/v1/chat/completions') {
           // OpenRouter fixture (owner rule: free endpoints only) —
-          // answers only the registered free primary model
-          // (GLM-5.3 :free since the 0.40.0 cleanup; the previous
-          // Muse Ember id left the real catalog — 404); any other
-          // model id gets a 404, like the real service answers an
-          // unknown model.
+          // answers the REGISTERED free models of this slot: the
+          // primary (GLM-5.3 :free since the 0.40.0 cleanup; the
+          // previous Muse Ember id left the real catalog — 404)
+          // and the LIGHT model (Gemma 4 31B :free, in the egress
+          // allowlist and CHAT_LIGHT_MODELS — light session turns
+          // ask for it since the 2026-12-22 light-class fix); any
+          // other model id gets a 404, like the real service
+          // answers an unknown model.
           openrouterChatCount++;
           openrouterLastAuthorization = req.headers.authorization;
           let model: string | undefined;
@@ -737,7 +740,7 @@ beforeAll(async () => {
           } catch {
             /* not JSON */
           }
-          if (model === 'z-ai/glm-5.3:free') {
+          if (model === 'z-ai/glm-5.3:free' || model === 'google/gemma-4-31b-it:free') {
             res.writeHead(200, { 'content-type': 'application/json' });
             res.end(JSON.stringify({ choices: [{ message: { role: 'assistant', content: 'openrouter-fixture-reply' } }], usage: { prompt_tokens: 8, completion_tokens: 5 } }));
           } else {
@@ -3581,7 +3584,7 @@ describe('CF audit (whole edition)', () => {
       const freshDb = await fresh.getD1Database('DB');
       const migrationsDir = join(appDir, 'migrations');
       const files = readdirSync(migrationsDir).filter((f) => f.endsWith('.sql')).sort();
-      expect(files.length).toBe(38); // CF-15 added 0015, CF-16 added 0016, CF-10 added 0017-0019, CF-17 added 0020, CF-18 added 0021, CF-19 added 0022, CF-20 added 0023 (stripe_events), CF-21 added 0024 (ecosystem), CF-23 added 0025 (test plan), CF-22 added 0026 (applink tokens), CF-24 added 0027 (strategies + forecasts + context cache), CF-25 added 0028 (intent_requests), CF-26 added 0029 (model_forecasts), UI-UNIF added 0030 (user_theme_prefs), CF-27 added 0031 (failsafe: circuit_breakers, brain_mode_events, app_outbox, chat_response_cache), PIRAMIDA added 0032 (error_guardians), POTWÓR added 0033 (free_quota windows+state), ARCYDZIEŁO added 0034 (intent_app_handlers), DOWODY added 0035 (evidence presets tavily/firecrawl + evidence-brief template), POCZTA-AXUI added 0036 (ecosystem_mail_addresses), CF-14 etap 1 added 0037 (telephony calls/events/cases/pins + IVR settings), PROFIL ROZMÓWCY etap A added 0038 (telephony_cases.person_id + indeksy resolvera profilu)
+      expect(files.length).toBe(39); // CF-15 added 0015, CF-16 added 0016, CF-10 added 0017-0019, CF-17 added 0020, CF-18 added 0021, CF-19 added 0022, CF-20 added 0023 (stripe_events), CF-21 added 0024 (ecosystem), CF-23 added 0025 (test plan), CF-22 added 0026 (applink tokens), CF-24 added 0027 (strategies + forecasts + context cache), CF-25 added 0028 (intent_requests), CF-26 added 0029 (model_forecasts), UI-UNIF added 0030 (user_theme_prefs), CF-27 added 0031 (failsafe: circuit_breakers, brain_mode_events, app_outbox, chat_response_cache), PIRAMIDA added 0032 (error_guardians), POTWÓR added 0033 (free_quota windows+state), ARCYDZIEŁO added 0034 (intent_app_handlers), DOWODY added 0035 (evidence presets tavily/firecrawl + evidence-brief template), POCZTA-AXUI added 0036 (ecosystem_mail_addresses), CF-14 etap 1 added 0037 (telephony calls/events/cases/pins + IVR settings), PROFIL ROZMÓWCY etap A added 0038 (telephony_cases.person_id + indeksy resolvera profilu), SILNIK SCENARIUSZY added 0039 (core_scenarios + core_scenario_signals + core_scenario_runs)
       for (const file of files) {
         for (const statement of splitSqlStatements(readFileSync(join(migrationsDir, file), 'utf8'))) {
           await freshDb.prepare(statement).run();
@@ -3853,22 +3856,67 @@ describe('agent pyramid CF-7', () => {
     const second = await createMissionRecord(envCf7(), keyCtx, { templateDef: template('analyze2'), goal: 'cf7 model fail 2' });
     expect(await driveMissionInProcess(envCf7(), second.mission.id)).toBe('failed');
 
-    // Third: the worker model is now anti-repeat blocked — the step
-    // completes with an honest blocked output, no model call happens.
+    // Third: ETAP 4 (adapter egress kroków misji) — wybór trasy
+    // POMIJA modele tierów zdemotowane w domenie przez Failure
+    // Memory (każdy ma już 2 porażki), więc misja kieruje się na
+    // głowę kolektywu (Nemotron na trasie NVIDIA) i uczciwie pada:
+    // fikstura odrzuca każdego dostawcę, a zablokowany model
+    // workera nie jest wołany ani razu. (Przed etapem 4 plan był
+    // filtrowany do platformy, więc krok kończył się uczciwym
+    // wyjściem model_blocked bez wywołania.)
     const third = await createMissionRecord(envCf7(), keyCtx, { templateDef: template('analyze3'), goal: 'cf7 model fail 3' });
-    expect(await driveMissionInProcess(envCf7(), third.mission.id)).toBe('done');
+    expect(await driveMissionInProcess(envCf7(), third.mission.id)).toBe('failed');
     const calls3 = await modelCallsFor(third.mission.id);
-    expect(calls3).toHaveLength(1);
-    expect(calls3[0]!['status']).toBe('blocked_anti_repeat');
-    const steps3 = await loadSteps(db, third.mission.id);
-    expect((JSON.parse(steps3[0]!.output!) as Record<string, unknown>)['model_blocked']).toBe(true);
-    const findings3 = await findingsFor(third.mission.id);
-    expect(findings3.some((f) => f['kind'] === 'model_blocked')).toBe(true);
+    expect(calls3.length).toBeGreaterThan(0);
+    // Pierwsza próba idzie na głowę kolektywu; żaden model
+    // platformy (workers-ai) nie jest wołany — ich strategie są
+    // zablokowane/zdemotowane po dwóch porażkach, a każda próba
+    // tej misji kończy się uczciwym błędem dostawcy.
+    expect(calls3[0]).toMatchObject({
+      provider: 'nvidia',
+      model: 'nvidia/nemotron-3-ultra-550b-a55b',
+      status: 'error',
+    });
+    for (const c of calls3) {
+      expect(c['status']).toBe('error');
+      expect(c['provider']).not.toBe('workers-ai');
+    }
+
+    // Bramka anti-repeat przypięta wprost, na poziomie
+    // bezpośredniego runModelStep BEZ taskType (wybór = model
+    // tieru, bez planu kolektywu): model workera agenta MARKET ma
+    // 2 zapisane porażki, więc wywołanie jest blokowane przed
+    // jakąkolwiek próbą, z dokładnie jednym wierszem księgi.
+    const direct = await runModelStep(db, envCf7(), {
+      organizationId: 'org-a',
+      missionId: third.mission.id,
+      stepId: 'direct-anti-repeat',
+      agentId: 'MARKET',
+      tier: 'worker',
+      prompt: 'analyze the market',
+      dataClass: 'public',
+      track: 'workers-ai',
+    });
+    expect(direct.status).toBe('blocked');
+    expect(direct.error).toContain('anti_repeat');
+    const directCalls = (await modelCallsFor(third.mission.id)).filter(
+      (c) => c['status'] === 'blocked_anti_repeat',
+    );
+    expect(directCalls).toHaveLength(1);
+    expect(directCalls[0]!['provider']).toBe('workers-ai');
   }, 120_000);
 
   it('an exhausted tier neuron budget defers a non-critical mission to the queue (workflow wyczerpania 2026-12-16; previously the step completed with an honest blocked output)', async () => {
     const tinyPool = envCf7({ WORKERS_AI_NEURONS_DAILY_LIMIT: '100' }); // worker tier budget = 50 < 600 reservation
-    const { mission } = await createMissionRecord(tinyPool, keyCtx, {
+    // Izolacja organizacji (etap 4): Failure Memory jest per
+    // organizacja, a wcześniejsze testy CF-7 w org-a legalnie
+    // demotują modele platformy w domenie mission — w org-a wybór
+    // trasy ominąłby więc pulę neuronów modelem kolektywu HTTP
+    // i ten test nie mierzyłby budżetu wcale. Świeża organizacja
+    // ma pustą pamięć porażek: krok idzie modelem tieru platformy,
+    // jak w izolowanym przebiegu tego testu.
+    const budgetCtx = { keyId: 'cf7-budget-key', organizationId: 'org-cf7-budget', scopes: ALL_SCOPES, keyName: 'cf7-budget' };
+    const { mission } = await createMissionRecord(tinyPool, budgetCtx, {
       templateDef: { intent: 'cf7-budget', steps: [localStep('analyze-budget', 'DATA', { use_model: true })] },
       goal: 'cf7 budget',
     });
@@ -4796,6 +4844,19 @@ describe('CORE CF-11 (talking assistant in the CF edition)', () => {
   beforeAll(async () => {
     await seedKey(KEY_CORE_A, 'org-a', CORE_SCOPES);
     await seedKey(KEY_CORE_B, 'org-b', CORE_SCOPES);
+    // Higiena suity (etap 4 przyrostu workflow): kroki misji
+    // wykonują od tego przyrostu trasę NVIDIA przez adapter
+    // egress, więc porażki Nemotrona z testów CF-7 (org-a) lądują
+    // w telemetrii llm_usage_events tej samej organizacji, a
+    // optymalizator czatu schładza CAŁEGO dostawcę po serii ≥2
+    // błędów (llm_cooldown) — testy drabiny CF-11 niżej mierzą
+    // prawdziwe próby HTTP NVIDIA, więc zaczynają od czystej
+    // serii błędów tego dostawcy. Dowody płaszczyzny misji
+    // (model_calls, failures) zostają nietknięte; reset dotyczy
+    // wyłącznie wejścia cooldownu płaszczyzny czatu.
+    await db
+      .prepare("DELETE FROM llm_usage_events WHERE organization_id = 'org-a' AND provider = 'nvidia' AND status = 'error'")
+      .run();
   }, 60_000);
 
   it('serves the CORE PWA shell, manifest and service worker without auth', async () => {
@@ -4888,18 +4949,25 @@ describe('CORE CF-11 (talking assistant in the CF edition)', () => {
     expect(balance2.body['monthly_price_pln_gross']).toBe(198);
   });
 
-  it('status names the providers honestly, Gemini included (owner re-admitted Google 2026-12-15)', async () => {
+  it('status names the providers honestly: pięciu dostawców czatu — Mistral zdjęty w 0.48.0, Gemini przywrócone w 0.49.0 (decyzje właściciela 2026-12-22)', async () => {
     const status = await api('/v1/core/status', KEY_CORE_A);
     expect(status.status).toBe(200);
     expect(status.body['product']).toBe('CORE');
     expect(status.body['session_engine']).toBe('durable_object');
     const providers = status.body['providers'] as { provider: string; status: string }[];
-    // Democja 0.47.0 (2026-12-22): dostawcy 'qwen' nie ma na
-    // liście płaszczyzny czatu — slot DashScope zdjęty z
-    // łańcucha (brak zweryfikowanej puli Free Quota modeli czatu).
-    expect(providers.map((p) => p.provider)).toEqual(['groq', 'mistral', 'gemini', 'workers-ai', 'nvidia', 'openrouter']);
+    // Lista statusu idzie w kolejności adapterów (nie łańcucha):
+    // groq, workers-ai, nvidia, gemini, openrouter. Democje:
+    // 'qwen' zdjęty w 0.47.0 (brak zweryfikowanej puli Free
+    // Quota), 'mistral' zdjęty w 0.48.0 (martwy billing 402) —
+    // żaden nie wraca na listę. 'gemini' WRACA w 0.49.0:
+    // właściciel podał klucz AI Studio i klucz zweryfikowano
+    // na żywo; fikstura niesie klucz, więc status to
+    // unverified_live (jak NVIDIA).
+    expect(providers.map((p) => p.provider)).toEqual(['groq', 'workers-ai', 'nvidia', 'gemini', 'openrouter']);
+    expect(providers.find((p) => p.provider === 'mistral')).toBeUndefined();
     expect(providers.find((p) => p.provider === 'gemini')?.status).toBe('unverified_live');
     expect(providers.find((p) => p.provider === 'qwen')).toBeUndefined();
+    expect(providers.find((p) => p.provider === 'nvidia')?.status).toBe('unverified_live');
     expect(providers.find((p) => p.provider === 'workers-ai')?.status).toBe('unconfigured');
     const voice = status.body['voice'] as { stt: { status: string; provider?: string }; tts: { status: string; provider?: string; voice?: string; haloVoice?: string } };
     // Google Cloud speech is wired (owner increment 2026-12-15):
@@ -4928,7 +4996,12 @@ describe('CORE CF-11 (talking assistant in the CF edition)', () => {
     expect(turn.status).toBe(200);
     expect(turn.body['status']).toBe('completed');
     expect(turn.body['provider']).toBe('groq');
-    expect(turn.body['model']).toBe('openai/gpt-oss-120b');
+    // NAPRAWA KLASY LEKKIEJ (audyt 2026-12-22, L2): krótka tura
+    // powitalna w świeżej sesji (tylko narzędzie wewnętrzne)
+    // klasyfikuje się dziś LIGHT i serwuje ją mały model Groq —
+    // przed naprawą ta sama tura szła modelem głównym, bo
+    // zawsze-obecne narzędzie statusu blokowało klasę lekką.
+    expect(turn.body['model']).toBe('openai/gpt-oss-20b');
     expect(turn.body['reply']).toBe('groq-fixture-reply');
     expect(groqChatCount).toBe(groqBefore + 1);
     // The API key reached ONLY the registered Groq host, injected by
@@ -4947,66 +5020,116 @@ describe('CORE CF-11 (talking assistant in the CF edition)', () => {
     expect(JSON.stringify(ev)).not.toContain('cześć');
   });
 
-  it('fails over on a real HTTP 429: Groq refuses, Mistral serves the turn, attempts are recorded in order', async () => {
-    const mistralBefore = mistralChatCount;
+  it('fails over on real HTTP 429s: Groq i NVIDIA odmawiają, Workers AI nieskonfigurowana — OpenRouter domyka turę, próby zapisane w kolejności łańcucha 0.48.0', async () => {
+    const orBefore = openrouterChatCount;
     const turn = await api(`/v1/core/sessions/${sessionA}/turns`, KEY_CORE_A, {
       method: 'POST',
-      body: JSON.stringify({ text: 'FORCE_GROQ_429 — i tak odpowiedz.' }),
+      body: JSON.stringify({ text: 'FORCE_GROQ_429 FORCE_NVIDIA_429 — i tak odpowiedz.' }),
     });
     expect(turn.status).toBe(200);
-    expect(turn.body['provider']).toBe('mistral');
-    expect(turn.body['model']).toBe('mistral-small-latest');
-    expect(turn.body['reply']).toBe('mistral-fixture-reply');
-    expect(mistralChatCount).toBe(mistralBefore + 1);
+    expect(turn.body['provider']).toBe('openrouter');
+    // Tura jest LEKKA (naprawa klasy lekkiej 2026-12-22: krótka
+    // tura, tylko narzędzie wewnętrzne) — każdy dostawca serwuje
+    // swoim małym modelem, więc OpenRouter odpowiada lekką
+    // Gemmą :free; kolejność drabiny i semantyka failoveru bez
+    // zmian (próby niżej).
+    expect(turn.body['model']).toBe('google/gemma-4-31b-it:free');
+    expect(turn.body['reply']).toBe('openrouter-fixture-reply');
+    expect(openrouterChatCount).toBe(orBefore + 1);
     const attempts = turn.body['attempts'] as { provider: string; status: string; http_status?: number }[];
     expect(attempts[0]).toMatchObject({ provider: 'groq', status: 'failed', http_status: 429 });
-    expect(attempts[1]).toMatchObject({ provider: 'mistral', status: 'ok' });
+    // 0.48.0: NVIDIA stoi w łańcuchu zaraz za Groq — jej odmowa
+    // jest próbą nr 2; Workers AI bez bindingu raportuje
+    // unconfigured i drabina idzie dalej bez wywołania.
+    expect(attempts[1]).toMatchObject({ provider: 'nvidia', status: 'failed', http_status: 429 });
+    // Workers AI: w izolowanym przebiegu CF-11 próba jest
+    // 'unconfigured' (brak bindingu), w pełnym pliku wcześniejsze
+    // opisy zostawiają politykę/stan, który raportuje ją jako
+    // 'blocked_policy' — w obu stanach sens jest ten sam: trasa
+    // pominięta BEZ wywołania HTTP (brak http_status).
+    expect(attempts[2].provider).toBe('workers-ai');
+    expect(['unconfigured', 'blocked_policy']).toContain(attempts[2].status);
+    expect(attempts[2].http_status ?? null).toBeNull();
+    expect(attempts[3]).toMatchObject({ provider: 'openrouter', status: 'ok' });
+    expect(attempts).toHaveLength(4);
   });
 
-  it('rotates to the second Mistral account when the first is rate-limited (owner runs two accounts)', async () => {
+  it('democja Mistrala (0.48.0) trwa: marker wymuszenia jest obojętny, fikstura nie widzi wywołania, Groq serwuje turę; marker Gemini też nie rusza slotu, bo Groq odpowiada pierwszy', async () => {
+    // Mistral wyszedł z kodu w 0.48.0 i nie wraca. Gemini
+    // wróciło w 0.49.0 na koniec drabiny — w TEJ turze i tak
+    // nie zostaje osiągnięte, bo Groq serwuje od razu, więc
+    // fikstura Gemini nie widzi wywołania mimo markera 429
+    // (marker działa dopiero, gdy drabina do slotu dojdzie —
+    // dowód na to jest w teście wizji i fallbacku niżej).
+    // Świeża sesja: czysta historia, decyduje tylko tekst
+    // tej tury.
     const mistralBefore = mistralChatCount;
-    const authsBefore = mistralAuths.length;
-    const turn = await api(`/v1/core/sessions/${sessionA}/turns`, KEY_CORE_A, {
-      method: 'POST',
-      body: JSON.stringify({ text: 'FORCE_GROQ_429 FORCE_MISTRAL_KEY1_429 — drugie konto Mistral ma odpowiedzieć.' }),
-    });
-    expect(turn.status).toBe(200);
-    expect(turn.body['provider']).toBe('mistral');
-    expect(turn.body['reply']).toBe('mistral-fixture-reply');
-    // Two Mistral calls: account 1 refused (429), account 2 served.
-    expect(mistralChatCount).toBe(mistralBefore + 2);
-    expect(mistralAuths.slice(authsBefore)).toEqual(['Bearer test-mistral-key', 'Bearer test-mistral-key-2']);
-    // The router records ONE mistral attempt (the step succeeded);
-    // both underlying calls are in the gateway audit.
-    const attempts = turn.body['attempts'] as { provider: string; status: string }[];
-    expect(attempts.map((a) => a.provider)).toEqual(['groq', 'mistral']);
-  });
-
-  it('gemini serves the turn when Groq and Mistral are rate-limited (Google re-admitted by the owner)', async () => {
     const geminiBefore = geminiChatCount;
-    const turn = await api(`/v1/core/sessions/${sessionA}/turns`, KEY_CORE_A, {
+    const fresh = await api('/v1/core/sessions', KEY_CORE_A, { method: 'POST', body: JSON.stringify({ mode: 'text' }) });
+    expect(fresh.status).toBe(201);
+    const turn = await api(`/v1/core/sessions/${String(fresh.body['id'])}/turns`, KEY_CORE_A, {
       method: 'POST',
-      body: JSON.stringify({ text: 'FORCE_GROQ_429 FORCE_MISTRAL_429 — przejmij, Gemini.' }),
+      body: JSON.stringify({ text: 'FORCE_MISTRAL_429 FORCE_MISTRAL_KEY1_429 FORCE_GEMINI_429 — odpowiedz normalnie.' }),
     });
     expect(turn.status).toBe(200);
-    expect(turn.body['provider']).toBe('gemini');
-    expect(turn.body['model']).toBe('gemini-3.8-flash');
-    expect(turn.body['reply']).toBe('gemini-fixture-reply');
-    expect(geminiChatCount).toBe(geminiBefore + 1);
-    expect(geminiLastAuthorization).toBe('Bearer test-gemini-key');
+    expect(turn.body['provider']).toBe('groq');
+    expect(turn.body['reply']).toBe('groq-fixture-reply');
+    expect(mistralChatCount).toBe(mistralBefore);
+    expect(geminiChatCount).toBe(geminiBefore);
     const attempts = turn.body['attempts'] as { provider: string; status: string }[];
-    expect(attempts.map((a) => a.provider)).toEqual(['groq', 'mistral', 'gemini']);
+    expect(attempts.map((a) => a.provider)).toEqual(['groq']);
   });
 
-  it('openrouter registry is free-only and sits last in the chat chain (owner rule 2026-12-15)', () => {
-    // Democja 0.47.0 (2026-12-22): łańcuch bez slotu 'qwen' —
-    // modele czatu DashScope nie mają zweryfikowanej puli Free
-    // Quota, więc CORE ich nie woła; OpenRouter ostatni jak
-    // dotąd, NVIDIA przedostatnia.
-    expect(CHAT_CHAIN).toEqual(['groq', 'mistral', 'gemini', 'workers-ai', 'nvidia', 'openrouter']);
-    expect(CHAT_CHAIN[CHAT_CHAIN.length - 1]).toBe('openrouter');
-    expect(CHAT_CHAIN[CHAT_CHAIN.length - 2]).toBe('nvidia');
+  it('nvidia free endpoint serves the turn right after Groq is rate-limited (second slot since 0.48.0; Workers AI unconfigured)', async () => {
+    // Świeża sesja: fikstura NVIDIA skanuje CAŁE ciało żądania,
+    // więc historia sesji A z wymuszonymi markerami 429 dla
+    // NVIDIA zatrułaby ten pomiar — czysta historia, decyduje
+    // tylko tekst tej tury (jak test democji Qwen z 0.47.0).
+    const nvBefore = nvidiaChatCount;
+    const orBefore = openrouterChatCount;
+    const fresh = await api('/v1/core/sessions', KEY_CORE_A, { method: 'POST', body: JSON.stringify({ mode: 'text' }) });
+    expect(fresh.status).toBe(201);
+    const turn = await api(`/v1/core/sessions/${String(fresh.body['id'])}/turns`, KEY_CORE_A, {
+      method: 'POST',
+      body: JSON.stringify({ text: 'FORCE_GROQ_429 — przejmij, NVIDIA.' }),
+    });
+    expect(turn.status).toBe(200);
+    expect(turn.body['status']).toBe('completed');
+    expect(turn.body['provider']).toBe('nvidia');
+    // Tura jest LEKKA (naprawa klasy lekkiej 2026-12-22: świeża
+    // sesja, krótki tekst, tylko narzędzie wewnętrzne) — NVIDIA
+    // serwuje swoim małym modelem Lightning, nie Ultra; slot
+    // drugi i failover po 429 Groq bez zmian.
+    expect(turn.body['model']).toBe('nvidia/nemotron-3.5-lightning-30b-a3b');
+    expect(turn.body['reply']).toBe('nvidia-fixture-reply');
+    expect(nvidiaChatCount).toBe(nvBefore + 1);
+    expect(nvidiaLastAuthorization).toBe('Bearer test-nvidia-key');
+    // OpenRouter (the last resort) was NOT touched.
+    expect(openrouterChatCount).toBe(orBefore);
+    const attempts = turn.body['attempts'] as { provider: string; status: string; http_status?: number }[];
+    expect(attempts[0]).toMatchObject({ provider: 'groq', status: 'failed', http_status: 429 });
+    expect(attempts[1]).toMatchObject({ provider: 'nvidia', status: 'ok' });
+    expect(attempts).toHaveLength(2);
+  });
+
+  it('openrouter registry is free-only; gemini wraca ZA openrouter jako ostatni fallback (decyzja właściciela 2026-12-22, przyrost 0.49.0)', () => {
+    // Democje: 0.47.0 zdjął slot 'qwen' (brak zweryfikowanej
+    // puli Free Quota DashScope), 0.48.0 (2026-12-22) zdjął
+    // 'mistral' i 'gemini' decyzją właściciela i przesunął
+    // NVIDIA na drugą pozycję, zaraz za Groq (najmocniejszy
+    // model rejestru nie stoi ostatni w kolejce do głosu).
+    // Przywrócenie 0.49.0 tego samego dnia: Gemini wraca po
+    // żywym dowodzie klucza — jako OSTATNI fallback, za
+    // OpenRouter (reguła „OpenRouter ostatni" z 2026-12-15
+    // ustępuje tej nowszej decyzji właściciela; OpenRouter
+    // zostaje przedostatni i nadal wyłącznie :free).
+    expect(CHAT_CHAIN).toEqual(['groq', 'nvidia', 'workers-ai', 'openrouter', 'gemini']);
+    expect(CHAT_CHAIN[CHAT_CHAIN.length - 1]).toBe('gemini');
+    expect(CHAT_CHAIN[CHAT_CHAIN.length - 2]).toBe('openrouter');
+    expect(CHAT_CHAIN[1]).toBe('nvidia');
     expect(Object.keys(CHAT_MODELS)).not.toContain('qwen');
+    expect(Object.keys(CHAT_MODELS)).not.toContain('mistral');
+    expect(CHAT_MODELS.gemini).toBe('gemini-2.5-flash');
     expect(CHAT_MODELS.openrouter).toBe('z-ai/glm-5.3:free');
     expect(OPENROUTER_CHAT_MODELS.length).toBeGreaterThan(0);
     for (const m of OPENROUTER_CHAT_MODELS) {
@@ -5019,45 +5142,36 @@ describe('CORE CF-11 (talking assistant in the CF edition)', () => {
     expect(NVIDIA_CHAT_MODELS).not.toContain('meta/muse-glimmer-30b');
   });
 
-  it('nvidia free endpoint serves the turn when Groq and Mistral are rate-limited and Workers AI is unconfigured', async () => {
-    const nvBefore = nvidiaChatCount;
+  it('last resort: Groq 429 + NVIDIA 429 with Workers AI unconfigured — the free GLM-5.3 endpoint serves the turn (0.40.0; Gemini przywrócone w 0.49.0 stoi ZA OpenRouter i tu nie zostaje osiągnięte)', async () => {
     const orBefore = openrouterChatCount;
     const turn = await api(`/v1/core/sessions/${sessionA}/turns`, KEY_CORE_A, {
       method: 'POST',
-      body: JSON.stringify({ text: 'FORCE_GROQ_429 FORCE_MISTRAL_429 FORCE_GEMINI_429 — przejmij, NVIDIA.' }),
-    });
-    expect(turn.status).toBe(200);
-    expect(turn.body['status']).toBe('completed');
-    expect(turn.body['provider']).toBe('nvidia');
-    expect(turn.body['model']).toBe('nvidia/nemotron-3-ultra-550b-a55b');
-    expect(turn.body['reply']).toBe('nvidia-fixture-reply');
-    expect(nvidiaChatCount).toBe(nvBefore + 1);
-    expect(nvidiaLastAuthorization).toBe('Bearer test-nvidia-key');
-    // OpenRouter (the last resort) was NOT touched.
-    expect(openrouterChatCount).toBe(orBefore);
-    const attempts = turn.body['attempts'] as { provider: string; status: string; http_status?: number }[];
-    expect(attempts[0]).toMatchObject({ provider: 'groq', status: 'failed', http_status: 429 });
-    expect(attempts[1]).toMatchObject({ provider: 'mistral', status: 'failed', http_status: 429 });
-    expect(attempts[attempts.length - 1]).toMatchObject({ provider: 'nvidia', status: 'ok' });
-  });
-
-  it('last resort: Groq 429 + Mistral 429 + NVIDIA 429 with Workers AI unconfigured — the free GLM-5.3 endpoint serves the turn (0.40.0; slot Qwen zdjęty z łańcucha w 0.47.0)', async () => {
-    const orBefore = openrouterChatCount;
-    const turn = await api(`/v1/core/sessions/${sessionA}/turns`, KEY_CORE_A, {
-      method: 'POST',
-      body: JSON.stringify({ text: 'FORCE_GROQ_429 FORCE_MISTRAL_429 FORCE_GEMINI_429 FORCE_NVIDIA_429 — ostatnia deska ratunku.' }),
+      body: JSON.stringify({ text: 'FORCE_GROQ_429 FORCE_NVIDIA_429 — ostatnia deska ratunku.' }),
     });
     expect(turn.status).toBe(200);
     expect(turn.body['status']).toBe('completed');
     expect(turn.body['provider']).toBe('openrouter');
-    expect(turn.body['model']).toBe('z-ai/glm-5.3:free');
+    // Jak wyżej: tura LEKKA po naprawie 2026-12-22 — OpenRouter
+    // serwuje lekką Gemmą :free (model główny GLM-5.3 zostaje
+    // modelem slotu na powierzchni statusu, co test sprawdza
+    // niżej); kolejność prób bez zmian.
+    expect(turn.body['model']).toBe('google/gemma-4-31b-it:free');
     expect(turn.body['reply']).toBe('openrouter-fixture-reply');
     expect(openrouterChatCount).toBe(orBefore + 1);
     expect(openrouterLastAuthorization).toBe('Bearer test-openrouter-key');
     const attempts = turn.body['attempts'] as { provider: string; status: string; http_status?: number }[];
     expect(attempts[0]).toMatchObject({ provider: 'groq', status: 'failed', http_status: 429 });
-    expect(attempts[1]).toMatchObject({ provider: 'mistral', status: 'failed', http_status: 429 });
+    // 0.48.0: drugą próbą jest NVIDIA (też wymuszone 429),
+    // trzecią Workers AI (unconfigured — pomijana bez wywołania),
+    // czwartą OpenRouter, który serwuje — Gemini (0.49.0,
+    // ostatni fallback za OpenRouter) nie zostaje osiągnięte,
+    // więc prób jest nadal 4.
+    expect(attempts[1]).toMatchObject({ provider: 'nvidia', status: 'failed', http_status: 429 });
+    expect(attempts[2].provider).toBe('workers-ai');
+    expect(['unconfigured', 'blocked_policy']).toContain(attempts[2].status);
+    expect(attempts[2].http_status ?? null).toBeNull();
     expect(attempts[attempts.length - 1]).toMatchObject({ provider: 'openrouter', status: 'ok' });
+    expect(attempts).toHaveLength(4);
     // The status surface names OpenRouter last, with the free model.
     const status = await api('/v1/core/status', KEY_CORE_A);
     const providers = status.body['providers'] as { provider: string; model: string }[];
@@ -5077,11 +5191,15 @@ describe('CORE CF-11 (talking assistant in the CF edition)', () => {
     });
     expect(turn.status).toBe(200);
     expect(turn.body['status']).toBe('completed');
-    // Po NVIDIA drabina idzie WPROST na ostatnią instancję:
+    // Po NVIDIA drabina idzie na OpenRouter, który serwuje:
     // dostawcy 'qwen' nie ma w próbach, a fikstura DashScope
-    // nie odnotowała żadnego wywołania czatu.
+    // nie odnotowała żadnego wywołania czatu. Marker
+    // FORCE_GEMINI_429 jest w tekście, ale Gemini (0.49.0)
+    // stoi ZA OpenRouter — tura kończy się przed jego slotem.
+    // Tura LEKKA (naprawa 2026-12-22): OpenRouter serwuje
+    // lekką Gemmą :free.
     expect(turn.body['provider']).toBe('openrouter');
-    expect(turn.body['model']).toBe('z-ai/glm-5.3:free');
+    expect(turn.body['model']).toBe('google/gemma-4-31b-it:free');
     expect(turn.body['reply']).toBe('openrouter-fixture-reply');
     expect(openrouterChatCount).toBe(orBefore + 1);
     expect(qwenChatCount).toBe(qwenBefore);
@@ -6833,9 +6951,15 @@ describe('CORE CF-17 (llmOptimizer: pools, run guard, telemetry, admin view)', (
     const free = poolEntry('groq', 'openai/gpt-oss-120b', 'free');
     expect(free).not.toBeNull();
     expect(optimizerEstimate(free, 1_000_000, 1_000_000)).toBeCloseTo(0.75, 5);
-    const paid = poolEntry('gemini', 'gemini-3.6-flash', 'paid');
+    // Jedyny płatny wpis puli po 0.48.0: Muse Ember przez
+    // OpenRouter (wpis płatny Gemini wyszedł z puli razem
+    // z democją dostawcy — pula nie mierzy tras, których CORE
+    // nie woła). Kandydat planu i tak zostaje niedosięgalny:
+    // planChatRoute zwraca paid=null konstrukcyjnie.
+    const paid = poolEntry('openrouter', 'meta/muse-ember-1.1', 'paid');
     expect(paid?.paidFallback).toBe(true);
-    expect(optimizerEstimate(paid, 1_000_000, 0)).toBeCloseTo(1.5, 6);
+    expect(optimizerEstimate(paid, 1_000_000, 0)).toBeCloseTo(0.07, 6);
+    expect(poolEntry('gemini', 'gemini-3.6-flash', 'paid')).toBeNull();
     const dirty = 'HTTP 401 Bearer abc.def-123 api_key=supersecret nvapi-xyz123 tail';
     const clean = sanitizeErrorMessage(dirty);
     expect(clean).not.toContain('abc.def-123');
@@ -6872,8 +6996,8 @@ describe('CORE CF-17 (llmOptimizer: pools, run guard, telemetry, admin view)', (
     expect(daily?.input_tokens).toBe(1000);
     await recordUsage(db, {
       organizationId: 'org-opt',
-      provider: 'gemini',
-      model: 'gemini-3.6-flash',
+      provider: 'openrouter',
+      model: 'meta/muse-ember-1.1',
       billingType: 'paid',
       agentName: 'unit-test',
       inputTokens: 1_000_000,
@@ -6881,10 +7005,10 @@ describe('CORE CF-17 (llmOptimizer: pools, run guard, telemetry, admin view)', (
       status: 'fallback',
     });
     const paidDaily = await db
-      .prepare("SELECT * FROM llm_usage_daily WHERE organization_id = 'org-opt' AND provider = 'gemini' AND billing_type = 'paid' AND day = ?")
+      .prepare("SELECT * FROM llm_usage_daily WHERE organization_id = 'org-opt' AND provider = 'openrouter' AND billing_type = 'paid' AND day = ?")
       .bind(today)
       .first<{ est_cost_usd: number }>();
-    expect(paidDaily?.est_cost_usd).toBeCloseTo(1.5, 6);
+    expect(paidDaily?.est_cost_usd).toBeCloseTo(0.07, 6);
   });
 
   it('run guard: a run stops at maxStepsPerRun, the stop persists, and later checks stay stopped', async () => {
@@ -6903,7 +7027,7 @@ describe('CORE CF-17 (llmOptimizer: pools, run guard, telemetry, admin view)', (
     expect((await guardRunStep(db, { organizationId: 'org-opt', runId: 'run-guard-1', maxSteps: 2 })).reason).toBe('run_already_stopped');
   });
 
-  it('router integration: groq at the safety margin is skipped (blocked_limit), mistral answers the turn', async () => {
+  it('router integration: groq at the safety margin is skipped (blocked_limit), nvidia answers the turn (druga trasa łańcucha 0.48.0)', async () => {
     // Ziarno skalibrowane do kapu Groq po korekcie 2026-12-18
     // (100 zap./dobę na model, dokument AI-WYCZERPANIE §2.1):
     // 95 wywołań = 95% puli — margines bezpieczeństwa routera
@@ -6926,7 +7050,7 @@ describe('CORE CF-17 (llmOptimizer: pools, run guard, telemetry, admin view)', (
       body: JSON.stringify({ text: 'Krótka odpowiedź poproszę.' }),
     });
     expect(turn.status).toBe(200);
-    expect(turn.body['provider']).toBe('mistral');
+    expect(turn.body['provider']).toBe('nvidia');
     const attempts = turn.body['attempts'] as { provider: string; status: string; error_code?: string }[];
     expect(attempts[0]).toMatchObject({ provider: 'groq', status: 'blocked_policy', error_code: 'llm_pool_margin' });
     const blocked = await db
@@ -6941,22 +7065,25 @@ describe('CORE CF-17 (llmOptimizer: pools, run guard, telemetry, admin view)', (
   }, 60_000);
 
   it('snapshot + plan: a lone 429 is weather (no cooldown), a streak of 5xx errors opens the breaker; paid stays off by default', async () => {
+    // Przepisane w 0.48.0 na Groq: historyczny nośnik tego
+    // mechanizmu (mistral-small) wyszedł z puli democją, a pula
+    // Groq jest aktywna i ma wpis chatPrimary jak dawniej.
     await recordUsage(db, {
       organizationId: 'org-opt2',
-      provider: 'mistral',
-      model: 'mistral-small-latest',
+      provider: 'groq',
+      model: 'openai/gpt-oss-120b',
       agentName: 'unit-test',
       status: 'rate_limited',
       httpStatus: 429,
       errorMessage: 'HTTP 429 too many requests',
     });
     const afterWeather = await getPoolSnapshot(db, 'org-opt2');
-    expect(afterWeather.find((p) => p.entry.provider === 'mistral' && p.entry.chatPrimary)?.status).not.toBe('cooldown');
+    expect(afterWeather.find((p) => p.entry.provider === 'groq' && p.entry.chatPrimary)?.status).not.toBe('cooldown');
     for (let i = 0; i < 2; i++) {
       await recordUsage(db, {
         organizationId: 'org-opt2',
-        provider: 'mistral',
-        model: 'mistral-small-latest',
+        provider: 'groq',
+        model: 'openai/gpt-oss-120b',
         agentName: 'unit-test',
         status: 'error',
         httpStatus: 500,
@@ -6964,14 +7091,18 @@ describe('CORE CF-17 (llmOptimizer: pools, run guard, telemetry, admin view)', (
       });
     }
     const snapshot = await getPoolSnapshot(db, 'org-opt2');
-    const mistral = snapshot.find((p) => p.entry.provider === 'mistral' && p.entry.chatPrimary);
-    expect(mistral?.status).toBe('cooldown');
-    expect(mistral?.cooldownUntil).not.toBeNull();
+    const groqPool = snapshot.find((p) => p.entry.provider === 'groq' && p.entry.chatPrimary);
+    expect(groqPool?.status).toBe('cooldown');
+    expect(groqPool?.cooldownUntil).not.toBeNull();
     const planOff = await planChatRoute(db, 'org-opt2', envOpt());
-    expect(planOff.skip.get('mistral')).toBe('cooldown');
+    expect(planOff.skip.get('groq')).toBe('cooldown');
     expect(planOff.paid).toBeNull();
+    // 0.48.0: płatny kandydat jest konstrukcyjnie niedosięgalny
+    // (jedyny płatny wpis puli — Muse Ember — nie spełnia
+    // warunku nośnika czatu po democji Gemini), więc nawet
+    // włączona flaga nie zwraca kandydata. Bez zgadywania.
     const planOn = await planChatRoute(db, 'org-opt2', envOpt({ LLM_PAID_FALLBACK_ENABLED: '1' }));
-    expect(planOn.paid?.model).toBe('gemini-3.6-flash');
+    expect(planOn.paid).toBeNull();
     // Exhaust the monthly paid budget for org-opt2 -> no candidate.
     await db
       .prepare(
@@ -6994,7 +7125,7 @@ describe('CORE CF-17 (llmOptimizer: pools, run guard, telemetry, admin view)', (
     expect(groq?.status).toBe('critical');
     const costs = res.body['costs'] as { today: { free: { calls: number }; paid: { costUsd: number } }; paid_budget: { enabled: boolean; monthly_limit_usd: number } };
     expect(costs.today.free.calls).toBeGreaterThanOrEqual(1);
-    expect(costs.today.paid.costUsd).toBeCloseTo(1.5, 6);
+    expect(costs.today.paid.costUsd).toBeCloseTo(0.07, 6);
     expect(costs.paid_budget.enabled).toBe(false);
     expect(costs.paid_budget.monthly_limit_usd).toBe(10);
     const agents = res.body['agents'] as { activity: { agent_name: string }[]; stopped_runs: { run_id: string }[] };
@@ -8371,11 +8502,22 @@ describe('CORE CF-22 (FINALNE UI v2: rejestr LUMEN X, AppLink na żywo, WOW, try
     expect(html).toContain('animateMotion');
   });
 
-  it('vision: status names the vision providers; a frame gets a labelled fake answer in test mode; garbage is refused', async () => {
-    expect(VISION_PROVIDERS).toEqual(['mistral', 'gemini']);
+  it('vision: przywrócenie 0.49.0 — Gemini jest jedynym kanałem wizji; status nazywa dostawcę, klatka dostaje odpowiedź fikstury przez prawdziwą fortecę, śmieci 400; bez klucza tryb ciemny (vision_unconfigured)', async () => {
+    // Historycznie wizję niosły mistral i gemini; democja obu
+    // (0.48.0, 2026-12-22) zostawiła listę PUSTĄ i tryb wideo
+    // raportował vision_unconfigured. Przywrócenie 0.49.0
+    // tego samego dnia: właściciel podał klucz AI Studio,
+    // klucz zweryfikowano na żywo (konektor
+    // custom.google-gemini) i Gemini wraca jako JEDYNY
+    // dostawca wizji — Mistral nie wraca wcale.
+    expect(VISION_PROVIDERS).toEqual(['gemini']);
     expect(visionConfigured({ CF_TEST_MODE: '1' } as unknown as Env)).toBe(true);
+    // Tryb ciemny: bez sekretu GEMINI_API_KEY wizja stoi
+    // nieskonfigurowana (jak NVIDIA w czacie) — status to
+    // nazywa, a POST dostałby 503 przed wywołaniem modelu.
     expect(visionConfigured({} as unknown as Env)).toBe(false);
-    expect(visionProviderStatus({} as unknown as Env).every((p) => p.status === 'unconfigured')).toBe(true);
+    expect(visionConfigured({ GEMINI_API_KEY: 'present' } as unknown as Env)).toBe(true);
+    expect(visionProviderStatus({} as unknown as Env)).toEqual([{ provider: 'gemini', model: 'gemini-2.5-flash', status: 'unconfigured' }]);
 
     const KEY22 = 'rdr_cf220022.secret-cf22-0123456789abcdef0123456';
     await seedKey(KEY22, 'org-cf22', ['core:read', 'core:write']);
@@ -8383,29 +8525,55 @@ describe('CORE CF-22 (FINALNE UI v2: rejestr LUMEN X, AppLink na żywo, WOW, try
     expect(status.status).toBe(200);
     expect(status.body['status']).toBe('ready');
     const providers = status.body['providers'] as { provider: string }[];
-    expect(providers.map((p) => p.provider)).toEqual(['mistral', 'gemini']);
+    expect(providers.map((p) => p.provider)).toEqual(['gemini']);
 
     const frame = 'data:image/jpeg;base64,/9j/4AAQSkZJRgABAQEASABIAAD/2wBDAP//////////////////////////////////////////////////////////////////////////////////////2wBDAf//////////////////////////////////////////////////////////////////////////////////////wAARCAABAAEDASIAAhEBAxEB/8QAFAABAAAAAAAAAAAAAAAAAAAACf/EABQQAQAAAAAAAAAAAAAAAAAAAAD/xAAUAQEAAAAAAAAAAAAAAAAAAAAA/8QAFBEBAAAAAAAAAAAAAAAAAAAAAP/aAAwDAQACEQMRAD8AvwH/2Q==';
-    // Worker level: the frame travels the REAL egress path
-    // (serialized as an image_url content part) to the Mistral
-    // fixture — the first vision provider in chain order.
+    // Poziom Workera: klatka idzie PRAWDZIWĄ ścieżką egress
+    // (części treści image_url) do fikstury Gemini — jedynego
+    // dostawcy wizji; bramka wstrzyknęła klucz fikstury.
+    const geminiBefore = geminiChatCount;
     const answer = await api('/v1/core/vision', KEY22, { method: 'POST', body: JSON.stringify({ image_data_url: frame, question: 'Co widać?' }) });
     expect(answer.status).toBe(200);
-    expect(String(answer.body['text'])).toBe('mistral-fixture-reply');
-    expect(answer.body['provider']).toBe('mistral');
-    // Unit level (CF_TEST_MODE fakes): the fake adapter answers a
-    // labelled fake-vision text and ONLY vision providers are
-    // attempted — Groq & co. never see the frame.
+    expect(String(answer.body['text'])).toBe('gemini-fixture-reply');
+    expect(answer.body['provider']).toBe('gemini');
+    expect(geminiChatCount).toBe(geminiBefore + 1);
+    expect(geminiLastAuthorization).toBe('Bearer test-gemini-key');
+    // Poziom jednostkowy (fikcyjne adaptery CF_TEST_MODE):
+    // odpowiedź to oznaczony tekst fake-vision Gemini i tylko
+    // dostawca wizji jest próbowny — Groq i reszta łańcucha
+    // klatki nie widzą.
     const fakeTurn = await runVisionTurn({ DB: db, CF_TEST_MODE: '1' } as unknown as Env, { organizationId: 'org-cf22', imageDataUrl: frame, question: 'Co widać?' });
     expect(fakeTurn.status).toBe('completed');
-    expect(String(fakeTurn.text)).toMatch(/^core-fake-vision:mistral:/);
-    expect(fakeTurn.attempts.every((a) => a.provider === 'mistral' || a.provider === 'gemini')).toBe(true);
+    expect(String(fakeTurn.text)).toMatch(/^core-fake-vision:gemini:/);
+    expect(fakeTurn.attempts.every((a) => a.provider === 'gemini')).toBe(true);
+    expect(fakeTurn.attempts.length).toBeGreaterThan(0);
 
     const garbage = await api('/v1/core/vision', KEY22, { method: 'POST', body: JSON.stringify({ image_data_url: 'data:text/html;base64,PHNjcmlwdD5hbGVydCgxKTwvc2NyaXB0Pg==' }) });
     expect(garbage.status).toBe(400);
     expect((garbage.body['error'] as { code: string }).code).toBe('invalid_image');
     const noAuth = await api('/v1/core/vision', null, { method: 'POST', body: JSON.stringify({ image_data_url: frame }) });
     expect(noAuth.status).toBe(401);
+  }, 60_000);
+
+  it('gemini serves as the FINAL chat fallback: the whole chain fails first, the ladder ends on gemini (przywrócenie 0.49.0)', async () => {
+    // Poziom jednostkowy na fikcyjnych adapterach: markery
+    // FAIL wymuszają porażkę każdego wcześniejszego slotu —
+    // drabina ma dojść do Gemini jako piątej, ostatniej
+    // próby i to Gemini serwuje turę (nigdy odwrotnie:
+    // Gemini nie stoi przed żadnym wolnym slotem).
+    const result = await runChatTurn({ DB: db, CF_TEST_MODE: '1' } as unknown as Env, {
+      organizationId: 'org-cf22',
+      sessionId: 'gemini-final-fallback',
+      generation: 0,
+      messages: [{ role: 'user', content: 'FAIL:groq FAIL:nvidia FAIL:workers-ai FAIL:openrouter — kto w końcu odpowie?' }],
+    });
+    expect(result.status).toBe('completed');
+    expect(result.provider).toBe('gemini');
+    expect(['gemini-2.5-flash', 'gemini-2.5-flash-lite']).toContain(result.model);
+    expect(String(result.text)).toMatch(/^core-fake:gemini:/);
+    expect(result.attempts.map((a) => a.provider)).toEqual(['groq', 'nvidia', 'workers-ai', 'openrouter', 'gemini']);
+    expect(result.attempts.slice(0, 4).every((a) => a.status === 'failed')).toBe(true);
+    expect(result.attempts[4]).toMatchObject({ provider: 'gemini', status: 'ok' });
   }, 60_000);
 });
 

@@ -1260,3 +1260,252 @@ nie notuje żadnego wywołania), `test/quota-degradation.test.ts`
 (scenariusz pełnego wyczerpania: 6 prób zamiast 7),
 `test/token-economy.test.ts` (rejestr lekkich modeli bez qwen),
 oczekiwania ogonów tabel embed/STT w skanie 0.39.0.
+
+## 20. Przyrost 2026-12-22 (0.48.0-czysty-kolektyw): NVIDIA druga w łańcuchu, democja Mistral i Gemini, projekt silnika scenariuszy
+
+Decyzje właściciela z 2026-12-22: 10:07 — „NVIDIA wcześniej
+w łańcuchu + bench słabych modeli”; 10:11 — „Wywal te
+niedziałające, skup się na najmocniejszych darmowych
+i najtańszych” (zmiana zakresu: Mistral i Gemini wychodzą
+z aktywnego czatu całkowicie, bez benchu pod podmianę);
+10:14 — silnik scenariuszy na najtańszych modelach
+(projekt: docs/SCENARIOS.md). Przyrost wykonany w izolowanym
+worktree (gałąź `nvidia-wczesniej-bench` od commita 0.47.0),
+bez pusha, deployu i merge — wdrożenie należy do czatu
+głównego po 0.47.0.
+
+### 20.1 Nowy łańcuch czatu
+
+`CHAT_CHAIN = ['groq', 'nvidia', 'workers-ai', 'openrouter']`
+
+- Groq (gpt-oss-120b) — jedyny dostawca ze zmierzoną żywą
+  pracą w produkcji; bench 2026-12-22: 5/5 tur obsłużonych,
+  rubryka 4/5 (jedna odmowa faktu — scenariusz S4
+  w docs/SCENARIOS.md).
+- NVIDIA (Nemotron 3 Ultra 550B) — druga, zaraz za Groq
+  (była piąta). UCZCIWIE: na Workerze nadal `unconfigured`
+  — brak NVIDIA_API_KEY jako sekretu Workera; klucz
+  właściciela jest w sejfie Muse, ale sejf jest
+  jednokierunkowy i nie da się go przenieść. Kolejność ma
+  znaczenie dopiero po jednym wklejeniu właściciela
+  (sesja paczki 0); do tego czasu drabina pomija NVIDIA
+  jako unconfigured, jak dziś. Warunki NVIDIA trial bez
+  zmian: tylko testy/ewaluacja, nie produkcja komercyjna.
+- Workers AI (@cf/qwen/qwen3.8-27b) — podłoga platformowa.
+  Bench na żywo potwierdził jej słabość: puste odpowiedzi
+  (empty_response) w 2 z 5 tur wymuszonych, potem cooldown
+  optymalizatora (blocked_policy/llm_cooldown). Zostaje jako
+  podłoga (zero konfiguracji, zawsze osiągalna wiązka), ale
+  z rekomendacją warunkową podmiany — patrz raport bench.
+- OpenRouter (GLM-5.3 :free) — ostatni, jak zawsze (reguła
+  właściciela). Bench: HTTP 429 w 5 z 5 tur wymuszonych
+  (wspólny limit darmowego endpointu w oknie pomiaru) —
+  jako ostatnia instancja rzadko wzywany, ale jego limit
+  jest punktem obserwacji scenariusza kaskady (S5).
+
+### 20.2 Democja Mistral (dowód: billing 402)
+
+Konto Mistral: 0 €, każde wywołanie HTTP 402
+`billing_no_api_budget_configured`; optymalizator i tak
+pomijał trasę jako `billing_unavailable`. Zakres zdjęcia
+(wzorzec democji qwen 0.47.0 / muse-ember): CHAT_CHAIN,
+CHAT_MODELS, CHAT_LIGHT_MODELS, adaptery czatu (Fake+Http),
+polityki czatu (wiersze seed), destynacja egress
+(`resolveChatDestination('mistral') → null`,
+`MISTRAL_CHAT_MODELS = []`), wpisy puli llmOptimizer
+(mistral-small/-large usunięte), typ `ChatProviderId`.
+Zostaje: pola sekretów w Env (nieszkodliwe), strażnicy
+free-quota jako pasy dowodowe mierzące zero wywołań,
+fikstury testowe (markery FORCE_MISTRAL_* są obojętne —
+test democji dowodzi, że żaden host nie widzi wywołania).
+
+### 20.3 Democja Gemini (dowód: zero żywych odpowiedzi)
+
+Gemini nigdy nie potwierdził żywej odpowiedzi (timeouty,
+status wyłącznie `unverified_live`), darmowy tier trenuje
+na danych, a konto Google właściciela ma ryzyko płatnego
+Tier 1. Zakres zdjęcia jak Mistral, plus: wszystkie cztery
+wpisy rejestru (@gemini) oznaczone `access: 'paid'`
++ `disabledReason` z datą i dowodem (wpisy zostają jako
+wyłączony zapis historyczny, żaden nie jest aktywny —
+w tym rezerwowy gemini-3.5-flash-lite), wszystkie klucze
+`@gemini` usunięte z tabel ról misji (verify, forecast,
+code, agent_tools, agent_long, chat_fast, chat_quality) —
+głową verify/forecast/agent_long jest teraz Nemotron 3
+Ultra, głową code podstawa Qwen3.8-27B na Groq; płatny wpis
+puli gemini-3.6-flash usunięty, przez co `planChatRoute`
+zwraca kandydata płatnego zawsze `null` (jedyny pozostały
+płatny wpis puli — Muse Ember przez OpenRouter — nie jest
+nośnikiem czatu; zachowanie „płatne nigdy samo” utrzymane
+konstrukcyjnie, przetestowane).
+
+### 20.4 Konsekwencja dla wizji (nazwana degradacja)
+
+Trasami wizji były wyłącznie mistral i gemini, więc
+`VISION_PROVIDERS = []`: tryb wideo raportuje
+`vision_unconfigured` (GET /v1/core/vision), POST z poprawną
+klatką dostaje 503 przed jakimkolwiek wywołaniem modelu,
+kamera się nie włącza. Żaden pozostały dostawca nie ma
+zweryfikowanej trasy obrazu (Groq tekstowy, podłoga
+Workers AI tekstowa, NVIDIA na warunkach trial, darmowy
+OpenRouter bez udokumentowanego wsparcia obrazu) —
+nazwanie któregokolwiek byłoby wymyśleniem zdolności.
+Przywrócenie wizji to osobny przyrost (kandydaci rejestrowi:
+modele VL Workers AI / Alibaby z rezerwy wykonawczej
+0.47.0), nie część 0.48.0.
+
+### 20.5 Silnik scenariuszy — projekt, nie wdrożenie
+
+docs/SCENARIOS.md: tanie modele (klasa lekka / podłoga /
+najtaniej darmowe) generują scenariusze przyszłych sytuacji
+z FAKTÓW (telemetria, pule, terminy), każdy scenariusz ma
+prawdopodobieństwo, skutek i propozycję przygotowania;
+rozliczenie w kalibracji jak prognoz; twarde granice
+(propozycje, zero nieodwracalnych działań, zero wydatków,
+zero omijania bramek). Pierwszy wsad = bateria scenariuszy
+awarii łańcucha po democji (SCENARIOS.md §6) wraz z korektą
+sędziego wobec kodu i testów. Pełny silnik — osobny
+przyrost.
+
+### 20.6 Testy
+
+Pełna suita worktree + typecheck (liczby w PROGRESS.md
+przyrostu i w SHIP-048-MSG.txt). Przepisane po zmianie
+łańcucha: worker.test (status, failover, democja-markerów,
+nvidia-serves na świeżej sesji, last-resort, CF-17: pula/
+płatny wpis/rekord kosztów/router/snapshot-plan, wizja),
+model-collective (głowy tabel ról, wpisy Gemini disabled,
+łańcuch, nowy blok democji 0.48.0), light-class-fixes
+(pustka → NVIDIA; billing-skip na Groq), quota-degradation
+(pełne wyczerpanie = 4 próby), failsafe (stała łańcucha).
+
+## 21. Przyrost 2026-12-22 (0.49.0-gemini-wizja): przywrócenie Gemini po żywym dowodzie klucza — wizja i ostatni fallback czatu, wyłącznie wykonawczo pod głową Nemotrona
+
+Przyrost lokalny na gałęzi `gemini-vl` (od
+`nvidia-wczesniej-bench` / 0.48.0), bez deployu, bez merge
+i bez pusha — czeka w kolejce za shipem 0.47.0 i merge
+0.48.0 z czatu głównego.
+
+### 21.1 Powód: warunek przywrócenia z 0.48.0 spełniony
+
+Democja Gemini w 0.48.0 miała nazwany warunek powrotu:
+żywy dowód odpowiedzi. 2026-12-22 po południu właściciel
+podał klucz Google AI Studio przez sejf Muse i klucz
+zweryfikowano NA ŻYWO przez konektor `custom.google-gemini`:
+`GET /v1beta/models` = 200 z pełnym katalogiem klucza,
+próba `generateContent` = 200 z odpowiedzią po polsku
+(„Działa.", model gemini-flash-lite-latest). Decyzja
+właściciela: „Jak api dziala to dodaj gdzie trzeba",
+a doprecyzowanie z 13:09: „Tylko ustaw z głową agentów" —
+Gemini wyłącznie POD głową piramidy.
+
+### 21.2 Rejestr: wpisy oparte o żywy katalog klucza
+
+Dawne cztery wpisy (gemini-4-hydrogen, gemini-3.8-flash,
+gemini-3.6-flash, gemini-3.5-flash-lite jako wyłączony
+zapis historyczny) wychodzą z rejestru; historia żyje
+w gicie i w rozdziale 20. Wchodzi osiem wpisów
+z identyfikatorami, które klucz faktycznie widzi (odczyt
+2026-12-22), każdy `access: 'free'` i z nowym polem
+`liveVerifiedAt: '2026-12-22'` (data żywego dowodu;
+źródło w notach wpisu):
+
+- `gemini-2.5-flash@gemini` — model główny slotu: czat
+  (ostatni fallback) i wizja; role `chat_fast`, `vision`.
+- `gemini-2.5-flash-lite@gemini` — model lekki slotu
+  (CHAT_LIGHT_MODELS); rola `chat_fast`.
+- `gemini-2.5-pro@gemini` — rezerwa wykonawcza (zapasowa
+  wizja / ciężkie tury); rola `vision`, flaga reserve.
+- `gemini-flash-latest@gemini` i
+  `gemini-flash-lite-latest@gemini` — aliasy z katalogu,
+  rezerwa (przypięte identyfikatory niosą trasy, nie
+  aliasy); ten drugi to model, który odpowiedział
+  w próbie weryfikacyjnej.
+- `gemini-2.5-flash-image@gemini` — specjalista obrazu,
+  rezerwa poza tabelą `image_generation` (forteca nie ma
+  kształtu generowania obrazu przez Gemini); koszt null
+  (rozliczenie per obraz, bez wymyślonej przeliczeniowej
+  liczby).
+- `gemma-4-26b-a4b-it@gemini` i `gemma-4-31b-it@gemini` —
+  otwarte wagi Gemma 4 tym samym kluczem, rezerwa;
+  licencja Gemma Terms.
+
+### 21.3 Tylko wykonawczo — zero ról głowy
+
+Doprecyzowanie właściciela z 13:09 jest egzekwowane
+w trzech warstwach: (1) ROLE_TABLE bez zmian — żaden
+klucz `@gemini` nie wraca do żadnej tabeli, głowami
+verify/forecast/agent_long zostaje Nemotron 3 Ultra,
+a chat_quality prowadzi Qwen3.8-27B@Groq z Nemotronem
+na drugiej pozycji; (2) metadane `roles` wpisów Gemini
+nie zawierają żadnej roli głowy/sędziowskiej (verify,
+forecast, mission, chat_quality, code, agent_tools,
+agent_long) — test rejestru to przypina; (3) płaszczyzna
+czatu woła Gemini wyłącznie jako ostatni fallback
+i dostawcę wizji. Wcześniejszy projekt tego przyrostu
+nosił `chat_quality` w metadanych trzech wpisów —
+cofnięte przed commitem właśnie na to doprecyzowanie.
+
+### 21.4 Trasy: forteca, czat, wizja
+
+- Egress: `GEMINI_CHAT_MODELS` wraca z ośmioma
+  identyfikatorami katalogu; `resolveChatDestination('gemini')`
+  zwraca destynację (baza `generativelanguage.googleapis.com`,
+  sekret `GEMINI_API_KEY`, nadpisanie `GEMINI_BASE_URL`);
+  `callChatCompletion` znów dokleja ścieżkę
+  `/v1beta/openai/chat/completions` dla tego dostawcy.
+- Czat: `CHAT_CHAIN = ['groq', 'nvidia', 'workers-ai',
+  'openrouter', 'gemini']` — Gemini OSTATNIE, za
+  OpenRouter (reguła „OpenRouter ostatni" z 2026-12-15
+  ustępuje nowszej decyzji właściciela o miejscu
+  Gemini); `CHAT_MODELS.gemini = 'gemini-2.5-flash'`,
+  `CHAT_LIGHT_MODELS.gemini = 'gemini-2.5-flash-lite'`,
+  wiersze polityk Gemini zasiewane jak cała płaszczyzna
+  (public approved, confidential denied — Gemini to
+  may_train, zapora danych bez zmian). Adapter HTTP
+  i fikcyjny wracają; na powierzchni statusu slot stoi
+  przed OpenRouter (kolejność adapterów ≠ kolejność prób,
+  jak dotąd).
+- Wizja: `VISION_PROVIDERS = ['gemini']` — luka po
+  0.48.0 domknięta: GET /v1/core/vision raportuje
+  dostawcę, POST z klatką idzie prawdziwą fortecą
+  (części image_url) do Gemini; bez sekretu status
+  wraca do uczciwego `vision_unconfigured` i kamera
+  się nie włącza.
+- Pula llmOptimizer BEZ ZMIAN: żaden wpis Gemini nie
+  wraca do puli (wolnej ani płatnej instancji), więc
+  `planChatRoute` nadal zwraca kandydata płatnego `null`
+  konstrukcyjnie. Pas strażnika free-quota dla gemini
+  (15 RPM / 1000 RPD) znów jest żywym hamulcem trasy;
+  per-model kap gemini-4-hydrogen zostaje pasem
+  strażniczym dla identyfikatora spoza rejestru.
+
+### 21.5 Tryb ciemny i stan sekretu
+
+Przyrost jest napisany tak, żeby bez sekretu
+`GEMINI_API_KEY` na Workerze wszystko raportowało
+`unconfigured` i drabina pomijała slot (wzorzec NVIDIA).
+Fakt na dzień przyrostu: właściciel podmienił ten sekret
+na działający klucz AI Studio jeszcze 2026-12-22 —
+produkcja 0.46.0 raportuje dostawcę gemini jako
+skonfigurowanego (jej obwód był rano otwarty po błędach
+503 na starym kluczu; pierwsze udane wywołanie z poziomu
+CORE to osobny dowód po shipie). Po shipie tego
+przyrostu slot zapala się więc bez kolejnego kroku
+właściciela; klucza z sejfu Muse żaden kod nie
+przepisuje — w repo nie ma żadnej wartości klucza.
+
+### 21.6 Testy
+
+Pełna suita 523/523 PASS (20 plików), typecheck czysty
+(liczby także w PROGRESS.md i SHIP-049-MSG.txt).
+Przepisane: worker.test (status pięciu dostawców,
+łańcuch z Gemini na końcu, wizja przywrócona + NOWY test
+ostatniego fallbacku czatu na fikcyjnych adapterach,
+komentarze last-resort/democyjne), model-collective
+(wpisy przywrócone z liveVerifiedAt i trybem ciemnym,
+blok łańcuch/forteca zaktualizowany, przypięcie braku
+ról głowy w metadanych, CHAT_CHAIN w teście democji
+Qwen), quota-degradation (pełne wyczerpanie = 5 prób,
+piąta to gemini). Żaden test nie został usunięty bez
+zastępstwa o tej samej lub większej wartości dowodowej.

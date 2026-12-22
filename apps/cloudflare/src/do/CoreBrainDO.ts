@@ -21,6 +21,7 @@ import {
 } from '../core.js';
 import type { ChatToolCall } from '../egress.js';
 import { buildCoreSystemPrompt, runChatTurn } from '../core-models.js';
+import { chatTurnTailFacts, schedulePredictionTail } from '../scenarios.js';
 import { assembleContextPack } from '../context.js';
 import { assertTestQueryBudget } from '../testplan.js';
 
@@ -355,6 +356,22 @@ export class CoreBrainDO extends DurableObject<Env> {
       fillerPhrase,
     });
     const balance = await getCoreBalance(db, meta.organization_id);
+    // OGON PRZEWIDYWANIA (decyzja właściciela 2026-12-22
+    // 13:32): główna praca tury jest domknięta i zapisana —
+    // dopiero TERAZ, na samym końcu przepływu, najsłabsze
+    // modele mogą obmyśleć, co może się stać i jak temu
+    // zapobiec. Wynik to wyłącznie propozycje scenariuszy
+    // (proposed) w rejestrze silnika scenariuszy; ogon niczego
+    // nie wykonuje. waitUntil: odpowiedź użytkownika nie czeka
+    // na ogon, a porażka ogona nigdy nie dotyka tury
+    // (schedulePredictionTail nie rzuca).
+    this.ctx.waitUntil(
+      schedulePredictionTail(this.env, meta.organization_id, {
+        source: 'chat_turn',
+        sourceId: meta.session_id,
+        contextFacts: chatTurnTailFacts(result),
+      }),
+    );
     return json({
       session_id: meta.session_id,
       generation,

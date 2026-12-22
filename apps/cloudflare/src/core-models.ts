@@ -29,9 +29,11 @@ import {
   budgetForServingModel,
   classifyTaskWeight,
   estimateTextTokens,
+  hasMainClassTools,
   historyBudgetForClass,
   outputBudgetFor,
   trimMessagesToBudget,
+  type TaskWeightClass,
 } from './token-economy.js';
 import { quotaExhaustion, recordQuotaExhaustionIncident } from './quota-degradation.js';
 import {
@@ -68,8 +70,18 @@ interface PolicyRowLike {
  * models, confidential approved for NOTHING.
  *
  * The chain (owner's CORE master prompt): the caller's preferred
- * provider first, then Groq -> Mistral -> Workers AI ->
- * OpenRouter. (Qwen/DashScope joined on 2026-12-21 by owner
+ * provider first, then Groq -> NVIDIA -> Workers AI ->
+ * OpenRouter -> Gemini (Gemini last since the 0.49.0
+ * restoration — see the demotion/restoration note below).
+ * (NVIDIA moved up to the second slot
+ * on 2026-12-22 by owner order, increment 0.48.0: Nemotron 3
+ * Ultra 550B is the strongest model in the registry, so it must
+ * not sit fifth behind weaker routes. The order only bites once
+ * NVIDIA_API_KEY exists as a Worker secret — until then the
+ * ladder records nvidia as `unconfigured` and walks on, exactly
+ * as before. NVIDIA's free terms stay trial-only: testing and
+ * evaluation, never a commercial production channel.)
+ * (Qwen/DashScope joined on 2026-12-21 by owner
  * order, in the slot before OpenRouter, and was REMOVED on
  * 2026-12-22 by the increment 0.47.0: the verified Free Quota
  * read of the Model Studio console showed NO quota row for the
@@ -78,10 +90,32 @@ interface PolicyRowLike {
  * as free routes. The registry keeps them as disabled
  * historical entries; only the verified-free Alibaba models
  * of 0.47.0 stand in the collective, all as executive reserve.)
- * Gemini is deliberately NOT in the chain (owner
- * decision 2026-12-15: the free Gemini tier may not serve EEA
- * users and trains on submitted content, so it is excluded
- * entirely, not merely left unconfigured). OpenRouter was added last by owner decision
+ * Mistral and Gemini were REMOVED from the chain on
+ * 2026-12-22 by the increment 0.48.0 (owner order 10:11:
+ * „Wywal te niedziałające, skup się na najmocniejszych
+ * darmowych i najtańszych"): Mistral's API route is billing-
+ * dead (account at 0 €, every call HTTP 402
+ * billing_no_api_budget_configured; the optimizer already
+ * skipped it as billing_unavailable), and Gemini never once
+ * confirmed a live answer (timeouts only, status forever
+ * unverified_live) while its free tier trains on submitted
+ * content and the owner's Google account carries a paid
+ * Tier 1 auto-upgrade risk. Mistral stays removed. GEMINI
+ * RETURNED the same day (increment 0.49.0-gemini-wizja,
+ * owner order after live proof): the owner supplied an AI
+ * Studio key through the Muse vault and the key answered
+ * live (models list 200, generateContent probe 200 with a
+ * Polish reply — connector custom.google-gemini), so Gemini
+ * re-enters in exactly two places: as the VISION provider
+ * (the 0.48.0 demotion had left vision with no route at
+ * all) and as the LAST chat fallback, behind OpenRouter.
+ * The pyramid head does NOT move back: Nemotron 3 Ultra
+ * keeps verify/forecast/mission/chat_quality, and no
+ * @gemini key re-enters the mission role tables. The chain
+ * is Groq -> NVIDIA -> Workers AI -> OpenRouter -> Gemini;
+ * without the Worker's own GEMINI_API_KEY secret the Gemini
+ * slot reports `unconfigured` and the ladder walks past it,
+ * exactly like NVIDIA today. OpenRouter was added last by owner decision
  * 2026-12-15 as a last resort only: free endpoints exclusively
  * (Meta Muse Ember `:free`), enforced in the egress registry.
  * Failover happens on 429, 5xx, timeout, network failure and
@@ -92,17 +126,17 @@ interface PolicyRowLike {
  * the turn.
  *
  * Provider facts verified against public documentation 2026-12-15
- * (see src/egress.ts): Groq and Mistral are OpenAI-compatible chat
- * APIs; Workers AI reuses the CF-7
+ * (see src/egress.ts): Groq, NVIDIA and OpenRouter are
+ * OpenAI-compatible chat APIs; Workers AI reuses the CF-7
  * binding path and stays `unverified_live` until a real post-deploy
- * call is observed. Without keys, Groq/Mistral/OpenRouter are
+ * call is observed. Without keys, Groq/NVIDIA/OpenRouter are
  * `unconfigured`. In CF_TEST_MODE the adapters are deterministic
  * fakes behind the same interface (the CF-7 pattern) — a fake
  * answer is always labelled as one.
  */
 
-export type ChatProviderId = 'groq' | 'mistral' | 'gemini' | 'workers-ai' | 'nvidia' | 'openrouter';
-export const CHAT_CHAIN: readonly ChatProviderId[] = ['groq', 'mistral', 'gemini', 'workers-ai', 'nvidia', 'openrouter'];
+export type ChatProviderId = 'groq' | 'workers-ai' | 'nvidia' | 'openrouter' | 'gemini';
+export const CHAT_CHAIN: readonly ChatProviderId[] = ['groq', 'nvidia', 'workers-ai', 'openrouter', 'gemini'];
 
 export const CHAT_MODELS: Record<Exclude<ChatProviderId, 'workers-ai'>, string> = {
   /** Groq primary (przyrost piramidy 2026-12-16): poprzedni
@@ -111,17 +145,17 @@ export const CHAT_MODELS: Record<Exclude<ChatProviderId, 'workers-ai'>, string> 
    * najmocniejszy darmowy z potwierdzonymi wywołaniami funkcyjnymi
    * — gpt-oss-120b. */
   groq: 'openai/gpt-oss-120b',
-  mistral: 'mistral-small-latest',
-  /** Google Gemini (owner re-admitted Google on 2026-12-15 after
-   * excluding it the same morning — the free-tier caveats are on
-   * the record in src/egress.ts). Current free Flash per the
-   * December 2026 listings; sits in its original CF-11 slot,
-   * after Mistral. */
-  gemini: 'gemini-3.8-flash',
-  /** NVIDIA NIM free endpoints (owner decision 2026-12-15):
-   * Nemotron 3 Ultra on NVIDIA's trial terms — testing and
-   * evaluation only, never a production channel (see
-   * src/egress.ts NVIDIA_CHAT_MODELS). Sits before OpenRouter;
+  // Slotu 'mistral' NIE MA od 0.48.0 (2026-12-22): democja
+  // trasy martwej billingowo decyzją właściciela — patrz
+  // komentarz nagłówkowy pliku i pustą listę egress
+  // MISTRAL_CHAT_MODELS. Slot 'gemini' WRÓCIŁ tego samego
+  // dnia przyrostem 0.49.0 (klucz AI Studio właściciela
+  // zweryfikowany na żywo) — wpis niżej, na końcu łańcucha.
+  /** NVIDIA NIM free endpoints (owner decision 2026-12-15;
+   * moved to the second chain slot on 2026-12-22, increment
+   * 0.48.0): Nemotron 3 Ultra on NVIDIA's trial terms — testing
+   * and evaluation only, never a production channel (see
+   * src/egress.ts NVIDIA_CHAT_MODELS). Sits right behind Groq;
    * OpenRouter stays the ultimate last resort. */
   nvidia: 'nvidia/nemotron-3-ultra-550b-a55b',
   /** Owner decision 2026-12-15: OpenRouter FREE endpoints only,
@@ -133,6 +167,27 @@ export const CHAT_MODELS: Record<Exclude<ChatProviderId, 'workers-ai'>, string> 
    * kluczu), więc głównym modelem ostatniej instancji jest żywy
    * flagowiec :free ze skanu rejestru 0.39.0 — GLM-5.3. */
   openrouter: 'z-ai/glm-5.3:free',
+  /** Google Gemini (PRZYWRÓCONY 2026-12-22, przyrost
+   * 0.49.0-gemini-wizja): właściciel podał klucz AI Studio
+   * przez sejf Muse i klucz zweryfikowano na żywo
+   * (lista modeli 200 + próba generateContent 200,
+   * konektor custom.google-gemini) — warunek przywrócenia
+   * z democji 0.48.0 spełniony. Model główny slotu to
+   * gemini-2.5-flash z żywego katalogu klucza: multimodalny,
+   * więc ten sam wpis niesie trasę WIZJI (VISION_PROVIDERS
+   * niżej). W czacie Gemini jest OSTATNIM fallbackiem —
+   * za OpenRouter, nie zamiast niego; głowa piramidy
+   * (Nemotron 3 Ultra) bez zmian — Gemini pracuje
+   * wyłącznie wykonawczo POD głową (doprecyzowanie
+   * właściciela 2026-12-22 13:09). Bez sekretu
+   * GEMINI_API_KEY na Workerze slot stoi `unconfigured`
+   * (tryb ciemny jak NVIDIA); właściciel podmienił ten
+   * sekret na działający klucz AI Studio jeszcze
+   * 2026-12-22, więc po shipie przyrostu slot jest
+   * skonfigurowany od razu. Zastrzeżenia z rejestru
+   * obowiązują: may_train na darmowym tierze i nazwane
+   * ryzyko płatnego Tier 1 po stronie konta Google. */
+  gemini: 'gemini-2.5-flash',
 };
 /** CF-26: the chat plane's platform model IS the collective's
  * foundation — Qwen3-30B-A3B (docs/MODEL_COLLECTIVE.md). The
@@ -150,14 +205,16 @@ export const WORKERS_AI_CHAT_MODEL = '@cf/qwen/qwen3.8-27b';
  * serves it with its own light model), and a light model that
  * fails fails over exactly like a primary — the economy picks
  * the first attempt, the chain still guarantees the answer.
- * Mistral has no entry: its primary IS the small model. The
- * Workers AI floor has none either: its chat model is already
- * the worker tier — the light saving there is the output
- * budget and the history trim, not a model swap. */
+ * The Workers AI floor has no entry either: its chat model is
+ * already the worker tier — the light saving there is the
+ * output budget and the history trim, not a model swap.
+ * (Wpis 'gemini' wrócił z przywróceniem dostawcy w 0.49.0:
+ * lekka tura ostatniej instancji idzie na Flash-Lite z
+ * żywego katalogu klucza.) */
 export const CHAT_LIGHT_MODELS: Partial<Record<ChatProviderId, string>> = {
   groq: 'openai/gpt-oss-20b',
-  gemini: 'gemini-3.6-flash',
   nvidia: 'nvidia/nemotron-3.5-lightning-30b-a3b',
+  gemini: 'gemini-2.5-flash-lite',
   // 0.40.0: lekka tura ostatniej instancji idzie na żywą Gemmę
   // 4 31B :free (poprzedni qwen/qwen3-32b:free wyszedł z
   // katalogu przy tej samej rotacji, co muse-ember-1.1:free).
@@ -207,11 +264,17 @@ export async function ensureChatPolicies(db: D1Database, orgId: string): Promise
     // respectively; gemini-2.5-flash-lite superseded by the
     // verified-free 3.6 Flash.
     ['groq', 'openai/gpt-oss-safeguard-20b'],
-    ['mistral', CHAT_MODELS.mistral],
-    ['mistral', 'mistral-large-latest'],
+    // Wiersze polityk 'mistral' REMOVED 2026-12-22 (0.48.0):
+    // dostawca zdemotowany z płaszczyzny czatu — polityki dla
+    // trasy, która nie istnieje, nie są zasiewane (wzór
+    // democji 'qwen' z 0.47.0). Wiersze 'gemini' WRÓCIŁY
+    // tego samego dnia (0.49.0) razem z trasą: model główny
+    // slotu, model lekki i rezerwa jakości z żywego katalogu
+    // klucza (polityki jak cała płaszczyzna: public approved,
+    // confidential denied — Gemini jest may_train).
     ['gemini', CHAT_MODELS.gemini],
-    ['gemini', 'gemini-4-hydrogen'],
-    ['gemini', 'gemini-3.6-flash'],
+    ['gemini', 'gemini-2.5-flash-lite'],
+    ['gemini', 'gemini-2.5-pro'],
     ['nvidia', CHAT_MODELS.nvidia],
     ['nvidia', 'nvidia/nemotron-3.5-lightning-30b-a3b'],
     ['nvidia', 'qwen/qwen4-35b-a3b'],
@@ -282,7 +345,7 @@ export interface ChatAdapter {
   readonly configured: boolean;
   readonly unverifiedLive: boolean;
   /** CF-12: whether this adapter can carry provider tool
-   * definitions (Groq/Mistral/OpenRouter yes; the Workers AI binding
+   * definitions (Groq/NVIDIA/OpenRouter yes; the Workers AI binding
    * path no — named degradation, the router then serves the turn
    * without offering tools). */
   readonly supportsTools: boolean;
@@ -322,7 +385,9 @@ class HttpChatAdapter implements ChatAdapter {
     readonly provider: Exclude<ChatProviderId, 'workers-ai'>,
     readonly model: string,
     private readonly apiKey: string | undefined,
-    /** Second account key (owner runs two Mistral accounts): on a
+    /** Second account key (mechanizm ogólny; historycznie dwa
+     * konta Mistrala — po democji Mistrala w 0.48.0 żaden aktywny
+     * adapter nie przekazuje drugiego klucza): on a
      * failover-worthy error (429/5xx/unconfigured) the SAME step is
      * retried once against the second account before the router
      * moves on — one policy decision covers the step, both calls
@@ -502,22 +567,25 @@ class FakeChatAdapter implements ChatAdapter {
 }
 
 export function chatAdapters(env: Env): ChatAdapter[] {
+  // Kolejność TEJ listy to kolejność powierzchni statusu,
+  // NIE kolejność prób — próbami rządzi CHAT_CHAIN (Gemini
+  // jest w nim ostatnie, za OpenRouter; tu stoi przed nim
+  // tylko dlatego, że status nazywa OpenRouter na końcu,
+  // jak dotąd).
   if (env.CF_TEST_MODE === '1') {
     return [
       new FakeChatAdapter('groq', CHAT_MODELS.groq),
-      new FakeChatAdapter('mistral', CHAT_MODELS.mistral),
-      new FakeChatAdapter('gemini', CHAT_MODELS.gemini),
       new FakeChatAdapter('workers-ai', WORKERS_AI_CHAT_MODEL),
       new FakeChatAdapter('nvidia', CHAT_MODELS.nvidia),
+      new FakeChatAdapter('gemini', CHAT_MODELS.gemini),
       new FakeChatAdapter('openrouter', CHAT_MODELS.openrouter),
     ];
   }
   return [
     new HttpChatAdapter('groq', CHAT_MODELS.groq, env.GROQ_API_KEY),
-    new HttpChatAdapter('mistral', CHAT_MODELS.mistral, env.MISTRAL_API_KEY, env.MISTRAL_API_KEY_2),
-    new HttpChatAdapter('gemini', CHAT_MODELS.gemini, env.GEMINI_API_KEY),
     new WorkersAiChatAdapter(env.AI),
     new HttpChatAdapter('nvidia', CHAT_MODELS.nvidia, env.NVIDIA_API_KEY),
+    new HttpChatAdapter('gemini', CHAT_MODELS.gemini, env.GEMINI_API_KEY),
     new HttpChatAdapter('openrouter', CHAT_MODELS.openrouter, env.OPENROUTER_API_KEY),
   ];
 }
@@ -535,21 +603,25 @@ export function chatProviderStatus(env: Env): { provider: ChatProviderId; model:
 /**
  * Vision-capable providers of the chat chain, in chain order —
  * judged by the REGISTERED chat model, not by the provider's
- * whole catalogue:
- *  - mistral: mistral-small-latest is a multimodal model
- *    (Mistral documents image input for it);
- *  - gemini: the Gemini Flash line is multimodal, including via
- *    the OpenAI-compatibility endpoint the gateway uses.
- * The others are NOT vision channels here: Groq's registered
- * models (llama-3.3-70b / 3.1-8b) are text-only, the Workers AI
- * chat model is text-only, NVIDIA sits on trial terms with
- * unverified vision, and the free OpenRouter model's image
- * support is undocumented — claiming any of them would be
- * inventing a capability. When neither vision provider is
- * configured, the video mode reports `vision_unconfigured` and
- * the camera never turns on.
+ * whole catalogue. Do 0.48.0 listę tworzyły mistral i gemini
+ * (oba multimodalne). DEMOCJA 0.48.0 (2026-12-22) zdjęła obu
+ * dostawców, więc lista była PUSTA i tryb wideo raportował
+ * `vision_unconfigured`. PRZYWRÓCENIE 0.49.0-gemini-wizja
+ * (2026-12-22, decyzja właściciela po żywym dowodzie
+ * klucza): jedynym kanałem wizji jest GEMINI — zarejestrowany
+ * model slotu (gemini-2.5-flash) jest multimodalny, a klucz
+ * AI Studio właściciela potwierdził żywą odpowiedź tego
+ * samego dnia (konektor custom.google-gemini). Pozostali
+ * dostawcy nadal NIE są kanałami wizji: modele Groq są
+ * tekstowe, model czatu Workers AI jest tekstowy, NVIDIA
+ * siedzi na warunkach trial z niezweryfikowaną wizją,
+ * a wsparcie obrazu darmowego modelu OpenRouter jest
+ * nieudokumentowane — nazwanie któregokolwiek byłoby
+ * wymyśleniem zdolności. Bez sekretu GEMINI_API_KEY na
+ * Workerze wizja raportuje uczciwie `vision_unconfigured`
+ * i kamera się nie włącza (tryb ciemny, jak reszta slotu).
  */
-export const VISION_PROVIDERS: readonly ChatProviderId[] = ['mistral', 'gemini'];
+export const VISION_PROVIDERS: readonly ChatProviderId[] = ['gemini'];
 
 export function visionProviderStatus(env: Env): { provider: ChatProviderId; model: string; status: 'ready' | 'unconfigured' | 'unverified_live' }[] {
   return chatProviderStatus(env).filter((s) => (VISION_PROVIDERS as readonly string[]).includes(s.provider));
@@ -637,6 +709,13 @@ export interface ChatTurnResult {
    * cut off, the paid fallback stood forbidden, and a lower rung
    * (floor/cache/rules) answered. */
   quota_degraded?: boolean;
+  /** EKONOMIA TOKENÓW: the weight class this turn classified as
+   * (src/token-economy.ts) — the audit/P1 measurement surface:
+   * the share of session turns served light is read from
+   * model_calls (the effective model is ledgered), and this
+   * field names the class on the turn result itself. Absent on
+   * early interrupted/failed returns. */
+  weight_class?: TaskWeightClass;
 }
 
 /** CF-12: hard cap on model->tool->model iterations in one turn,
@@ -692,17 +771,28 @@ export async function runChatTurn(
   // see src/token-economy.ts). A light turn is then served by
   // each provider's SMALL model (CHAT_LIGHT_MODELS) with a
   // 192-token output budget; a heavy turn keeps the primaries
-  // and gets room. Tool-calling and vision turns never classify
-  // light — they need the primary's judgement and payload room.
+  // and gets room. Vision turns never classify light.
+  //
+  // NAPRAWA KLASY LEKKIEJ (audyt workflow 2026-12-22, L2/P1):
+  // do dziś toolsOffered (ANY tool) fed the classifier, and
+  // buildCoreTools ALWAYS offers the internal status tool — so
+  // every session turn classified standard+ and the light class
+  // was dead on the session path (bench: 19/19 primary). What
+  // bars light is a REAL EXTERNAL tool (hasMainClassTools):
+  // internal/status tools stay OFFERED on light turns (the small
+  // model may call them — they are read-only, D1-only, gated by
+  // the same executor), they just no longer force the main class
+  // or the tool-payload output floor.
   const toolsOffered = Boolean(input.tools && input.tools.length > 0 && input.executeTool);
+  const mainClassTools = toolsOffered && hasMainClassTools(input.tools);
   const hasImage = input.messages.some((m) => m.imageDataUrl);
   const turnInputTokens = input.messages.reduce(
     (sum, m) => sum + estimateTextTokens(m.content) + (m.imageDataUrl ? 800 : 0),
     0,
   );
-  const weightClass = classifyTaskWeight({ inputTokens: turnInputTokens, taskType: 'chat_fast', hasTools: toolsOffered, hasImage });
+  const weightClass = classifyTaskWeight({ inputTokens: turnInputTokens, taskType: 'chat_fast', hasTools: mainClassTools, hasImage });
   const turnMessages = trimMessagesToBudget(input.messages, historyBudgetForClass(weightClass));
-  const outputBudget = outputBudgetFor({ shape: 'chat', weightClass, voice: input.voiceMode === true, hasTools: toolsOffered });
+  const outputBudget = outputBudgetFor({ shape: 'chat', weightClass, voice: input.voiceMode === true, hasTools: mainClassTools });
   const adapters = new Map(chatAdapters(env).map((a) => [a.provider, a]));
   const order: ChatProviderId[] = [];
   if (input.preferredProvider && (CHAT_CHAIN as readonly string[]).includes(input.preferredProvider)) {
@@ -1010,6 +1100,7 @@ export async function runChatTurn(
           unverified_live: adapter.unverifiedLive && env.CF_TEST_MODE !== '1',
           tools_used: toolsUsed.map((t) => t.name),
           tool_iterations: iterations,
+          weight_class: weightClass,
         },
       }).catch(() => undefined);
       const finalText =
@@ -1036,6 +1127,7 @@ export async function runChatTurn(
         toolTurns,
         functionCalling: !offerTools ? 'not_offered' : adapter.supportsTools ? 'model_driven' : 'provider_unsupported',
         served_by: 'model',
+        weight_class: weightClass,
       };
     } catch (e) {
       const err = e instanceof ChatProviderError ? e : new ChatProviderError('provider_error', e instanceof Error ? e.message : String(e), null, true);
@@ -1192,18 +1284,19 @@ export async function runChatTurn(
           served_by: 'cache',
           brain_mode: 'rules_only',
           cached_at: hit.created_at,
+          weight_class: weightClass,
           ...(quotaDegraded ? { quota_degraded: true } : {}),
         };
       }
     }
     const rules = rulesReply(lastUserMessage.content);
     await finishRun('completed');
-    return { status: 'completed', text: rules.text, attempts, served_by: 'rules', brain_mode: 'rules_only', ...(quotaDegraded ? { quota_degraded: true } : {}) };
+    return { status: 'completed', text: rules.text, attempts, served_by: 'rules', brain_mode: 'rules_only', weight_class: weightClass, ...(quotaDegraded ? { quota_degraded: true } : {}) };
   }
   await finishRun('failed');
   return {
     status: 'failed',
     attempts,
-    error: 'all_providers_unavailable: every provider in the CORE chain (Groq -> Mistral -> Gemini -> Workers AI -> NVIDIA -> OpenRouter) is unconfigured, blocked by policy or failing; no answer was invented',
+    error: 'all_providers_unavailable: every provider in the CORE chain (Groq -> NVIDIA -> Workers AI -> OpenRouter -> Gemini) is unconfigured, blocked by policy or failing; no answer was invented',
   };
 }

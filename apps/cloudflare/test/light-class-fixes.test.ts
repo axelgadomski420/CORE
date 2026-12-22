@@ -274,7 +274,8 @@ describe('naprawa 0.38.2 (weryfikacja na żywo 0.38.1): pusta odpowiedź czatu n
       ],
     });
     expect(result.status).toBe('completed');
-    expect(result.provider).toBe('mistral');
+    // Po democji Mistrala (0.48.0) następną trasą po Groq jest NVIDIA.
+    expect(result.provider).toBe('nvidia');
     expect((result.text ?? '').trim().length).toBeGreaterThan(0);
     const groqAttempt = result.attempts.find((a) => a.provider === 'groq');
     expect(groqAttempt?.status).toBe('failed');
@@ -311,23 +312,28 @@ describe('naprawa 0.38.0 (c): potwierdzony 402 = billing_unavailable, trasa pomi
   });
 
   it('tura czatu POMIJA trasę billing_unavailable bez próby wywołania i odpowiada z kolejnej trasy', async () => {
+    // Przepisane w 0.48.0: historyczny przykład tego mechanizmu
+    // (Mistral 402) wyszedł z łańcucha democją właściciela, więc
+    // turę prowadzi Groq — mechanizm pomijania jest ogólny
+    // (stan z telemetrii, nie z nazwy dostawcy), a odpowiedź
+    // serwuje następna trasa łańcucha, NVIDIA.
     const org = 'org-fix-billing-turn';
-    await seedUsageEvent(org, 'mistral', 'error', 402, 5);
+    await seedUsageEvent(org, 'groq', 'error', 402, 5);
     const result = await runChatTurn(envBase(), {
       organizationId: org,
       sessionId: 'session-fix-billing-turn',
       generation: 1,
-      preferredProvider: 'mistral',
+      preferredProvider: 'groq',
       messages: [
         { role: 'system', content: 'Jesteś CORE.' },
         { role: 'user', content: 'Krótkie pytanie testowe.' },
       ],
     });
     expect(result.status).toBe('completed');
-    expect(result.provider).toBe('groq');
-    const mistralAttempt = result.attempts.find((a) => a.provider === 'mistral');
-    expect(mistralAttempt?.status).toBe('blocked_policy');
-    expect(mistralAttempt?.error_code).toBe('llm_billing_unavailable');
+    expect(result.provider).toBe('nvidia');
+    const groqAttempt = result.attempts.find((a) => a.provider === 'groq');
+    expect(groqAttempt?.status).toBe('blocked_policy');
+    expect(groqAttempt?.error_code).toBe('llm_billing_unavailable');
   }, 60_000);
 });
 

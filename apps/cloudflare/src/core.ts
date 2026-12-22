@@ -3,6 +3,7 @@ import { appendAudit, newId, nowIso } from './db.js';
 import { callIntegration } from './egress.js';
 import { ProviderError, type Env } from './providers.js';
 import { buildCoreSystemPrompt, runChatTurn, type ChatTurnResult } from './core-models.js';
+import { chatTurnTailFacts, schedulePredictionTail } from './scenarios.js';
 import { getActiveTestPlan, assertTestQueryBudget } from './testplan.js';
 import { assembleContextPack } from './context.js';
 import type { ChatToolCall, ChatToolDef } from './egress.js';
@@ -1082,6 +1083,14 @@ export async function buildCoreTools(db: D1Database, organizationId: string, app
     name: CORE_INTERNAL_TOOL_STATUS,
     description: 'Read-only: the CORE account status for this organization (active agents, minute pools per call type, add-on packs). No parameters.',
     parameters: { type: 'object', properties: {}, additionalProperties: false },
+    // EKONOMIA TOKENÓW — naprawa klasy lekkiej (audyt 2026-12-22,
+    // L2): this tool is INTERNAL (read-only, D1-only, no egress,
+    // no side effects). Marking it is what lets a session turn
+    // with no real integrations classify LIGHT — before the mark,
+    // this always-present tool made every session turn "have
+    // tools" and the light class never fired (see
+    // hasMainClassTools in src/token-economy.ts).
+    internal: true,
   });
   return tools;
 }
@@ -1361,6 +1370,11 @@ export async function runCoreTurnD1(
     text: string;
     toolCall?: { tool_name: string; arguments?: Record<string, unknown> };
     preferredProvider?: string;
+    /** Prediction-tail scheduling (owner decision 2026-12-22
+     * 13:32): the HTTP caller passes ctx.waitUntil so the tail
+     * pass survives the response; direct callers (tests) omit
+     * it and the tail promise floats with its own catch. */
+    waitUntil?: (promise: Promise<unknown>) => void;
   },
 ): Promise<{ result: ChatTurnResult; generation: number; fillerPhrase: string | null; toolResult: Record<string, unknown> | null; balance: CoreBalance }> {
   const db = env.DB;
@@ -1486,5 +1500,17 @@ export async function runCoreTurnD1(
       fillerPhrase,
     });
   }
+  // OGON PRZEWIDYWANIA (decyzja właściciela 2026-12-22 13:32):
+  // ta sama końcówka przepływu co ścieżka DO — po zapisaniu
+  // tury, nigdy w jej trakcie. Ogon zapisuje wyłącznie
+  // propozycje scenariuszy (proposed) i niczego nie wykonuje;
+  // jego porażka nie dotyka tury (schedulePredictionTail nie
+  // rzuca), a odpowiedź nie czeka na przebieg ogona.
+  const tail = schedulePredictionTail(env, session.organization_id, {
+    source: 'chat_turn',
+    sourceId: session.id,
+    contextFacts: chatTurnTailFacts(result),
+  });
+  if (input.waitUntil) input.waitUntil(tail);
   return { result, generation, fillerPhrase, toolResult, balance: await getCoreBalance(db, session.organization_id) };
 }

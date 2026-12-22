@@ -26,7 +26,7 @@ import {
   settleModelForecast,
   type CollectiveModelEntry,
 } from '../src/model-collective.js';
-import { QWEN_CHAT_MODELS, resolveChatDestination } from '../src/egress.js';
+import { GEMINI_CHAT_MODELS, MISTRAL_CHAT_MODELS, QWEN_CHAT_MODELS, resolveChatDestination } from '../src/egress.js';
 import { recordModelFailure } from '../src/learning.js';
 import { poolEntry } from '../src/llm-optimizer.js';
 import { WORKERS_AI_MODELS, runModelStep, type ModelEnv } from '../src/models.js';
@@ -200,18 +200,28 @@ describe('NVIDIA first free worker (właściciel 2026-12-16)', () => {
     expect(e!.access).toBe('free');
     expect(e!.requiresSecret).toBe('NVIDIA_API_KEY');
     // Układ właściciela 2026-12-16 po benchmarku bench-v1 +
-    // głowa Hydrogen: tabele werdyktów i nadzoru (verify,
-    // forecast, code, agent_long) prowadzi Gemini 4 Hydrogen,
-    // Nemotron jest drugą głową nadzoru, a worker główny
-    // (mission, chat_quality, agent_tools) to zmierzona
-    // podstawa Qwen3.8-27B na Groq.
-    for (const t of ['verify', 'forecast', 'code', 'agent_long'] as const) {
-      expect(ROLE_TABLE[t][0], t).toBe('gemini-4-hydrogen@gemini');
+    // głowa Hydrogen — ZMIENIONY democją 0.48.0 (2026-12-22):
+    // Gemini wychodzi z tabel całkowicie, więc tabele werdyktów
+    // i nadzoru (verify, forecast, agent_long) prowadzi teraz
+    // Nemotron 3 Ultra, tabelę code prowadzi podstawa
+    // Qwen3.8-27B na Groq, a worker główny (mission,
+    // chat_quality, agent_tools) bez zmian Qwen3.8-27B.
+    // UZUPEŁNIENIE ETAPU 4 (decyzja właściciela 2026-12-22
+    // 12:27 domknięta w przyroście workflow): Nemotron jest
+    // PIERWSZYM kandydatem także ról mission i chat_quality —
+    // głowa kolektywu realnie wykonuje te kroki przez adapter
+    // egress (dowód: test/mission-egress.test.ts). Qwen3.8-27B
+    // prowadzi dalej tylko agent_tools i code.
+    for (const t of ['verify', 'forecast', 'agent_long', 'mission', 'chat_quality'] as const) {
+      expect(ROLE_TABLE[t][0], t).toBe('nemotron-3-ultra@nvidia');
     }
-    for (const t of ['mission', 'chat_quality', 'agent_tools'] as const) {
+    for (const t of ['agent_tools', 'code'] as const) {
       expect(ROLE_TABLE[t][0], t).toBe('qwen3.8-27b@groq');
     }
-    expect(ROLE_TABLE.verify[1]).toBe('nemotron-3-ultra@nvidia');
+    expect(ROLE_TABLE.verify[1]).toBe('gpt-oss-120b@groq');
+    for (const list of Object.values(ROLE_TABLE)) {
+      for (const key of list) expect(key.endsWith('@gemini'), key).toBe(false);
+    }
     // The fast-chat table keeps its small models first — a 550B
     // reasoning giant is the heavy worker, not the greeter.
     expect(ROLE_TABLE.chat_fast[0]).not.toBe('nemotron-3-ultra@nvidia');
@@ -227,11 +237,17 @@ describe('NVIDIA first free worker (właściciel 2026-12-16)', () => {
     expect(status.base.key).toBe(BASE_MODEL_KEY);
   });
 
-  it('the mission plane still executes only the Workers AI track', async () => {
+  it('the mission plane filter still exists as a plan option; the step path no longer uses it (etap 4)', async () => {
+    // Filtr plane:'mission' zostaje w planModelRoute jako opcja
+    // planu (audyt/pomiary toru platformy), ale runModelStep od
+    // etapu 4 (2026-12-22) planuje BEZ niego — kroki misji
+    // wykonują też trasy HTTP kolektywu przez fortecę egress
+    // (dowód wykonania: test/mission-egress.test.ts). Plan bez
+    // filtra prowadzi głowa kolektywu.
     const plan = await planModelRoute(db, testEnv, { organizationId: 'org-cf26-route', taskType: 'mission', plane: 'mission' });
     expect(plan.candidates.every((c) => c.provider === 'workers-ai')).toBe(true);
     const anyPlan = await planModelRoute(db, testEnv, { organizationId: 'org-cf26-route', taskType: 'mission' });
-    expect(anyPlan.primary_key).toBe('qwen3.8-27b@groq');
+    expect(anyPlan.primary_key).toBe('nemotron-3-ultra@nvidia');
   });
 });
 
@@ -542,8 +558,15 @@ describe('CF-26 runModelStep integration', () => {
       producerModel: { provider: 'workers-ai', model: BASE_MODEL_ID },
     });
     expect(result.status).toBe('completed');
-    expect(result.model).toBe('@cf/openai/gpt-oss-120b');
-    expect(result.route?.serving_key).toBe('gpt-oss-120b@workers-ai');
+    // ETAP 4 (2026-12-22): weryfikatorem jest głowa kolektywu —
+    // Nemotron 3 Ultra przez adapter egress NVIDIA (decyzja
+    // właściciela 12:27: głowa prowadzi verify/forecast/
+    // mission/chat_quality). Sens testu bez zmian, wręcz
+    // mocniej: producent to Workers AI (Qwen), weryfikator to
+    // inna rodzina na innej trasie (NVIDIA Nemotron). Przed
+    // etapem 4 weryfikował gpt-oss na tej samej platformie.
+    expect(result.model).toBe('nvidia/nemotron-3-ultra-550b-a55b');
+    expect(result.route?.serving_key).toBe('nemotron-3-ultra@nvidia');
   });
 });
 
@@ -593,7 +616,12 @@ describe('Zapora danych przed treningiem (właściciel 2026-12-16)', () => {
     expect(nemotron!.firewall_blocked).toBe(false);
     expect(nemotron!.training_policy).toBe('may_train');
     expect(nemotron!.reasons.some((r) => r.startsWith('data_firewall'))).toBe(true);
-    expect(plan.serving_key).toBe('qwen3.8-27b@groq');
+    // ETAP 4 (2026-12-22): chat_quality prowadzi głowa
+    // kolektywu, więc przy danych publicznych plan OBSŁUGUJE
+    // właśnie trasa may_train — punkt testu udowodniony wprost
+    // (przed etapem 4 serving był no_train Qwenem na Groq, a
+    // may_train był tylko dopuszczony w planie).
+    expect(plan.serving_key).toBe('nemotron-3-ultra@nvidia');
   });
 
   it('confidential data is blocked exactly like people data', async () => {
@@ -812,23 +840,73 @@ describe('Skan katalogów 2026-12-18 — nowe darmowe modele (0.39.0-skan-modeli
     expect(entry('gemma-4-31b@openrouter').license).toBe('Gemma Terms');
   });
 
-  it('przyrost porządkowy 0.40.0: wpisy Gemini raportują konfigurację z GEMINI_API_KEY (gałąź entryConfigured)', () => {
-    const e = entry('gemini-3.8-flash@gemini');
+  it('przywrócenie 0.49.0: wpisy Gemini wracają jako aktywne trasy w trybie ciemnym — unconfigured bez sekretu, unverified_live z sekretem', () => {
+    // Zastępuje test democji 0.48.0: warunek przywrócenia
+    // (żywy dowód odpowiedzi) został spełniony 2026-12-22 —
+    // klucz AI Studio właściciela odpowiedział przez
+    // konektor custom.google-gemini (lista modeli 200, próba
+    // generateContent 200). Wpisy są 'free' z datą żywego
+    // dowodu; bez GEMINI_API_KEY na Workerze stoją
+    // unconfigured (jak NVIDIA), z sekretem — unverified_live
+    // do pierwszego żywego wywołania z poziomu Workera.
+    const e = entry('gemini-2.5-flash@gemini');
     expect(e.requiresSecret).toBe('GEMINI_API_KEY');
+    expect(e.access).toBe('free');
+    expect(e.disabledReason).toBeUndefined();
+    expect(e.liveVerifiedAt).toBe('2026-12-22');
+    expect(e.roles).toContain('vision');
+    expect(entryConfigured({} as Env, e)).toBe(false);
     expect(entryStatus({} as Env, e)).toBe('unconfigured');
-    expect(entryStatus({ GEMINI_API_KEY: 'present-but-must-not-matter' } as Env, e)).toBe('unverified_live');
-    // Każdy wpis Gemini z sekretem GEMINI_API_KEY raportuje tak samo.
-    for (const key of ['gemini-4-hydrogen@gemini', 'gemini-3.6-flash@gemini', 'gemini-3.5-flash-lite@gemini']) {
-      expect(entryStatus({ GEMINI_API_KEY: 'present-but-must-not-matter' } as Env, entry(key)), key).toBe('unverified_live');
-      expect(entryStatus({} as Env, entry(key)), key).toBe('unconfigured');
+    expect(entryStatus({ GEMINI_API_KEY: 'present' } as Env, e)).toBe('unverified_live');
+    // Cała przywrócona rodzina: te same reguły, każdy wpis
+    // z żywym dowodem z 2026-12-22 i bez powodu wyłączenia.
+    for (const key of [
+      'gemini-2.5-flash-lite@gemini',
+      'gemini-2.5-pro@gemini',
+      'gemini-flash-latest@gemini',
+      'gemini-flash-lite-latest@gemini',
+      'gemini-2.5-flash-image@gemini',
+      'gemma-4-26b-a4b-it@gemini',
+      'gemma-4-31b-it@gemini',
+    ]) {
+      const x = entry(key);
+      expect(x.provider, key).toBe('gemini');
+      expect(x.access, key).toBe('free');
+      expect(x.disabledReason, key).toBeUndefined();
+      expect(x.liveVerifiedAt, key).toBe('2026-12-22');
+      expect(entryStatus({} as Env, x), key).toBe('unconfigured');
+      expect(entryStatus({ GEMINI_API_KEY: 'present' } as Env, x), key).toBe('unverified_live');
+    }
+    // Rezerwa jest rezerwą: tylko model główny slotu i model
+    // lekki mają poprowadzoną trasę; reszta rodziny stoi
+    // z flagą reserve poza tabelami ról.
+    expect(entry('gemini-2.5-flash@gemini').reserve).toBeUndefined();
+    expect(entry('gemini-2.5-flash-lite@gemini').reserve).toBeUndefined();
+    for (const key of ['gemini-2.5-pro@gemini', 'gemini-flash-latest@gemini', 'gemini-flash-lite-latest@gemini', 'gemini-2.5-flash-image@gemini', 'gemma-4-26b-a4b-it@gemini', 'gemma-4-31b-it@gemini']) {
+      expect(entry(key).reserve, key).toBe(true);
+    }
+    // Dawne wpisy democji wychodzą z rejestru (historia
+    // w gicie i docs/MODEL_COLLECTIVE.md): głowa Hydrogen
+    // NIE wraca — głową zostaje Nemotron 3 Ultra.
+    for (const key of ['gemini-4-hydrogen@gemini', 'gemini-3.8-flash@gemini', 'gemini-3.6-flash@gemini', 'gemini-3.5-flash-lite@gemini']) {
+      expect(collectiveEntry(key), key).toBeNull();
+    }
+    // Doprecyzowanie właściciela 2026-12-22 13:09 („Tylko
+    // ustaw z głową agentów"): ŻADEN wpis Gemini nie nosi
+    // roli głowy/sędziowskiej — także w metadanych, nie
+    // tylko w tabelach. Gemini pracuje wyłącznie wykonawczo
+    // (wizja, szybki czat, generowanie obrazu) pod głową
+    // Nemotrona 3 Ultra.
+    const HEAD_ROLES = ['verify', 'forecast', 'mission', 'chat_quality', 'code', 'agent_tools', 'agent_long'];
+    for (const x of MODEL_COLLECTIVE.filter((m) => m.provider === 'gemini')) {
+      for (const role of x.roles) expect(HEAD_ROLES, `${x.key}:${role}`).not.toContain(role);
     }
   });
 
-  it('Gemini 3.5 Flash-Lite: darmowy wpis rezerwowy klasy chat_fast, polityka may_train jak cała rodzina', () => {
-    const e = entry('gemini-3.5-flash-lite@gemini');
+  it('Gemini 2.5 Flash-Lite: lekki model slotu po przywróceniu 0.49.0, polityka may_train jak cała rodzina', () => {
+    const e = entry('gemini-2.5-flash-lite@gemini');
     expect(e.provider).toBe('gemini');
     expect(e.access).toBe('free');
-    expect(e.reserve).toBe(true);
     expect(e.roles).toContain('chat_fast');
     expect(trainingPolicyOf(e)).toBe('may_train');
     expect(firewallBlocks(e, 'confidential')).toBe(true);
@@ -960,10 +1038,12 @@ describe('Alibaba 0.47.0 — tylko zweryfikowane darmowe modele (decyzja właśc
       expect(entryStatus(withKey, e), key).toBe('disabled');
       for (const list of Object.values(ROLE_TABLE)) expect(list, key).not.toContain(key);
     }
-    // Płaszczyzna czatu: dostawcy 'qwen' nie ma w łańcuchu,
-    // a OpenRouter zostaje ostatni (reguła 2026-12-15).
-    expect(CHAT_CHAIN).toEqual(['groq', 'mistral', 'gemini', 'workers-ai', 'nvidia', 'openrouter']);
-    expect(CHAT_CHAIN[CHAT_CHAIN.length - 1]).toBe('openrouter');
+    // Płaszczyzna czatu: dostawcy 'qwen' nie ma w łańcuchu.
+    // (Ostatnim slotem jest od 0.49.0 Gemini — przywrócone
+    // ZA OpenRouter decyzją właściciela po żywym dowodzie
+    // klucza; democji Qwen to nie rusza.)
+    expect(CHAT_CHAIN).toEqual(['groq', 'nvidia', 'workers-ai', 'openrouter', 'gemini']);
+    expect(CHAT_CHAIN[CHAT_CHAIN.length - 1]).toBe('gemini');
     expect(Object.keys(CHAT_MODELS)).not.toContain('qwen');
     expect(Object.keys(CHAT_LIGHT_MODELS)).not.toContain('qwen');
   });
@@ -981,5 +1061,64 @@ describe('Alibaba 0.47.0 — tylko zweryfikowane darmowe modele (decyzja właśc
     expect(QWEN_CHAT_MODELS).toEqual([]);
     const dest = resolveChatDestination({ DASHSCOPE_API_KEY: 'present-but-must-not-matter' } as unknown as Env, 'qwen');
     expect(dest).toBeNull();
+  });
+});
+
+describe('Czysty kolektyw 0.48.0 + przywrócenie Gemini 0.49.0 (decyzje właściciela 2026-12-22)', () => {
+  it('łańcuch czatu: groq → nvidia → workers-ai → openrouter → gemini; slotu mistral nie ma nigdzie w płaszczyźnie czatu', () => {
+    // 0.48.0 zdjął Mistrala (martwy billing) i Gemini (zero
+    // żywych odpowiedzi). 0.49.0 tego samego dnia przywraca
+    // Gemini po żywym dowodzie klucza AI Studio — ale tylko
+    // na KONIEC łańcucha, za OpenRouter, i jako trasę wizji.
+    // Mistral zostaje zdemotowany bez zmian.
+    expect(CHAT_CHAIN).toEqual(['groq', 'nvidia', 'workers-ai', 'openrouter', 'gemini']);
+    expect(CHAT_CHAIN[CHAT_CHAIN.length - 1]).toBe('gemini');
+    expect(Object.keys(CHAT_MODELS)).not.toContain('mistral');
+    expect(Object.keys(CHAT_MODELS)).toContain('gemini');
+    expect(Object.keys(CHAT_LIGHT_MODELS)).not.toContain('mistral');
+    expect(CHAT_LIGHT_MODELS.gemini).toBe('gemini-2.5-flash-lite');
+    expect(CHAT_MODELS.gemini).toBe('gemini-2.5-flash');
+    expect(CHAT_MODELS.nvidia).toBe('nvidia/nemotron-3-ultra-550b-a55b');
+    expect(CHAT_MODELS.openrouter).toBe('z-ai/glm-5.3:free');
+  });
+
+  it('forteca egress: mistral bez destynacji i z pustą listą; gemini z destynacją Gemini API i listą z żywego katalogu klucza', () => {
+    expect(MISTRAL_CHAT_MODELS).toEqual([]);
+    expect(resolveChatDestination({} as Env, 'mistral')).toBeNull();
+    // Gemini po przywróceniu 0.49.0: destynacja istnieje,
+    // sekret nazywa się GEMINI_API_KEY, a lista modeli to
+    // identyfikatory zweryfikowane na żywo 2026-12-22
+    // (konektor custom.google-gemini) — w tym model główny
+    // slotu, model lekki i model wizji (ten sam wpis).
+    expect(GEMINI_CHAT_MODELS).toContain('gemini-2.5-flash');
+    expect(GEMINI_CHAT_MODELS).toContain('gemini-2.5-flash-lite');
+    expect(GEMINI_CHAT_MODELS).toContain('gemini-2.5-pro');
+    const dest = resolveChatDestination({} as Env, 'gemini');
+    expect(dest).not.toBeNull();
+    expect(dest!.credential).toBe('GEMINI_API_KEY');
+    expect(dest!.baseUrl).toBe('https://generativelanguage.googleapis.com');
+    expect(dest!.models).toBe(GEMINI_CHAT_MODELS);
+    // Pozostali dostawcy łańcucha destynacje mają bez zmian.
+    expect(resolveChatDestination({} as Env, 'groq')).not.toBeNull();
+    expect(resolveChatDestination({} as Env, 'nvidia')).not.toBeNull();
+    expect(resolveChatDestination({} as Env, 'openrouter')).not.toBeNull();
+  });
+
+  it('pula llmOptimizer: brak wpisów mistral/gemini (wolnych i płatnej instancji) — przywrócenie 0.49.0 puli NIE dotyka', () => {
+    expect(poolEntry('mistral', 'mistral-small-latest')).toBeNull();
+    expect(poolEntry('mistral', 'mistral-large-latest')).toBeNull();
+    expect(poolEntry('gemini', 'gemini-4-hydrogen')).toBeNull();
+    expect(poolEntry('gemini', 'gemini-3.8-flash')).toBeNull();
+    expect(poolEntry('gemini', 'gemini-3.6-flash')).toBeNull();
+    expect(poolEntry('gemini', 'gemini-3.6-flash', 'paid')).toBeNull();
+  });
+
+  it('żadna aktywna tabela ról nie prowadzi wpisu @gemini; głową verify/forecast/agent_long jest Nemotron', () => {
+    for (const [name, list] of Object.entries(ROLE_TABLE)) {
+      for (const key of list) expect(key.endsWith('@gemini'), `${name}:${key}`).toBe(false);
+    }
+    expect(ROLE_TABLE.verify[0]).toBe('nemotron-3-ultra@nvidia');
+    expect(ROLE_TABLE.forecast[0]).toBe('nemotron-3-ultra@nvidia');
+    expect(ROLE_TABLE.agent_long[0]).toBe('nemotron-3-ultra@nvidia');
   });
 });

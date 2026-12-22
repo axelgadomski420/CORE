@@ -33,6 +33,9 @@ import {
 const WORKER_MODEL = WORKERS_AI_MODELS.worker.id;
 const SUPERVISOR_MODEL = WORKERS_AI_MODELS.supervisor.id;
 const COORDINATOR_MODEL = WORKERS_AI_MODELS.coordinator.id;
+// ETAP 4: głowa ról verify/forecast/mission/chat_quality — Nemotron 3 Ultra
+// na trasie NVIDIA (adapter egress kroków misji, nie Workers AI).
+const NEMOTRON_HEAD_MODEL = 'nvidia/nemotron-3-ultra-550b-a55b';
 
 describe('token-economy: klasyfikacja wagi zadania', () => {
   it('krótkie zapytanie czatu jest lekkie; długie wejście jest ciężkie', () => {
@@ -411,7 +414,7 @@ describe('token-economy: płaszczyzna misji (democja lekkiej klasy + eskalacja)'
     expect(result.economy).toBeUndefined();
   });
 
-  it('weryfikacja jest wyłączona z democji (producent ≠ weryfikator); jej budżet to 24 tokeny planu, podniesione podłogą rozumowania weryfikatora (gpt-oss) do 256', async () => {
+  it('weryfikacja jest wyłączona z democji (producent ≠ weryfikator); jej budżet to 24 tokeny planu, podniesione podłogą rozumowania weryfikatora (Nemotron) do 256', async () => {
     const result = await runModelStep(db, testModelEnv, {
       organizationId: 'org-te-verify',
       missionId: 'mission-te-verify',
@@ -426,9 +429,10 @@ describe('token-economy: płaszczyzna misji (democja lekkiej klasy + eskalacja)'
       producerModel: { provider: 'workers-ai', model: WORKER_MODEL },
     });
     expect(result.status).toBe('completed');
-    // Jak w teście CF-26: weryfikatora wybiera Router v2 (kolejny
-    // po producencie), nie ekonomia — tu: model koordynatora.
-    expect(result.model).toBe(COORDINATOR_MODEL);
+    // ETAP 4: weryfikatora wybiera trasa roli verify z rejestru
+    // (głowa = Nemotron 3 Ultra), nie ekonomia — krok idzie adapterem
+    // egress misji na trasę NVIDIA, nie na Workers AI producenta.
+    expect(result.model).toBe(NEMOTRON_HEAD_MODEL);
     expect(result.economy?.output_budget).toBe(256);
     expect(result.economy?.demoted_from).toBeNull();
   });

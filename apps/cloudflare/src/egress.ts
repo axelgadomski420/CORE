@@ -841,7 +841,20 @@ export async function callWorkersAiBinding(
  *    since: gemini-2.5-flash is deprecated, the current free Flash
  *    is gemini-3.8-flash with gemini-2.5-flash-lite still served
  *    (aggregator checks 2026-10/11) — ids re-verified live at
- *    deploy, like NVIDIA's.
+ *    deploy, like NVIDIA's. DEMOTED on 2026-12-22 (0.48.0: no
+ *    live answer ever confirmed from CORE, timeouts only) and
+ *    RESTORED the same day by the increment 0.49.0-gemini-wizja
+ *    after the owner supplied an AI Studio key through the Muse
+ *    vault and the key was verified LIVE (models list 200 +
+ *    generateContent probe 200 with a Polish answer, connector
+ *    custom.google-gemini): the ids below are the ones that key
+ *    actually sees — gemini-2.5-flash is the chat/vision primary
+ *    again. The owner rotated the Worker's own GEMINI_API_KEY
+ *    secret to the same working AI Studio key later that day
+ *    (production already reports the provider configured), so
+ *    the route lights up when the restoring increment ships;
+ *    without any secret it would stand `unconfigured` and the
+ *    ladder would walk past it.
  *  - Google Cloud Speech (a SEPARATE contract from Gemini: Google
  *    Cloud terms, customer content is not used for training, free
  *    monthly quotas — TTS 4M Standard / 1M Neural2 characters, STT
@@ -883,6 +896,17 @@ export interface ChatToolDef {
   name: string;
   description: string;
   parameters: Record<string, unknown>;
+  /** EKONOMIA TOKENÓW — naprawa klasy lekkiej (audyt workflow
+   * 2026-12-22, luka L2): TRUE for CORE's own internal tools —
+   * read-only, D1-only, no egress, no side effects (today: the
+   * account status tool, src/core.ts CORE_INTERNAL_TOOL_STATUS).
+   * The marker NEVER travels to a provider (the wire shape below
+   * is built field by field); it exists so the token economy can
+   * tell "tools that need the primary's judgement" (real external
+   * integrations) from "tools any model may call" — an internal
+   * tool must not force the main weight class (see
+   * hasMainClassTools in src/token-economy.ts). Absent = external. */
+  internal?: boolean;
 }
 
 export interface ChatMessage {
@@ -931,13 +955,50 @@ export const GROQ_CHAT_MODELS: readonly string[] = [
   // at the provider and the ladder moves on.
   'qwen/qwen3.8-27b',
 ];
-export const MISTRAL_CHAT_MODELS: readonly string[] = ['mistral-small-latest', 'mistral-large-latest'];
-/** Google Gemini via the OpenAI-compatibility endpoint (owner
- * re-admitted Google on 2026-12-15 — see the registry note above
- * for the free-tier caveats he accepted). Ids from the December
- * 2026 free-tier listings: gemini-3.8-flash is the current free
- * Flash; gemini-2.5-flash-lite remains served. */
-export const GEMINI_CHAT_MODELS: readonly string[] = ['gemini-4-hydrogen', 'gemini-3.8-flash', 'gemini-3.6-flash'];
+/** DEMOCJA 0.48.0 (2026-12-22, decyzja właściciela 10:11:
+ * „Wywal te niedziałające, skup się na najmocniejszych
+ * darmowych i najtańszych"): trasa API Mistrala jest MARTWA
+ * billingowo — konto 0 €, każde wywołanie zwraca HTTP 402
+ * (billing_no_api_budget_configured), a optymalizator i tak
+ * pomijał dostawcę jako billing_unavailable. Lista modeli
+ * czatu zostaje PUSTA jako wykonawczy zapis democji, a
+ * destynacja czatu jest usunięta (resolveChatDestination
+ * zwraca dla 'mistral' null) — wzór democji Qwen z 0.47.0.
+ * Wagi Mistral Small 3.1 na Workers AI (inny dostawca, pula
+ * neuronów) to osobny wpis rejestru i democji NIE dotyczy. */
+export const MISTRAL_CHAT_MODELS: readonly string[] = [];
+/** PRZYWRÓCENIE 0.49.0-gemini-wizja (2026-12-22, decyzja
+ * właściciela po żywym dowodzie): Gemini był zdemotowany rano
+ * tego samego dnia (0.48.0), bo z poziomu CORE nigdy nie
+ * potwierdził żywej odpowiedzi (timeouty; status wyłącznie
+ * unverified_live). Po południu właściciel podał klucz Google
+ * AI Studio przez sejf Muse i klucz ZWERYFIKOWANO NA ŻYWO
+ * (konektor custom.google-gemini: GET /v1beta/models = 200,
+ * próba generateContent = 200 z odpowiedzią po polsku
+ * „Działa."). Lista poniżej to identyfikatory, które ten klucz
+ * FAKTYCZNIE widzi w katalogu (odczyt 2026-12-22) — nie
+ * agregatory: główny czat/wizja gemini-2.5-flash, lekki
+ * gemini-2.5-flash-lite, rezerwa jakości gemini-2.5-pro,
+ * aliasy -latest, specjalista obrazu gemini-2.5-flash-image
+ * oraz Gemma 4 na tym samym API. Zastrzeżenia bez zmian:
+ * darmowy tier Google trenuje na przesyłanych danych
+ * (polityka may_train — zapora danych routera obowiązuje)
+ * i API nie raportuje tieru klucza, więc ryzyko płatnego
+ * Tier 1 po stronie konta Google właściciela zostaje
+ * nazwane; hamulcem są kapy strażnika free-quota
+ * (src/free-quota.ts, pas gemini). Tryb ciemny jak NVIDIA:
+ * bez sekretu GEMINI_API_KEY na Workerze destynacja istnieje,
+ * ale bramka zwraca unconfigured i drabina idzie dalej. */
+export const GEMINI_CHAT_MODELS: readonly string[] = [
+  'gemini-2.5-flash',
+  'gemini-2.5-flash-lite',
+  'gemini-2.5-pro',
+  'gemini-flash-latest',
+  'gemini-flash-lite-latest',
+  'gemini-2.5-flash-image',
+  'gemma-4-26b-a4b-it',
+  'gemma-4-31b-it',
+];
 /** Owner rule (2026-12-15): OpenRouter carries FREE endpoints
  * only. Every id here MUST end in `:free` — enforced again in
  * callChatCompletion. */
@@ -1030,20 +1091,12 @@ export function resolveChatDestination(env: Env, providerId: string): ChatDestin
         credential: 'GROQ_API_KEY',
         models: GROQ_CHAT_MODELS,
       };
-    case 'mistral':
-      return {
-        providerId,
-        baseUrl: base(env.MISTRAL_BASE_URL, 'https://api.mistral.ai'),
-        credential: 'MISTRAL_API_KEY',
-        models: MISTRAL_CHAT_MODELS,
-      };
-    case 'gemini':
-      return {
-        providerId,
-        baseUrl: base(env.GEMINI_BASE_URL, 'https://generativelanguage.googleapis.com'),
-        credential: 'GEMINI_API_KEY',
-        models: GEMINI_CHAT_MODELS,
-      };
+    // 'mistral' REMOVED 2026-12-22 (0.48.0): brak destynacji
+    // czatu dla trasy wyłączonej decyzją właściciela (martwy
+    // billing 402). Switch spada na null, a bramka odrzuca
+    // dostawcę uczciwie (egress_destination_denied). Patrz
+    // pustą listę MISTRAL_CHAT_MODELS wyżej. 'gemini' wróciło
+    // tego samego dnia przyrostem 0.49.0 — destynacja niżej.
     case 'openrouter':
       return {
         providerId,
@@ -1057,6 +1110,18 @@ export function resolveChatDestination(env: Env, providerId: string): ChatDestin
         baseUrl: base(env.NVIDIA_BASE_URL, 'https://integrate.api.nvidia.com'),
         credential: 'NVIDIA_API_KEY',
         models: NVIDIA_CHAT_MODELS,
+      };
+    // 'gemini' PRZYWRÓCONE 2026-12-22 (0.49.0-gemini-wizja):
+    // destynacja wraca po żywym dowodzie klucza AI Studio
+    // właściciela (patrz GEMINI_CHAT_MODELS wyżej). Endpoint
+    // zgodności OpenAI Gemini żyje pod /v1beta/openai/ —
+    // ścieżkę dokleja callChatCompletion, jak przed democją.
+    case 'gemini':
+      return {
+        providerId,
+        baseUrl: base(env.GEMINI_BASE_URL, 'https://generativelanguage.googleapis.com'),
+        credential: 'GEMINI_API_KEY',
+        models: GEMINI_CHAT_MODELS,
       };
     // 'qwen' REMOVED 2026-12-22 (0.47.0): no DashScope chat
     // destination exists while the Qwen chat models carry no
@@ -1180,7 +1245,9 @@ export async function callChatCompletion(
   if (!(await validatePolicyDecision(env, ctx, request.providerId, request.modelId, request.policyDecisionId))) {
     return fail('egress_policy_denied', 'No fresh approved policy decision for this chat provider, model and organization — the CF-7 policy gate must decide first', null, true);
   }
-  // Multi-account rotation (owner has two Mistral accounts): the
+  // Multi-account rotation (mechanizm ogólny; historycznie dwa
+  // konta Mistrala — po democji Mistrala 0.48.0 żaden aktywny
+  // adapter nie nazywa drugiego sekretu): the
   // caller may name the provider's SECOND secret (`<CREDENTIAL>_2`)
   // — and nothing else. The gateway still injects the value itself;
   // callers pass secret NAMES only, exactly like integrations.
@@ -1210,9 +1277,11 @@ export async function callChatCompletion(
         };
       }
       if (m.imageDataUrl) {
-        // CF-22 vision: OpenAI-style content parts — the shape the
-        // Gemini OpenAI-compatibility endpoint and Mistral both
-        // accept for image input.
+        // CF-22 vision: OpenAI-style content parts — kształt,
+        // który przyjmuje endpoint zgodności OpenAI Gemini,
+        // jedynego dostawcy wizji po przyroście 0.49.0
+        // (VISION_PROVIDERS = ['gemini'] w src/core-models.ts;
+        // router i tak kieruje klatki wyłącznie do niego).
         return {
           role: m.role,
           content: [

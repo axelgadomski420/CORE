@@ -137,6 +137,7 @@ import { setZadarmaCredentials, clearZadarmaCredentials, zadarmaCredentialStatus
 import { billingUnavailableProviders, optimizerAdminView } from './llm-optimizer.js';
 import { planMission, promoteVariant, strategiesAdminView, wakeDeferredMissions } from './strategies.js';
 import { refreshPoolForecasts } from './forecast.js';
+import { runScenarioSweep } from './scenarios.js';
 import { CHAT_CHAIN, chatProviderStatus, runVisionTurn, visionConfigured, visionProviderStatus } from './core-models.js';
 import {
   computeBrainMode,
@@ -1878,6 +1879,8 @@ async function handleFetch(req: Request, env: Env, ctx?: ExecutionContext): Prom
           text,
           toolCall: (body?.['tool_call'] ?? undefined) as { tool_name: string; arguments?: Record<string, unknown> } | undefined,
           ...(typeof body?.['provider'] === 'string' ? { preferredProvider: body['provider'] } : {}),
+          // Ogon przewidywania po turze przeżywa odpowiedź przez waitUntil kontekstu żądania.
+          ...(ctx ? { waitUntil: (p: Promise<unknown>) => ctx.waitUntil(p) } : {}),
         });
         if (result.status === 'failed') {
           return json({ session_id: sessionId, generation, status: 'failed', error: result.error, attempts: result.attempts, filler_phrase: fillerPhrase, tool_result: toolResult, tools_used: result.toolsUsed ?? [], session_engine: 'd1_fallback', brain_mode: turnMode.mode }, 502, { 'x-core-brain-mode': turnMode.mode });
@@ -3277,6 +3280,34 @@ export default {
           await refreshPoolForecasts(env.DB, org.organization_id).catch((e: unknown) =>
             console.error('core pool forecast refresh failed:', e instanceof Error ? e.message : String(e)),
           );
+        }
+        // SILNIK SCENARIUSZY (docs/SCENARIOS.md; audyt P6): na tym
+        // samym ticku, dla tych samych aktywnych organizacji —
+        // detektor sygnałów (dopasowanie bieżącej sytuacji do
+        // otwartych scenariuszy), rozliczenie scenariuszy po
+        // horyzoncie bez trafień detektora oraz okresowa
+        // generacja klasy lekkiej (własne kapy dzienne w module:
+        // maks. 2 przebiegi wołające modele na org/dobę, fakty
+        // albo nic). Best-effort jak reszta ścieżki crona;
+        // eskalacje wysokiego skutku lądują w audycie przebiegu
+        // (pas decyzji w rozmowie to ich powierzchnia).
+        for (const org of activeOrgs) {
+          const sweep = await runScenarioSweep(env, org.organization_id).catch((e: unknown) => {
+            console.error('core scenario sweep failed:', e instanceof Error ? e.message : String(e));
+            return null;
+          });
+          if (sweep && (sweep.signal_hits > 0 || sweep.settled > 0 || sweep.generated > 0 || sweep.escalations > 0)) {
+            console.log(
+              `core scenarios: org=${org.organization_id} hits=${sweep.signal_hits} escalations=${sweep.escalations} settled=${sweep.settled} generated=${sweep.generated}`,
+            );
+            await appendAudit(env.DB, {
+              actorType: 'system',
+              action: 'cron.scenario_sweep',
+              entityType: 'cron',
+              entityId: 'scenarios',
+              metadata: { organization_id: org.organization_id, ...sweep },
+            }).catch(() => undefined);
+          }
         }
         // CF-27 FAILSAFE WATCHDOG: recompute every organization's
         // brain mode and record transitions (whoever observes a

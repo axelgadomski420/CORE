@@ -212,6 +212,16 @@ export interface CollectiveModelEntry {
    * Brak pola = pula niezweryfikowana (wpisy czatu Qwen zdjęte
    * z aktywnych tras właśnie z tego powodu). */
   freeVerifiedAt?: string;
+  /** Żywy dowód API (przyrost 0.49.0, 2026-12-22): data, w
+   * której identyfikator modelu potwierdził się w ŻYWYM
+   * katalogu klucza dostawcy, a kanał dał prawdziwą odpowiedź
+   * generatywną — dla wpisów Gemini: lista modeli 200 i próba
+   * generateContent 200 kluczem AI Studio właściciela przez
+   * konektor custom.google-gemini (źródło i zakres w notach
+   * wpisu). To jest warunek przywrócenia z democji 0.48.0
+   * („przywrócenie wyłącznie po żywym dowodzie odpowiedzi").
+   * Brak pola = wpis bez takiego dowodu. */
+  liveVerifiedAt?: string;
   notes: string;
 }
 
@@ -481,65 +491,173 @@ export const MODEL_COLLECTIVE: readonly CollectiveModelEntry[] = [
   // the Groq account list (11 models), the NVIDIA key's catalog
   // (33 endpoints), the Workers AI account catalog search.
   // ============================================================
-  // ---- Gemini (dostawca darmowy; klucz w sejfie Muse,
-  // sekret GEMINI_API_KEY na Workerze wkleja właściciel) ----
+  // ---- Gemini (PRZYWRÓCONE 2026-12-22 przyrostem
+  // 0.49.0-gemini-wizja; wcześniej: dostawca z przyrostu
+  // potwora 2026-12-16, zdemotowany rano 2026-12-22 w 0.48.0
+  // za brak choćby jednej potwierdzonej żywej odpowiedzi
+  // z poziomu CORE). Właściciel podał klucz Google AI Studio
+  // przez sejf Muse i klucz zweryfikowano NA ŻYWO tego
+  // samego dnia (konektor custom.google-gemini: lista modeli
+  // 200, próba generateContent 200 z odpowiedzią po polsku)
+  // — warunek przywrócenia z democji spełniony. Wpisy
+  // poniżej to identyfikatory z ŻYWEGO katalogu tego klucza
+  // (odczyt 2026-12-22), każdy z liveVerifiedAt. Dawne wpisy
+  // (gemini-4-hydrogen, gemini-3.8-flash, gemini-3.6-flash,
+  // gemini-3.5-flash-lite jako wyłączony zapis historyczny)
+  // wychodzą z rejestru: ich rola głowy piramidy NIE wraca
+  // (głową verify/forecast/mission/chat_quality zostaje
+  // Nemotron 3 Ultra, decyzja właściciela z 2026-12-22),
+  // a historia democji i przywrócenia żyje w gicie i w
+  // docs/MODEL_COLLECTIVE.md (rozdz. 20–21). Nowy przydział
+  // rodziny jest węższy i uczciwy: (1) WIZJA — gemini-2.5-flash
+  // jest jedynym dostawcą wizji CORE (VISION_PROVIDERS);
+  // (2) CZAT — ostatni fallback łańcucha, ZA OpenRouter;
+  // reszta wpisów to rezerwa rejestrowa bez poprowadzonej
+  // trasy. Doprecyzowanie właściciela 2026-12-22 13:09:
+  // Gemini pracuje WYŁĄCZNIE wykonawczo, pod głową piramidy
+  // (Nemotron 3 Ultra) — zero ról głowy/sędziowskich
+  // (verify/forecast/mission/chat_quality) dla całej rodziny,
+  // w tabelach ról i w metadanych wpisów. Tryb ciemny jak
+  // NVIDIA: wpisy są aktywne (access free), ale bez sekretu
+  // GEMINI_API_KEY na Workerze raportują `unconfigured`
+  // i drabina je pomija; właściciel podmienił ten sekret na
+  // działający klucz AI Studio jeszcze 2026-12-22 (produkcja
+  // 0.46.0 widzi dostawcę jako skonfigurowanego), więc po
+  // shipie tego przyrostu slot zapala się bez kolejnego
+  // kroku właściciela.
+  // Zastrzeżenia bez zmian i nazwane: polityka treningu
+  // may_train jak cały darmowy Gemini (zapora: bez danych
+  // klientów i osób), a API nie raportuje tieru klucza —
+  // ryzyko płatnego Tier 1 po stronie konta Google
+  // właściciela (auto-upgrade AI Studio odnotowany
+  // 2026-12-21) zostaje na widoku; hamulcem wywołań jest
+  // twardy stop strażnika free-quota (pas gemini
+  // w src/free-quota.ts). ----
   {
-    key: 'gemini-4-hydrogen@gemini',
+    key: 'gemini-2.5-flash@gemini',
     family: 'gemini',
     provider: 'gemini',
-    model: 'gemini-4-hydrogen',
-    roles: ['verify', 'forecast', 'code', 'agent_long', 'chat_quality'],
+    model: 'gemini-2.5-flash',
+    roles: ['chat_fast', 'vision'],
     license: 'Google Gemini API Terms (free tier)',
     requiresSecret: 'GEMINI_API_KEY',
     access: 'free',
+    liveVerifiedAt: '2026-12-22',
     contextTokens: 1_048_576,
-    costUsdPer1M: { in: 1.5, out: 7.5 },
+    costUsdPer1M: { in: 0.3, out: 2.5 },
     notes:
-      'GŁOWA PIRAMIDY (właściciel 2026-12-16: „z głową poprawić piramidę"): supervisor i sędzia zadań trudnych i kodowych. Zweryfikowane w oficjalnym cenniku Google (2026-12-16): model JEST w darmowym tierze (kolumna Free Tier: „Free of charge" dla wejścia, wyjścia i cache; cena katalogowa płatna $1.50/$7.50 za 1M tokenów), przy polityce treningu may_train jak cały darmowy Gemini („Used to improve our products: Yes") — zapora routera obowiązuje: bez danych klientów i osób. Karta modelu DeepMind (12.11.2026, wg właściciela): najszybszy Gemini 4, kontekst 1M, indeks AA 51 (high) / 54 (xhigh), Terminal-Bench ~55–57%. Limity: dokumentacja NIE publikuje statycznej tabeli dla tego modelu — limity projektu żyją w AI Studio; pomiar konsoli przykładowego projektu (listopad 2026) pokazał 5 RPM / 250 tys. TPM / 20 RPD, więc HARD STOP trzyma model na kapie 5 RPM i 20 RPD (src/free-quota.ts, limity per model) — głowa pracuje rzadko i tylko tam, gdzie warto. Mapowanie poziomów myślenia na role: low = szybkie sprawdzenia i klasyfikacje nadzorcze; medium = standardowy nadzór kroków; high = werdykty VERIFY i decyzje architektoniczne; xhigh = najtrudniejsze werdykty i architektura (poziom wybiera warstwa wywołująca; drabinka ról stawia wpis tam, gdzie werdykt waży najwięcej). Podstawy darmowej (Qwen3.8-27B) NIE zastępuje — siada nad nią. Po wklejeniu GEMINI_API_KEY przez właściciela: test bench-v1 tym samym protokołem co test porównawczy i wpis do kalibracji (kolejka właściciela).',
+      'GŁÓWNY model slotu Gemini po przywróceniu 0.49.0 (2026-12-22): CHAT_MODELS płaszczyzny czatu (ostatni fallback łańcucha, za OpenRouter) i JEDYNY dostawca wizji CORE (VISION_PROVIDERS — model jest multimodalny; to on domyka lukę vision_unconfigured po democji 0.48.0). Weryfikacja na żywo 2026-12-22, konektor custom.google-gemini: identyfikator obecny na liście modeli klucza AI Studio właściciela (GET /v1beta/models = 200), a rodzina potwierdziła generację próbą generateContent = 200 z odpowiedzią po polsku tego samego dnia. Cena to wycena katalogowa Google (wejście $0,30 / wyjście $2,50 za 1M) — wyłącznie wycena, nigdy źródło rozliczeń; ruch jedzie tierem klucza właściciela. Polityka treningu may_train jak cały darmowy Gemini: zapora routera obowiązuje (bez danych klientów i osób). Sekret GEMINI_API_KEY na Workerze właściciel podmienił na ten sam działający klucz AI Studio jeszcze 2026-12-22 (produkcja 0.46.0 raportuje dostawcę jako skonfigurowanego), więc po shipie tego przyrostu wpis jest skonfigurowany od razu; status unconfigured zostaje uczciwą degradacją na wypadek braku sekretu (klucz z sejfu Muse jest jednokierunkowy i sam się nie przepisze).',
   },
   {
-    key: 'gemini-3.8-flash@gemini',
+    key: 'gemini-2.5-flash-lite@gemini',
     family: 'gemini',
     provider: 'gemini',
-    model: 'gemini-3.8-flash',
-    roles: ['chat_fast', 'chat_quality', 'mission'],
-    license: 'Google Gemini API Terms (free tier)',
-    requiresSecret: 'GEMINI_API_KEY',
-    access: 'free',
-    contextTokens: 1_048_576,
-    costUsdPer1M: { in: 1.5, out: 7.5 },
-    notes:
-      'Szybki worker rodziny Google: oficjalna strona cennika Gemini API (czytana 2026-12-16) pokazuje dla tego modelu kolumnę Free Tier „Free of charge" — i jednocześnie „Used to improve our products: Yes" dla tieru darmowego, stąd polityka treningu dostawcy may_train (jak cały darmowy Gemini): tylko zadania bez danych klientów i osób, co router egzekwuje zaporą. Limity free tier to okna RPM/TPM/RPD per projekt (reset RPD o północy czasu pacyficznego), NIE miesięczna pula tokenów — dokładne liczby projektu żyją w AI Studio; strażnik limitów CORE trzyma własne, ostrożne kapy (src/free-quota.ts). Klasa Pro NIE jest w free tier (Gemini 4 Carbon/Neon i 3.1 Pro Preview mają w cenniku „Not available" w kolumnie Free) — dlatego kolektyw nie ma darmowego wpisu Pro i nie udaje, że ma. Wpis ożywa po wklejeniu GEMINI_API_KEY na Workerze (klucz jest w sejfie Muse; sejf jest jednokierunkowy).',
-  },
-  {
-    key: 'gemini-3.6-flash@gemini',
-    family: 'gemini',
-    provider: 'gemini',
-    model: 'gemini-3.6-flash',
+    model: 'gemini-2.5-flash-lite',
     roles: ['chat_fast'],
     license: 'Google Gemini API Terms (free tier)',
     requiresSecret: 'GEMINI_API_KEY',
     access: 'free',
+    liveVerifiedAt: '2026-12-22',
     contextTokens: 1_048_576,
-    costUsdPer1M: { in: 1.5, out: 7.5 },
+    costUsdPer1M: { in: 0.1, out: 0.4 },
+    notes:
+      'LEKKI model slotu Gemini (CHAT_LIGHT_MODELS): lekkie tury ostatniej instancji idą na Flash-Lite, żeby nie palić puli modelu głównego — ta sama ekonomia, co u pozostałych dostawców łańcucha. Weryfikacja na żywo 2026-12-22 (konektor custom.google-gemini): identyfikator na liście modeli klucza AI Studio właściciela (200). Cena katalogowa Google $0,10/$0,40 za 1M — wycena, nie rozliczenie. Polityka may_train jak cała rodzina; status unconfigured do wklejenia GEMINI_API_KEY na Workerze.',
+  },
+  {
+    key: 'gemini-2.5-pro@gemini',
+    family: 'gemini',
+    provider: 'gemini',
+    model: 'gemini-2.5-pro',
+    roles: ['vision'],
+    license: 'Google Gemini API Terms (free tier)',
+    requiresSecret: 'GEMINI_API_KEY',
+    access: 'free',
+    liveVerifiedAt: '2026-12-22',
+    contextTokens: 1_048_576,
+    costUsdPer1M: { in: 1.25, out: 10 },
     reserve: true,
     notes:
-      'Poprzednia generacja Flash — również „Free of charge" w oficjalnym cenniku (2026-12-16), rezerwa za 3.8 Flash. Ta sama polityka treningu may_train co cały darmowy Gemini.',
+      'REZERWA WYKONAWCZA rodziny po przywróceniu 0.49.0: najmocniejszy model Gemini z żywego katalogu klucza (weryfikacja 2026-12-22, konektor custom.google-gemini, lista modeli 200) — ale wyłącznie jako zapas wykonawczy (multimodalny: zapasowa wizja i ciężkie tury), NIGDY głowa ani sędzia. Doprecyzowanie właściciela 2026-12-22 13:09 („Tylko ustaw z głową agentów"): Gemini działa wyłącznie POD głową piramidy — role verify/forecast/mission/chat_quality zostają przy Nemotronie 3 Ultra jako pierwszym kandydacie, w tabelach i w metadanych wpisów; żaden wpis Gemini nie nosi roli głowy. Płaszczyzna czatu woła wyłącznie model główny slotu i model lekki, więc wpis jest wiedzą routingu na przyszły przyrost, nie poprowadzoną trasą. Cena katalogowa Google $1,25/$10,00 za 1M — wycena, nie rozliczenie. Polityka may_train jak cała rodzina.',
   },
   {
-    key: 'gemini-3.5-flash-lite@gemini',
+    key: 'gemini-flash-latest@gemini',
     family: 'gemini',
     provider: 'gemini',
-    model: 'gemini-3.5-flash-lite',
-    roles: ['chat_fast'],
+    model: 'gemini-flash-latest',
+    roles: ['chat_fast', 'vision'],
     license: 'Google Gemini API Terms (free tier)',
     requiresSecret: 'GEMINI_API_KEY',
     access: 'free',
-    contextTokens: null,
+    liveVerifiedAt: '2026-12-22',
+    contextTokens: 1_048_576,
     costUsdPer1M: { in: 0.3, out: 2.5 },
     reserve: true,
     notes:
-      'Skan 2026-12-18 (oficjalny cennik Gemini API, odczyt tego dnia): Gemini 3.5 Flash-Lite — najszybszy, wysokowolumenowy szczebel rodziny — ma w kolumnie Free Tier „Free of charge" dla wejścia i wyjścia (cena katalogowa płatna $0,30/$2,50 za 1M), przy „Used to improve our products: Yes" na tierze darmowym, czyli polityka may_train jak cały darmowy Gemini (zapora: bez danych klientów i osób). Rezerwa za 3.8/3.6 Flash; kapy jak reszta rodziny w src/free-quota.ts (domyślne dostawcy). Tego samego dnia zweryfikowane negatywnie: Gemini 4 Carbon i Gemini 4 Neon NIE mają free tieru („not available on the Free tier" w cenniku) — jako flagowce płatne nie wchodzą do rejestru darmowego, zgodnie z zasadą free-only.',
+      'REZERWA: alias „najnowszy Flash" z żywego katalogu klucza (weryfikacja 2026-12-22, konektor custom.google-gemini). Google rozwiązuje alias na bieżącą generację Flash, więc wpis duplikuje rolę modelu głównego slotu bez jego stabilności identyfikatora — dlatego rezerwa, a nie trasa: płaszczyzna czatu woła przypięty gemini-2.5-flash. Cena jak bieżący Flash ($0,30/$2,50 za 1M, wycena katalogowa). Polityka may_train jak cała rodzina.',
+  },
+  {
+    key: 'gemini-flash-lite-latest@gemini',
+    family: 'gemini',
+    provider: 'gemini',
+    model: 'gemini-flash-lite-latest',
+    roles: ['chat_fast'],
+    license: 'Google Gemini API Terms (free tier)',
+    requiresSecret: 'GEMINI_API_KEY',
+    access: 'free',
+    liveVerifiedAt: '2026-12-22',
+    contextTokens: 1_048_576,
+    costUsdPer1M: { in: 0.1, out: 0.4 },
+    reserve: true,
+    notes:
+      'REZERWA: alias „najnowszy Flash-Lite" z żywego katalogu klucza (weryfikacja 2026-12-22, konektor custom.google-gemini) — to właśnie ten identyfikator odpowiedział w próbie generateContent 200 z odpowiedzią po polsku „Działa." w dniu weryfikacji, więc żywa odpowiedź rodziny jest udowodniona na tym wpisie wprost. Mimo to rezerwa: lekka trasa slotu woła przypięty gemini-2.5-flash-lite, bo alias potrafi zmienić generację bez zapowiedzi. Cena jak bieżący Flash-Lite ($0,10/$0,40 za 1M, wycena katalogowa). Polityka may_train jak cała rodzina.',
+  },
+  {
+    key: 'gemini-2.5-flash-image@gemini',
+    family: 'gemini',
+    provider: 'gemini',
+    model: 'gemini-2.5-flash-image',
+    roles: ['image_generation'],
+    license: 'Google Gemini API Terms (free tier)',
+    requiresSecret: 'GEMINI_API_KEY',
+    access: 'free',
+    liveVerifiedAt: '2026-12-22',
+    contextTokens: 32_768,
+    costUsdPer1M: null,
+    reserve: true,
+    notes:
+      'REZERWA specjalistyczna: model obrazowy rodziny („Nano Banana") z żywego katalogu klucza (weryfikacja 2026-12-22, konektor custom.google-gemini, lista modeli 200). Rola image_generation to wiedza routingu: tabela tej roli zostaje przy Wan Alibaby, a forteca egress nie ma dziś kształtu generowania obrazu przez Gemini, więc wpis jest rezerwą poza tabelą, nie trasą (jak rezerwa wykonawcza Alibaby z 0.47.0). Ceny za 1M tokenów nie podajemy: model rozlicza się per obraz, więc pole kosztu zostaje null zamiast wymyślonej przeliczeniowej liczby. Polityka may_train jak cała rodzina.',
+  },
+  {
+    key: 'gemma-4-26b-a4b-it@gemini',
+    family: 'gemma',
+    provider: 'gemini',
+    model: 'gemma-4-26b-a4b-it',
+    roles: ['chat_fast'],
+    license: 'Gemma Terms',
+    requiresSecret: 'GEMINI_API_KEY',
+    access: 'free',
+    liveVerifiedAt: '2026-12-22',
+    contextTokens: 262_144,
+    costUsdPer1M: { in: 0, out: 0 },
+    reserve: true,
+    notes:
+      'REZERWA: Gemma 4 26B A4B (otwarte wagi Google, licencja Gemma Terms) serwowana przez Gemini API tym samym kluczem AI Studio — identyfikator z żywego katalogu klucza (weryfikacja 2026-12-22, konektor custom.google-gemini, lista modeli 200; kontekst 262k wg karty katalogowej odpowiedzi). Bliźniak wag stoi też na OpenRouter jako :free (gemma-4-26b-a4b@workers-ai to z kolei pula neuronów) — ten wpis to kanał zapasowy przez API Google, bez poprowadzonej trasy w tym przyroście. Polityka treningu dostawcy gemini: may_train (zapora jak cała rodzina).',
+  },
+  {
+    key: 'gemma-4-31b-it@gemini',
+    family: 'gemma',
+    provider: 'gemini',
+    model: 'gemma-4-31b-it',
+    roles: ['chat_fast'],
+    license: 'Gemma Terms',
+    requiresSecret: 'GEMINI_API_KEY',
+    access: 'free',
+    liveVerifiedAt: '2026-12-22',
+    contextTokens: 262_144,
+    costUsdPer1M: { in: 0, out: 0 },
+    reserve: true,
+    notes:
+      'REZERWA: Gemma 4 31B (gęsty, multimodalny, kontekst 262k) przez Gemini API tym samym kluczem AI Studio — identyfikator z żywego katalogu klucza (weryfikacja 2026-12-22, konektor custom.google-gemini, lista modeli 200). Te same wagi niosą lekkie tury OpenRouter (CHAT_LIGHT_MODELS.openrouter), więc wpis jest redundancją kanału dla rodziny Gemma, nie nową zdolnością. Bez poprowadzonej trasy w tym przyroście. Polityka treningu dostawcy gemini: may_train (zapora jak cała rodzina).',
   },
   // ---- Groq: reszta żywego katalogu konta (11 modeli) ----
   {
@@ -1773,14 +1891,31 @@ export const ROLE_TABLE: Record<ModelTaskType, readonly string[]> = {
   // qwen3.8-max@qwen ZDJĘTE z tabel czatu — brak zweryfikowanej
   // puli Free Quota (patrz noty wpisów); żadna aktywna tabela nie
   // prowadzi niezweryfikowanego modelu Alibaby.
-  chat_fast: ['gpt-oss-120b@groq', 'qwen3.8-27b@groq', 'gpt-oss-20b@groq', 'gemini-3.8-flash@gemini', BASE_MODEL_KEY, 'gpt-oss-120b@workers-ai', 'glm-4.7-flash@workers-ai', 'gemma-4-26b-a4b@workers-ai', 'gemma-4-31b@openrouter'],
-  chat_quality: ['qwen3.8-27b@groq', 'nemotron-3-ultra@nvidia', 'gpt-oss-120b@groq', 'gemini-3.8-flash@gemini', 'qwen3-32b@openrouter', 'gpt-oss-120b@workers-ai', BASE_MODEL_KEY, 'glm-5.3@openrouter'],
-  mission: ['qwen3.8-27b@groq', 'nemotron-3-ultra@nvidia', BASE_MODEL_KEY, 'gpt-oss-120b@groq', 'llama-3.3-70b@workers-ai', 'gpt-oss-120b@workers-ai', 'qwen3-235b@openrouter', 'deepseek-r1@openrouter', 'glm-4.5-air@openrouter'],
-  verify: ['gemini-4-hydrogen@gemini', 'nemotron-3-ultra@nvidia', 'gpt-oss-120b@groq', 'gpt-oss-120b@workers-ai', 'qwen3-235b@openrouter', 'llama-3.3-70b@workers-ai', BASE_MODEL_KEY],
-  forecast: ['gemini-4-hydrogen@gemini', 'nemotron-3-ultra@nvidia', 'qwen3.8-27b@groq', BASE_MODEL_KEY, 'llama-3.3-70b@workers-ai', 'qwen3-235b@openrouter', 'deepseek-r1@openrouter', 'qwen3-32b@openrouter', 'gpt-oss-120b@workers-ai'],
-  code: ['gemini-4-hydrogen@gemini', 'qwen3.8-27b@groq', 'nemotron-3-ultra@nvidia', 'gpt-oss-120b@groq', 'qwen3-235b@openrouter', BASE_MODEL_KEY],
-  agent_tools: ['qwen3.8-27b@groq', 'gemini-4-hydrogen@gemini', 'nemotron-3-ultra@nvidia', 'glm-4.5-air@openrouter', 'kimi-k2@openrouter', 'gpt-oss-120b@groq', BASE_MODEL_KEY],
-  agent_long: ['gemini-4-hydrogen@gemini', 'nemotron-3-ultra@nvidia', 'kimi-k2@openrouter', 'glm-4.5-air@openrouter', 'qwen3-235b@openrouter', 'qwen3.8-27b@groq', BASE_MODEL_KEY],
+  // Democja 2026-12-22 (0.48.0): WSZYSTKIE wpisy @gemini ZDJĘTE
+  // z tabel (decyzja właściciela: trasa nigdy nie potwierdziła
+  // żywej odpowiedzi; trening na darmowym tierze; ryzyko
+  // płatnego Tier 1). Głową tabel verify/forecast/agent_long
+  // zostaje Nemotron 3 Ultra (najmocniejszy darmowy wpis
+  // rejestru). Dostawca 'mistral' (API) nigdy nie miał wpisów
+  // kolektywu — jego democja 0.48.0 dotyczy płaszczyzny czatu
+  // i fortecy; wpis mistral-small-3.1@workers-ai to inne wagi
+  // na innej trasie (pula neuronów) i zostaje bez zmian.
+  chat_fast: ['gpt-oss-120b@groq', 'qwen3.8-27b@groq', 'gpt-oss-20b@groq', BASE_MODEL_KEY, 'gpt-oss-120b@workers-ai', 'glm-4.7-flash@workers-ai', 'gemma-4-26b-a4b@workers-ai', 'gemma-4-31b@openrouter'],
+  // UZUPEŁNIENIE DECYZJI 12:27 (2026-12-22, etap 4 przyrostu
+  // workflow): właściciel nakazał Nemotrona 3 Ultra PIERWSZYM
+  // kandydatem ról verify/forecast/mission/chat_quality —
+  // verify i forecast już go prowadziły, ale mission i
+  // chat_quality nadal otwierał Qwen3.8-27B@Groq, więc decyzja
+  // była wdrożona połowicznie (audyt workflow 2026-12-22).
+  // Obie tabele prowadzą od teraz głową; Qwen zostaje drugim
+  // kandydatem (szybki worker Groq), podłoga bez zmian.
+  chat_quality: ['nemotron-3-ultra@nvidia', 'qwen3.8-27b@groq', 'gpt-oss-120b@groq', 'qwen3-32b@openrouter', 'gpt-oss-120b@workers-ai', BASE_MODEL_KEY, 'glm-5.3@openrouter'],
+  mission: ['nemotron-3-ultra@nvidia', 'qwen3.8-27b@groq', BASE_MODEL_KEY, 'gpt-oss-120b@groq', 'llama-3.3-70b@workers-ai', 'gpt-oss-120b@workers-ai', 'qwen3-235b@openrouter', 'deepseek-r1@openrouter', 'glm-4.5-air@openrouter'],
+  verify: ['nemotron-3-ultra@nvidia', 'gpt-oss-120b@groq', 'gpt-oss-120b@workers-ai', 'qwen3-235b@openrouter', 'llama-3.3-70b@workers-ai', BASE_MODEL_KEY],
+  forecast: ['nemotron-3-ultra@nvidia', 'qwen3.8-27b@groq', BASE_MODEL_KEY, 'llama-3.3-70b@workers-ai', 'qwen3-235b@openrouter', 'deepseek-r1@openrouter', 'qwen3-32b@openrouter', 'gpt-oss-120b@workers-ai'],
+  code: ['qwen3.8-27b@groq', 'nemotron-3-ultra@nvidia', 'gpt-oss-120b@groq', 'qwen3-235b@openrouter', BASE_MODEL_KEY],
+  agent_tools: ['qwen3.8-27b@groq', 'nemotron-3-ultra@nvidia', 'glm-4.5-air@openrouter', 'kimi-k2@openrouter', 'gpt-oss-120b@groq', BASE_MODEL_KEY],
+  agent_long: ['nemotron-3-ultra@nvidia', 'kimi-k2@openrouter', 'glm-4.5-air@openrouter', 'qwen3-235b@openrouter', 'qwen3.8-27b@groq', BASE_MODEL_KEY],
   // Specjaliści (przyrost potwora): role wąskie, modele dobrane
   // do zadania, nie „do wszystkiego". Wpisy rezerwowe stoją za
   // pierwszym kandydatem albo poza listą (sam wpis w rejestrze).

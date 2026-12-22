@@ -54,6 +54,7 @@ import {
   type FindingRow,
 } from './findings.js';
 import { readDirective, recordStrategyOutcome } from './strategies.js';
+import { schedulePredictionTail } from './scenarios.js';
 import { guardianCheckDraft, issueExecutionToken, type IssuedToken } from './guardian.js';
 
 /**
@@ -1228,6 +1229,16 @@ async function finalizeMission(
   await notifyMissionTerminal(env, mission.id).catch((e: unknown) =>
     console.error('radar-cf push (mission terminal) failed:', e instanceof Error ? e.message : String(e)),
   );
+  // OGON PRZEWIDYWANIA (decyzja właściciela 2026-12-22 13:32):
+  // misja jest zamknięta i rozliczona — na samym końcu
+  // przepływu najsłabsze modele obmyślają następstwa: co może
+  // się stać po tej misji i jak temu zapobiec. Kontekst buduje
+  // silnik z samych wierszy misji i kroków; wynik to wyłącznie
+  // propozycje scenariuszy (proposed) — ogon niczego nie
+  // wykonuje. Best-effort jak reszta zamknięcia:
+  // schedulePredictionTail nie rzuca, a wynik misji jest już
+  // ustalony powyżej i ogon go nie zmienia.
+  await schedulePredictionTail(env, mission.organization_id, { source: 'mission', sourceId: mission.id });
   return status === 'done' ? 'done' : 'failed';
 }
 

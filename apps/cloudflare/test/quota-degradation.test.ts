@@ -321,7 +321,7 @@ describe('workflow wyczerpania — czat', () => {
       messages: [
         {
           role: 'user',
-          content: 'FAIL:groq FAIL:mistral FAIL:gemini FAIL:workers-ai FAIL:nvidia FAIL:openrouter Cześć!',
+          content: 'FAIL:groq FAIL:nvidia FAIL:workers-ai FAIL:openrouter FAIL:gemini Cześć!',
         },
       ],
     });
@@ -330,10 +330,14 @@ describe('workflow wyczerpania — czat', () => {
     expect(result.brain_mode).toBe('rules_only');
     expect(result.quota_degraded).toBe(true);
     expect(result.text).toContain('trybie regułowym');
-    // Sześć prób od democji Qwen 2026-12-22 (0.47.0): łańcuch
-    // czatu liczy sześciu dostawców — slot DashScope zdjęty, bo
-    // modele czatu Qwen nie mają zweryfikowanej puli Free Quota.
-    expect(result.attempts).toHaveLength(6);
+    // Pięć prób od 0.49.0 (2026-12-22): 0.48.0 zostawił
+    // czterech dostawców (democje Qwen/Mistral/Gemini), ale
+    // tego samego dnia właściciel przywrócił Gemini po
+    // żywym dowodzie klucza — jako ostatni fallback za
+    // OpenRouter — więc pełne wyczerpanie to znów 5 prób,
+    // z Gemini jako piątą.
+    expect(result.attempts).toHaveLength(5);
+    expect(result.attempts[result.attempts.length - 1]!.provider).toBe('gemini');
     expect(result.attempts.every((a) => a.status === 'failed')).toBe(true);
     // Zero paid calls, in events and in the daily rollup alike.
     const paidEvents = await db

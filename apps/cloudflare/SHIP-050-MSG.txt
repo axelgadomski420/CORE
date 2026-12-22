@@ -1,0 +1,84 @@
+CORE 0.50.0-workflow-scenariusze — jedna paczka kolejki 0.47 → 0.48 → 0.49 → 0.50:
+czysty kolektyw z głową Nemotrona, wizja Gemini i silnik scenariuszy z ogonem przewidywania
+
+Decyzja właściciela (wątek boczny „Czy Alibaba Cloud oferuje coś
+ciekawego", 2026-12-22 15:19): ship jedną paczką całej kolejki
+zbudowanej w tym wątku. Lista shipu i dowody:
+~/workspace/axui-audyt-2026-12-22/KOLEJKA-SHIP-CORE-050-SALDO-E1.md.
+Ship wykonuje czat główny 2026-12-22: merge gałęzi
+workflow-ogon-scenariusze (tip 54355db) do main (fa38e7a) jako commit
+f6d379b, po merge pełna suita 559/559 (23 pliki) i typecheck czysty,
+dopiero potem ten ship. Wersje 0.47.0 była już na produkcji od rana
+(ship 40501b1d); ten przyrost wnosi na produkcję 0.48 + 0.49 + 0.50.
+
+CO POWSTAŁO
+
+1. 0.48.0-czysty-kolektyw (92a67e1). Łańcuch czatu porządkowany
+   decyzją właściciela: Groq → NVIDIA → Workers AI → OpenRouter.
+   Mistral wypada z aktywnego kolektywu (402, konto billingowo
+   martwe), Gemini zdemotowane (zero żywych odpowiedzi w benchach,
+   ryzyko płatnego Tier 1 po cichej migracji konta AI Studio).
+   W rejestrze zostają wyłącznie trasy zweryfikowane na żywo albo
+   uczciwie oznaczone jako rezerwa. Do tego bench działających tras
+   i projekt silnika scenariuszy (docs/SCENARIOS.md), zrealizowany
+   w 0.50.
+
+2. 0.49.0-gemini-wizja (e76a7dc). Gemini wraca do kolektywu po
+   żywym dowodzie nowego klucza AI Studio właściciela (podmiana
+   sekretu GEMINI_API_KEY na Workerze, 2026-12-22 ~13:08), ale
+   wyłącznie w rolach wykonawczych POD głową piramidy: jedyna
+   trasa wizji (domyka lukę vision_unconfigured) i ostatni,
+   piąty fallback czatu za OpenRouter. Zero ról głowy i
+   sędziowskich dla Gemini — przypięte testem.
+
+3. 0.50.0-workflow-scenariusze (30c555f → e2c8489 → 48062bd →
+   54355db), cztery etapy:
+   - Etap 1: naprawa martwej klasy lekkiej — ścieżka sesji klasy
+     lekkiej znów realnie obsługuje krótkie tury (testy
+     light-class-session).
+   - Etap 2: silnik scenariuszy — CORE na faktach z ksiąg
+     (bramki, model_calls) wymyśla scenariusze przyszłych
+     sytuacji, właściciel akceptuje je na bramce
+     (proposed → accepted → prepared), detektor dopasowania
+     zapala scenariusz na sygnałach z księgi wywołań, a
+     rozliczenie idzie do księgi kalibracji wynikiem Briera —
+     w tym detector_missed, gdy zdarzenie przeszło bez trafień
+     detektora. Scenariusz bez faktów nie powstaje: generator
+     przy pustym wsadzie zwraca skipped/no_facts i nie woła
+     modelu.
+   - Etap 3: ogon przewidywania — po głównej pracy każdego
+     przebiegu (tura czatu, misja) najsłabsze modele obmyślają
+     plan: co może się stać i jak temu zapobiec. Tylko
+     propozycje (proposed), limit 6 na dobę, rozliczalne w
+     kalibracji jak prognozy; ogon nigdy nie wykonuje działań
+     nieodwracalnych.
+   - Etap 4: adapter egress kroków misji — głowa kolektywu
+     (nvidia/nemotron-3-ultra-550b-a55b) realnie wykonuje kroki
+     verify/forecast/mission/chat_quality przez zarejestrowany
+     egress; tabele ról przypisują te role Nemotronowi.
+
+BRAMKA WŁAŚCICIELA (poza tym shipem, świadomie)
+
+Sekret NVIDIA_API_KEY na Workerze CORE nadal nie jest wklejony
+przez właściciela — Nemotron po tym shipie zostaje w statusie
+unconfigured i drabina działa na pozostałych trasach (Groq niesie
+ruch). To nie jest porażka shipa: po wklejeniu klucza pierwszy
+żywy pomiar wywołania Nemotrona krokiem misji z produkcji
+domknie bramkę bez kolejnego deployu kodu.
+
+ZASADY TWARDE (bez zmian)
+
+Tylko darmowe API z twardym stopem na limitach; OpenRouter
+ostatni w łańcuchu czatu; żaden model spoza zarejestrowanego
+egressu; scenariusze i ogon przewidywania nigdy nie wykonują
+samodzielnie działań nieodwracalnych ani nie zmieniają cen,
+zabezpieczeń i reguł podatkowych; błędy predykcji ogona i
+scenariuszy trafiają do księgi kalibracji i realnie zmieniają
+kapitał oraz routing, nie tylko logi.
+
+DOWODY PRZED SHIPEM
+
+Merge f6d379b czysty (auto-merge evidence.test.ts bez konfliktów);
+pełna suita po merge: 559/559 testów w 23 plikach PASS;
+typecheck (tsc --noEmit) czysty. APP_VERSION w wrangler.toml:
+0.50.0-workflow-scenariusze.

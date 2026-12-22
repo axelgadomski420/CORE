@@ -146,7 +146,7 @@ async function backdateOpenedAt(circuitKey: string, msAgo: number): Promise<void
   await db.prepare('UPDATE circuit_breakers SET opened_at = ? WHERE circuit_key = ?').bind(past, circuitKey).run();
 }
 
-const CHAIN = ['groq', 'mistral', 'gemini', 'workers-ai', 'nvidia', 'openrouter'] as const;
+const CHAIN = ['groq', 'nvidia', 'mistral', 'gemini', 'workers-ai', 'openrouter'] as const;
 const providers = (map: Record<string, string>): ProviderStatusLike[] =>
   Object.entries(map).map(([provider, status]) => ({ provider, status }));
 

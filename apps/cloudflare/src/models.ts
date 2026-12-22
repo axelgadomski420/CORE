@@ -2,16 +2,18 @@ import { appendAudit, newId, nowIso } from './db.js';
 import { sha256Hex } from './util.js';
 import {
   buildModelTaskPayload,
+  callChatCompletion,
   callModel,
   callWorkersAiBinding,
   createModelPolicyDecision,
+  ChatProviderError,
   type ModelTaskPayload,
 } from './egress.js';
 import type { Env } from './providers.js';
 import { escalateTier, getContract, type PyramidTier } from './agents.js';
 import { checkGuardians } from './error-once.js';
 import { checkModelAntiRepeat, recordModelFailure, type ModelErrorClass } from './learning.js';
-import { planModelRoute, type ModelRoutePlan, type ModelTaskType } from './model-collective.js';
+import { MODEL_COLLECTIVE, entryConfigured, planModelRoute, type ModelRoutePlan, type ModelTaskType } from './model-collective.js';
 import { beginRun, guardRunStep, recordUsage, settleRunStep, MISSION_MAX_STEPS_PER_RUN } from './llm-optimizer.js';
 import { budgetForServingModel, classifyTaskWeight, detectOutputShape, outputBudgetFor, type OutputShape, type TaskWeightClass } from './token-economy.js';
 import { breakerFailure, breakerGate, breakerSuccess, failsafeEnabled } from './failsafe.js';
@@ -327,6 +329,77 @@ export class MetaMuseAdapter implements ModelAdapter {
   }
 }
 
+/** ADAPTER EGRESS KROKÓW MISJI (etap 4 przyrostu workflow,
+ * audyt 2026-12-22 pkt 2): do tego przyrostu płaszczyzna misji
+ * wykonywała wyłącznie tor Workers AI — planModelRoute
+ * z plane:'mission' filtrował kandydatów do wpisów workers-ai,
+ * więc głowa kolektywu (Nemotron 3 Ultra na NVIDIA) istniała
+ * w tabelach ról verify/forecast/mission tylko jako zapis:
+ * żaden krok misji nie mógł jej realnie wykonać. Ten adapter
+ * wykonuje wpis kolektywu dostawcy HTTP przez tę samą fortecę
+ * egress, którą jeździ płaszczyzna czatu (callChatCompletion:
+ * allowlista modeli, bramka Free Quota, audyt egress, dokładny
+ * host z env albo katalogu) — krok misji staje się jedną
+ * wiadomością użytkownika z treścią zadania (ModelTaskPayload
+ * nie ma innego kształtu dla tekstu zadania; decyzja polityki
+ * kroku jest przekazywana fortecy tak samo jak na torze
+ * platformy). Obsługiwani są wyłącznie dostawcy z kanałem
+ * czatowym fortecy; wpis spoza tej listy raportuje
+ * configured=false i wybór trasy pomija go uczciwie, zamiast
+ * udawać wywołanie. Neurony nie dotyczą tras HTTP (usage 0) —
+ * ich dyscypliną jest Free Quota fortecy i telemetria
+ * llm_usage z prawdziwymi tokenami, zapisywana przez
+ * runModelStep dla prób nieplatformowych. unverifiedLive jak
+ * u pozostałych adapterów: ścieżka jest kompletna, żywy dowód
+ * należy do pomiaru po wdrożeniu klucza NVIDIA. */
+export const COLLECTIVE_HTTP_PROVIDERS: ReadonlySet<string> = new Set(['groq', 'nvidia', 'openrouter', 'gemini']);
+
+export class CollectiveHttpAdapter implements ModelAdapter {
+  readonly provider: string;
+  readonly unverifiedLive = true;
+  constructor(
+    provider: string,
+    private readonly modelId: string,
+    private readonly configuredFlag: boolean,
+  ) {
+    this.provider = provider;
+  }
+  get configured(): boolean {
+    return this.configuredFlag && COLLECTIVE_HTTP_PROVIDERS.has(this.provider);
+  }
+  async complete(env: Env, call: ModelCallContext): Promise<ModelResponse> {
+    if (!this.configured) throw new Error(`collective HTTP route ${this.provider}/${this.modelId} is not configured`);
+    try {
+      const result = await callChatCompletion(env, egressCtx(call), {
+        providerId: this.provider,
+        modelId: this.modelId,
+        messages: [{ role: 'user', content: call.payload.userTask }],
+        policyDecisionId: call.policyDecisionId,
+        ...(call.maxOutputTokens ? { maxOutputTokens: call.maxOutputTokens } : {}),
+      });
+      return {
+        text: result.text,
+        usage: { inputTokens: result.usage.inputTokens, outputTokens: result.usage.outputTokens, neurons: 0 },
+      };
+    } catch (e) {
+      // Normalize fortress errors to the plain-Error shape the
+      // step's error classifier reads (its classes key on
+      // 'HTTP 429' / 'timed out' / 'HTTP 5xx' markers, which the
+      // fortress messages already carry).
+      if (e instanceof ChatProviderError) throw new Error(e.message);
+      throw e;
+    }
+  }
+}
+
+/** The collective registry entry behind a (provider, model)
+ * pair, or null when the pair is not a collective entry (tier
+ * models of the platform track resolve this way to null and
+ * keep their historical handling). */
+export function collectiveEntryFor(provider: string, model: string) {
+  return MODEL_COLLECTIVE.find((e) => e.provider === provider && e.model === model) ?? null;
+}
+
 // ------------------------------------------------------------ environment + policies
 export interface ModelEnv {
   AI?: AiBindingLike;
@@ -334,6 +407,12 @@ export interface ModelEnv {
   META_MODEL_API_KEY?: string;
   META_MUSE_BUDGET_USD?: string;
   WORKERS_AI_NEURONS_DAILY_LIMIT?: string;
+  GROQ_API_KEY?: string;
+  NVIDIA_API_KEY?: string;
+  OPENROUTER_API_KEY?: string;
+  GEMINI_API_KEY?: string;
+  DASHSCOPE_API_KEY?: string;
+  HF_TOKEN?: string;
 }
 
 export const DEFAULT_NEURONS_DAILY = 10_000;
@@ -371,6 +450,7 @@ interface PolicyRow {
  *  - meta-muse (paid track): denied for both classes until the
  *    operator approves it (and the key/budget gates pass). */
 export async function ensureModelPolicies(db: D1Database, orgId: string): Promise<void> {
+  if (policySeedMemo.get(db)?.has(orgId)) return;
   const rows: [string, string, string, string][] = [];
   for (const m of Object.values(WORKERS_AI_MODELS)) {
     rows.push(['workers-ai', m.id, 'public', 'approved']);
@@ -380,16 +460,48 @@ export async function ensureModelPolicies(db: D1Database, orgId: string): Promis
     rows.push(['meta-muse', m, 'public', 'denied']);
     rows.push(['meta-muse', m, 'confidential', 'denied']);
   }
-  await db.batch(
-    rows.map(([provider, model, dataClass, decision]) =>
-      db
-        .prepare(
-          'INSERT OR IGNORE INTO model_policies (org_id, provider, model, data_class, decision, dpa_ref) VALUES (?, ?, ?, ?, ?, NULL)',
-        )
-        .bind(orgId, provider, model, dataClass, decision),
-    ),
-  );
+  // ETAP 4 (adapter egress kroków misji): wpisy kolektywu —
+  // te same reguły co tor platformy. Darmowy wpis:
+  // public = approved, confidential = denied (seed nie
+  // zatwierdza NIC dla danych poufnych — jak wyżej). Wpis
+  // płatny: denied w obu klasach (i tak nigdy nie jest
+  // 'configured' — zasada FREE_ONLY w entryConfigured).
+  // Bez tych wierszy bramka polityk (Gate 3 w runModelStep)
+  // odrzucałaby każdy model kolektywu jako
+  // model_not_registered i głowa nie miałaby czego wykonać;
+  // rejestracja pozostaje aktem platformy (ten seed), a
+  // operator może zaostrzyć polityki per organizacja.
+  for (const e of MODEL_COLLECTIVE) {
+    rows.push([e.provider, e.model, 'public', e.access === 'free' ? 'approved' : 'denied']);
+    rows.push([e.provider, e.model, 'confidential', 'denied']);
+  }
+  // Wydajność seeda (etap 4): rejestr kolektywu to ~200 wierszy
+  // polityk — zapis idzie wielowierszowymi INSERT-ami (porcje
+  // po 15 wierszy = 75 parametrów, pod limitem zmiennych
+  // lokalnego D1), a nie porcją pojedynczych zapytań na każde
+  // wywołanie bramki.
+  // Memo per instancja bazy (WeakMap): seed jest idempotentny
+  // (INSERT OR IGNORE), więc w obrębie izolatu ponowne
+  // zasiewanie tej samej organizacji jest pomijane; świeża
+  // baza (nowy obiekt) zawsze dostaje pełny seed.
+  const CHUNK = 15;
+  for (let i = 0; i < rows.length; i += CHUNK) {
+    const chunk = rows.slice(i, i + CHUNK);
+    const placeholders = chunk.map(() => '(?, ?, ?, ?, ?, NULL)').join(', ');
+    await db
+      .prepare(`INSERT OR IGNORE INTO model_policies (org_id, provider, model, data_class, decision, dpa_ref) VALUES ${placeholders}`)
+      .bind(...chunk.flatMap(([provider, model, dataClass, decision]) => [orgId, provider, model, dataClass, decision]))
+      .run();
+  }
+  let seeded = policySeedMemo.get(db);
+  if (!seeded) {
+    seeded = new Set<string>();
+    policySeedMemo.set(db, seeded);
+  }
+  seeded.add(orgId);
 }
+
+const policySeedMemo = new WeakMap<D1Database, Set<string>>();
 
 async function loadPolicy(
   db: D1Database,
@@ -653,7 +765,15 @@ export async function runModelStep(
       organizationId: input.organizationId,
       taskType: input.taskType,
       ...(input.producerModel ? { producerModel: input.producerModel } : {}),
-      plane: 'mission',
+      // ETAP 4 (audyt workflow pkt 2): plan NIE jest już
+      // filtrowany do płaszczyzny misji (plane:'mission'
+      // zostawiał wyłącznie wpisy workers-ai). Adapter egress
+      // (CollectiveHttpAdapter) wykonuje wpisy HTTP kolektywu
+      // przez fortecę, więc plan obejmuje całą tabelę ról —
+      // z głową Nemotronem na czele verify/forecast/mission —
+      // a wybór poniżej i kaskada rozstrzygają, który kandydat
+      // jest WYKONALNY na tej płaszczyźnie (platforma albo
+      // kanał czatowy fortecy) i skonfigurowany.
       // The plan's firewall flags must describe THIS step's data
       // class, not the 'public' default — the quota cascade below
       // filters its candidates by them.
@@ -669,8 +789,34 @@ export async function runModelStep(
               ...planOrder.filter((c) => c.model !== tierModelId),
             ];
       planOrdered = ordered;
+      // A candidate can SERVE a mission step only when an
+      // adapter on this plane can execute it: the platform
+      // binding (workers-ai) or a fortress chat channel
+      // (CollectiveHttpAdapter's provider set). A person-linked
+      // step narrows that to the platform alone — external HTTP
+      // models never receive person-linked tasks (CF-8), so
+      // they are not selectable here at all, not merely gated
+      // per attempt (Gate 1b below stays as defense in depth).
+      const executable = (c: ModelRoutePlan['candidates'][number]): boolean =>
+        c.provider === 'workers-ai' || (COLLECTIVE_HTTP_PROVIDERS.has(c.provider) && !input.personLinked);
+      // The selection is POLICY-AWARE (etap 4): a candidate
+      // whose policy row denies this step's data class (or who
+      // has no row at all — registration is the operator's act)
+      // is not selectable, so a step never burns attempts
+      // walking routes that Gate 3 would only refuse. When NO
+      // candidate passes, the selection stays on the tier model
+      // and Gate 3 delivers the single honest blocked_policy
+      // refusal, exactly as before this increment (the
+      // confidential-data contract of CF-7).
+      await ensureModelPolicies(db, input.organizationId);
+      const policyOk = new Map<string, boolean>();
+      for (const c of ordered) {
+        const policy = await loadPolicy(db, input.organizationId, c.provider, c.model, input.dataClass);
+        policyOk.set(c.key, policyVerdict(policy, input.dataClass).allowed);
+      }
       const serving =
-        ordered.find((c) => c.configured && !c.demoted_in_domain) ?? ordered.find((c) => c.configured);
+        ordered.find((c) => c.configured && !c.demoted_in_domain && executable(c) && policyOk.get(c.key) === true) ??
+        ordered.find((c) => c.configured && executable(c) && policyOk.get(c.key) === true);
       if (serving) selectedModelId = serving.model;
     }
   }
@@ -729,13 +875,30 @@ export async function runModelStep(
     selectedModelId = WORKERS_AI_MODELS.worker.id;
   }
   const routeTrace = (
-    servedModel: string | null,
-    triedModels: string[] = servedModel ? [servedModel] : [],
+    served: StepCandidate | null,
+    triedModels: string[] = served ? [served.model] : [],
     extraReasons: string[] = [],
   ): ModelStepResult['route'] => {
     if (!routePlan) return undefined;
-    const servedKey = servedModel ? (routePlan.candidates.find((c) => c.model === servedModel)?.key ?? null) : null;
-    const servedCandidate = servedModel ? routePlan.candidates.find((c) => c.model === servedModel) : undefined;
+    // ETAP 4: dopasowanie po parze (dostawca, model) — ten sam
+    // identyfikator modelu na dwóch trasach to dwaj różni
+    // kandydaci planu i dwa różne klucze w śladzie.
+    const servedKey = served ? (routePlan.candidates.find((c) => c.provider === served.provider && c.model === served.model)?.key ?? null) : null;
+    const servedCandidate = served ? routePlan.candidates.find((c) => c.provider === served.provider && c.model === served.model) : undefined;
+    // Klucz NOMINALNY kroku (korekta etapu 4 po pełnej suicie):
+    // degradacja znaczy „obsłużył ktoś inny niż przydzielony",
+    // a nie „inny niż pierwszy kandydat planu". Dla kroku
+    // weryfikacji przydziałem jest primary planu (weryfikator
+    // z innej rodziny); dla pozostałych kroków — model tieru
+    // kroku. Przed przyrostem serving_key planu == przydział
+    // kroku (plan filtrowany do platformy), więc porównanie do
+    // serving_key było tym samym; po otwarciu planu na kolektyw
+    // głowa planu (Nemotron) zrobiłaby z każdej zwykłej obsługi
+    // tierowej fałszywą „degradację".
+    const nominalKey =
+      input.forVerification && input.producerModel
+        ? routePlan.primary_key
+        : (routePlan.candidates.find((c) => c.model === tierModelId)?.key ?? routePlan.primary_key);
     return {
       task_type: routePlan.task_type,
       primary_key: routePlan.primary_key,
@@ -743,7 +906,7 @@ export async function runModelStep(
       degraded:
         routePlan.degraded ||
         extraReasons.length > 0 ||
-        (servedKey !== null && servedKey !== routePlan.serving_key) ||
+        (servedKey !== null && servedKey !== nominalKey) ||
         Boolean(servedCandidate?.demoted_in_domain),
       degradation_reasons: [...routePlan.degradation_reasons, ...extraReasons],
       candidates_tried: triedModels,
@@ -815,8 +978,30 @@ export async function runModelStep(
 
   // The per-call neuron reservation cap (the agent contract's
   // maximum) — computed once: the quota cascade's headroom probe
-  // outside attemptModel reasons about the same amount.
+  // outside attemptCandidate reasons about the same amount.
   const reserveCap = contract?.limits.maxNeuronsPerCall ?? 1000;
+
+  // ETAP 4: an attempt is addressed to a CANDIDATE
+  // (provider + model), not a bare model id — the same model id
+  // can exist on several routes, and the route decides both the
+  // adapter and which gates apply (platform gates for
+  // workers-ai, fortress gates for collective HTTP routes).
+  interface StepCandidate {
+    provider: string;
+    model: string;
+  }
+  const candidateForModel = (modelId: string): StepCandidate => {
+    const fromPlan = planOrdered.find((c) => c.model === modelId);
+    return fromPlan ? { provider: fromPlan.provider, model: fromPlan.model } : { provider: track, model: modelId };
+  };
+  const selectedCandidate: StepCandidate = candidateForModel(selectedModelId);
+  const adapterFor = (c: StepCandidate): ModelAdapter => {
+    if (testMode) return new FakeModelAdapter(c.provider, c.model);
+    if (c.provider === 'workers-ai') return new WorkersAiAdapter(env.AI, c.model);
+    if (c.provider === 'meta-muse') return new MetaMuseAdapter(env.META_MODEL_API_KEY, c.model);
+    const entry = collectiveEntryFor(c.provider, c.model);
+    return new CollectiveHttpAdapter(c.provider, c.model, entry ? entryConfigured(env as unknown as Env, entry) : false);
+  };
 
   // The selected model, through every CF-7 gate. The gates are
   // per (provider, model): a policy denial or an anti-repeat
@@ -826,21 +1011,15 @@ export async function runModelStep(
   // (po podłodze rozumowania / podniesieniu po pustce) — wynik
   // kroku raportuje tę liczbę, nie surowy budżet planu.
   let lastAttemptBudget = effectiveMaxOutput;
-  const attemptModel = async (modelId: string, maxOutputTokensOverride?: number): Promise<ModelStepResult> => {
+  const attemptCandidate = async (candidate: StepCandidate, maxOutputTokensOverride?: number): Promise<ModelStepResult> => {
+    const modelId = candidate.model;
     // Podłoga modelu rozumującego liczona per MODEL PRÓBY:
     // model rozumujący (Qwen3/gpt-oss/QwQ/R1) zjada budżet
     // rozumowaniem — przy budżecie klasy lekkiej (256) zwracał
     // pusty tekst (pomiar 0.37.0). Patrz budgetForServingModel.
     const attemptBudget = maxOutputTokensOverride ?? budgetForServingModel(effectiveMaxOutput, modelId, outputShape);
     lastAttemptBudget = attemptBudget;
-    const adapter: ModelAdapter =
-      track === 'workers-ai'
-        ? testMode
-          ? new FakeModelAdapter('workers-ai', modelId)
-          : new WorkersAiAdapter(env.AI, modelId)
-        : testMode
-          ? new FakeModelAdapter('meta-muse', modelId)
-          : new MetaMuseAdapter(env.META_MODEL_API_KEY, modelId);
+    const adapter: ModelAdapter = adapterFor(candidate);
     const ledger = (row: {
       status: string;
       neuronsReserved?: number;
@@ -857,15 +1036,22 @@ export async function runModelStep(
       model: modelId,
       tier,
       error:
-        track === 'meta-muse'
+        adapter.provider === 'meta-muse'
           ? 'unconfigured: Meta Model API key is not set (owner decision 2026-12-14: key later); nothing was called'
-          : 'blocked/no_provider: the Workers AI binding is not available in this environment',
+          : adapter.provider === 'workers-ai'
+            ? 'blocked/no_provider: the Workers AI binding is not available in this environment'
+            : `unconfigured: collective route ${adapter.provider}/${modelId} is not configured (missing secret or no fortress chat channel for this provider); nothing was called`,
     };
   }
 
   // Gate 1b (CF-8) — person-linked tasks never call external HTTP
   // models. The block is recorded like every other gate refusal.
-  if (input.personLinked && track === 'meta-muse') {
+  // ETAP 4: the gate keys on the ATTEMPTED route, not the track —
+  // with collective HTTP routes on the mission plane, EVERY
+  // non-platform adapter is an external HTTP model for this rule
+  // (selection already excludes them for person-linked steps;
+  // this gate is the per-attempt defense in depth).
+  if (input.personLinked && adapter.provider !== 'workers-ai') {
     await ledger({ status: 'blocked_policy' });
     return {
       status: 'blocked',
@@ -884,7 +1070,7 @@ export async function runModelStep(
   // instead of burning its step budget on a dead platform); the
   // first call after the window is the recovery probe. Test mode's
   // deterministic fake is not a provider and bypasses the fuse.
-  if (track === 'workers-ai' && failsafeEnabled(env as { CF_TEST_MODE?: string })) {
+  if (adapter.provider === 'workers-ai' && failsafeEnabled(env as { CF_TEST_MODE?: string })) {
     const gate = await breakerGate(db, 'model:workers-ai');
     if (!gate.allowed) {
       await ledger({ status: 'blocked_policy' });
@@ -935,7 +1121,7 @@ export async function runModelStep(
   }
 
   // Paid track: the USD budget gate (0 by owner decision = no calls).
-  if (track === 'meta-muse') {
+  if (adapter.provider === 'meta-muse') {
     const budgetUsd = Number(env.META_MUSE_BUDGET_USD ?? '0');
     if (!Number.isFinite(budgetUsd) || budgetUsd <= 0) {
       await ledger({ status: 'blocked_policy' });
@@ -955,7 +1141,7 @@ export async function runModelStep(
   // cascade cure one tier's exhaustion on another tier's model.
   const modelTier = tierForModelId(modelId) ?? tier;
   let sourceTier: string | null = null;
-  if (track === 'workers-ai') {
+  if (adapter.provider === 'workers-ai') {
     const reservation = await reserveNeurons(db, env, modelTier, reserveCap);
     if (!reservation.ok) {
       await ledger({ status: 'blocked_budget' });
@@ -1026,10 +1212,19 @@ export async function runModelStep(
       agentName: input.agentId,
       runId: input.missionId,
       status: 'ok',
+      // ETAP 4: próby HTTP kolektywu raportują PRAWDZIWE tokeny
+      // do telemetrii pul (llm_usage_daily) — zużycie darmowej
+      // puli dostawcy przez kroki misji ma być widoczne dla
+      // snapshotu pul i prognoz wyczerpania tak samo jak ruch
+      // czatu. Tor platformy zostaje przy metryce neuronów
+      // (jego wiersze historycznie niosą 0 tokenów — bez zmian).
+      ...(adapter.provider !== 'workers-ai'
+        ? { inputTokens: response.usage.inputTokens, outputTokens: response.usage.outputTokens }
+        : {}),
     });
     await settleRunStep(db, { organizationId: input.organizationId, runId: input.missionId });
     // CF-27: a completed call closes the foundation circuit.
-    if (track === 'workers-ai' && failsafeEnabled(env as { CF_TEST_MODE?: string })) {
+    if (adapter.provider === 'workers-ai' && failsafeEnabled(env as { CF_TEST_MODE?: string })) {
       await breakerSuccess(db, 'model:workers-ai');
     }
     await appendAudit(db, {
@@ -1092,7 +1287,7 @@ export async function runModelStep(
       errorMessage: `${errorClass}: ${message}`,
     });
     // CF-27: a failed call feeds the foundation circuit breaker.
-    if (track === 'workers-ai' && failsafeEnabled(env as { CF_TEST_MODE?: string })) {
+    if (adapter.provider === 'workers-ai' && failsafeEnabled(env as { CF_TEST_MODE?: string })) {
       await breakerFailure(db, 'model:workers-ai', `${errorClass}: ${message}`);
     }
     await settleRunStep(db, { organizationId: input.organizationId, runId: input.missionId });
@@ -1126,45 +1321,87 @@ export async function runModelStep(
   // Failure Memory already own them. The cascade never leaves
   // the plan, so it can never reach a paid entry or a route the
   // data firewall bars for this step's data class.
-  const cascadeCandidates: string[] = [selectedModelId];
+  // ETAP 4: kandydaci kaskady to pary (dostawca, model) —
+  // plan obejmuje dziś także trasy HTTP kolektywu, a ten sam
+  // identyfikator modelu może istnieć na kilku trasach.
+  // Wykonalność jak przy wyborze: platforma albo kanał czatowy
+  // fortecy; krok powiązany z osobą nie schodzi nigdy na HTTP.
+  const cascadeCandidates: StepCandidate[] = [selectedCandidate];
   if (routePlan && track === 'workers-ai') {
-    for (const c of planOrdered) {
-      if (c.configured && !c.firewall_blocked && !cascadeCandidates.includes(c.model)) cascadeCandidates.push(c.model);
-    }
+    const eligible = planOrdered.filter(
+      (c) =>
+        c.configured &&
+        !c.firewall_blocked &&
+        (c.provider === 'workers-ai' || COLLECTIVE_HTTP_PROVIDERS.has(c.provider)) &&
+        !(input.personLinked && c.provider !== 'workers-ai') &&
+        !cascadeCandidates.some((x) => x.provider === c.provider && x.model === c.model),
+    );
+    // Kolejność kaskady (etap 4): krok WERYFIKACJI chodzi w
+    // kolejności planu (porządek międzyrodzinny jest jego
+    // sensem); każdy inny krok chodzi najpierw po kandydatach
+    // PLATFORMY w kolejności planu, a dopiero potem po trasach
+    // HTTP — eskalacja tierów platformy (worker → supervisor →
+    // coordinator) zostaje więc dokładnie taka, jak przed
+    // przyrostem, a kolektyw jest zapleczem, nie zamiennikiem.
+    const verificationOrder = Boolean(input.forVerification && input.producerModel);
+    const ordered = verificationOrder
+      ? eligible
+      : [...eligible.filter((c) => c.provider === 'workers-ai'), ...eligible.filter((c) => c.provider !== 'workers-ai')];
+    for (const c of ordered) cascadeCandidates.push({ provider: c.provider, model: c.model });
   }
   const quotaTrigger = (r: ModelStepResult): 'budget' | 'rate_limit' | null => {
     if (r.status === 'blocked' && typeof r.error === 'string' && r.error.startsWith('blocked_budget')) return 'budget';
     if (r.status === 'failed' && typeof r.error === 'string' && r.error.startsWith('rate_limited:')) return 'rate_limit';
     return null;
   };
+  // ETAP 4 (korekta po pełnej suicie): odmowa polityki NIE
+  // kaskaduje. Wybór kandydata powyżej jest świadomy polityk
+  // (kandydat z odmową dla klasy danych kroku nie jest w ogóle
+  // wybieralny), więc blocked_policy z próby znaczy, że każda
+  // wybieralna trasa została już odmówiona — krok zwraca JEDNĄ
+  // uczciwą odmowę, jak w kontrakcie CF-7 sprzed przyrostu.
   const triedModels: string[] = [];
   const cascadeReasons: string[] = [];
-  let result = await attemptModel(cascadeCandidates[0]!);
-  triedModels.push(cascadeCandidates[0]!);
+  let result = await attemptCandidate(cascadeCandidates[0]!);
+  let lastAttempted = cascadeCandidates[0]!;
+  triedModels.push(lastAttempted.model);
   let trigger = quotaTrigger(result);
   for (let i = 1; trigger !== null && i < cascadeCandidates.length; i++) {
     const candidate = cascadeCandidates[i]!;
-    if (trigger === 'budget') {
+    if (trigger === 'budget' && candidate.provider !== 'workers-ai') {
+      // Dyscyplina budżetowa (etap 4): odmowa budżetowa
+      // (blocked_budget) rządzi WYŁĄCZNIE pulą platformy —
+      // budżet neuronów nie dotyczy tras HTTP kolektywu, więc
+      // kaskada budżetowa ich nie próbuje i nie nazywa; krok
+      // przy pustej puli zwraca odmowę, a wywołujący odracza
+      // misję jak przed przyrostem (workflow 2026-12-16).
+      // Limit 429 to pogoda dostawcy — chodzi po wszystkich
+      // wykonalnych kandydatach.
+      continue;
+    }
+    if (trigger === 'budget' && candidate.provider === 'workers-ai') {
       // A budget cascade attempt is made only when the
       // candidate's tier can actually hold the reservation —
       // otherwise the attempt would be a guaranteed refusal, and
       // skipping it (named in the trace, no call, no ledger row)
       // keeps a fully exhausted pool at exactly one honest
-      // blocked_budget row, as before.
-      const candidateTier = tierForModelId(candidate) ?? tier;
+      // blocked_budget row, as before. (HTTP candidates reserve
+      // no neurons — the probe does not apply to them.)
+      const candidateTier = tierForModelId(candidate.model) ?? tier;
       const headroom = await tierBudgetHeadroom(db, env, candidateTier, reserveCap).catch(() => false);
       if (!headroom) {
         cascadeReasons.push(
-          `quota_cascade_skip: ${candidate} — budżet tieru ${candidateTier} też nie udźwignie rezerwacji; kandydat pominięty bez wywołania`,
+          `quota_cascade_skip: ${candidate.model} — budżet tieru ${candidateTier} też nie udźwignie rezerwacji; kandydat pominięty bez wywołania`,
         );
         continue;
       }
     }
     cascadeReasons.push(
-      `quota_cascade: ${trigger === 'budget' ? 'budżet neuronów wyczerpany' : 'limit 429'} na ${triedModels[triedModels.length - 1]} — krok przechodzi na ${candidate} w tej samej misji`,
+      `quota_cascade: ${trigger === 'budget' ? 'budżet neuronów wyczerpany' : 'limit 429'} na ${triedModels[triedModels.length - 1]} — krok przechodzi na ${candidate.model} w tej samej misji`,
     );
-    result = await attemptModel(candidate);
-    triedModels.push(candidate);
+    result = await attemptCandidate(candidate);
+    lastAttempted = candidate;
+    triedModels.push(candidate.model);
     trigger = quotaTrigger(result);
   }
 
@@ -1187,7 +1424,7 @@ export async function runModelStep(
       cascadeReasons.push(
         `token_economy_escalation: mały model odpowiedział pustą treścią — krok ponowiony na przydzielonym modelu ${economyDemotedFrom} w tej samej misji`,
       );
-      result = await attemptModel(economyDemotedFrom);
+      result = await attemptCandidate(candidateForModel(economyDemotedFrom));
       triedModels.push(economyDemotedFrom);
     }
   }
@@ -1211,7 +1448,7 @@ export async function runModelStep(
     cascadeReasons.push(
       `empty_output_retry: model ${servedModel} ukończył krok PUSTYM tekstem przy budżecie ${lastAttemptBudget} tok. — ponowienie w tym samym kroku z budżetem ${raisedBudget} tok.`,
     );
-    result = await attemptModel(servedModel, raisedBudget);
+    result = await attemptCandidate({ provider: result.provider ?? track, model: servedModel }, raisedBudget);
     triedModels.push(servedModel);
   }
 
@@ -1219,7 +1456,11 @@ export async function runModelStep(
   // completion) so the audit shows which models the step actually
   // tried, which one served, and whether the route was degraded
   // (and why) — the cascade included.
-  const route = routeTrace(result.status === 'completed' ? (result.model ?? null) : null, triedModels, cascadeReasons);
+  const route = routeTrace(
+    result.status === 'completed' ? { provider: result.provider ?? track, model: result.model ?? selectedModelId } : null,
+    triedModels,
+    cascadeReasons,
+  );
   if (route) {
     result.route = route;
     if (result.status === 'completed' && result.output) result.output = { ...result.output, route };
