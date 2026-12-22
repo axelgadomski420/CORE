@@ -133,6 +133,19 @@ interface PolicyRowLike {
  * `unconfigured`. In CF_TEST_MODE the adapters are deterministic
  * fakes behind the same interface (the CF-7 pattern) — a fake
  * answer is always labelled as one.
+ *
+ * HEAD CHANGE 0.53.0 (owner decision 2026-12-22 20:30, tables in
+ * src/model-collective.ts): the pyramid head for chat_quality and
+ * verify is now Groq gpt-oss-120b — this plane's own primary Groq
+ * model above — after Nemotron 3 Ultra, tried first in both live
+ * POTWÓR turns that evening, timed out twice and Groq served.
+ * Nemotron moves to forecast/scenarios (it still heads the
+ * forecast table) and stands second in verify, where the router's
+ * family-diversity rule makes it the judge of the head's own
+ * work. The sentence in the 0.49.0 note above ("the pyramid head
+ * does NOT move back") is superseded for chat_quality/verify by
+ * this decision; the chat chain order itself does not change —
+ * Groq already opened it, with this very model.
  */
 
 export type ChatProviderId = 'groq' | 'workers-ai' | 'nvidia' | 'openrouter' | 'gemini';

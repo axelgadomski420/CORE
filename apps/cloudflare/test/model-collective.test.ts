@@ -212,13 +212,24 @@ describe('NVIDIA first free worker (właściciel 2026-12-16)', () => {
     // głowa kolektywu realnie wykonuje te kroki przez adapter
     // egress (dowód: test/mission-egress.test.ts). Qwen3.8-27B
     // prowadzi dalej tylko agent_tools i code.
-    for (const t of ['verify', 'forecast', 'agent_long', 'mission', 'chat_quality'] as const) {
+    // ZMIANA GŁOWY 0.53.0 (decyzja właściciela 2026-12-22
+    // 20:30, po dwóch żywych timeoutach Nemotrona w turach
+    // POTWORA tego wieczora): głową verify i chat_quality
+    // zostaje gpt-oss-120b@groq — model, który te tury
+    // faktycznie obsłużył. Nemotron prowadzi dalej forecast,
+    // agent_long i mission (prognozy i głęboka praca, gdzie
+    // latencja nie boli) i stoi DRUGI w verify jako sędzia
+    // pracy głowy.
+    for (const t of ['forecast', 'agent_long', 'mission'] as const) {
       expect(ROLE_TABLE[t][0], t).toBe('nemotron-3-ultra@nvidia');
+    }
+    for (const t of ['verify', 'chat_quality'] as const) {
+      expect(ROLE_TABLE[t][0], t).toBe('gpt-oss-120b@groq');
     }
     for (const t of ['agent_tools', 'code'] as const) {
       expect(ROLE_TABLE[t][0], t).toBe('qwen3.8-27b@groq');
     }
-    expect(ROLE_TABLE.verify[1]).toBe('gpt-oss-120b@groq');
+    expect(ROLE_TABLE.verify[1]).toBe('nemotron-3-ultra@nvidia');
     for (const list of Object.values(ROLE_TABLE)) {
       for (const key of list) expect(key.endsWith('@gemini'), key).toBe(false);
     }
@@ -558,15 +569,16 @@ describe('CF-26 runModelStep integration', () => {
       producerModel: { provider: 'workers-ai', model: BASE_MODEL_ID },
     });
     expect(result.status).toBe('completed');
-    // ETAP 4 (2026-12-22): weryfikatorem jest głowa kolektywu —
-    // Nemotron 3 Ultra przez adapter egress NVIDIA (decyzja
-    // właściciela 12:27: głowa prowadzi verify/forecast/
-    // mission/chat_quality). Sens testu bez zmian, wręcz
-    // mocniej: producent to Workers AI (Qwen), weryfikator to
-    // inna rodzina na innej trasie (NVIDIA Nemotron). Przed
-    // etapem 4 weryfikował gpt-oss na tej samej platformie.
-    expect(result.model).toBe('nvidia/nemotron-3-ultra-550b-a55b');
-    expect(result.route?.serving_key).toBe('nemotron-3-ultra@nvidia');
+    // ETAP 4 (2026-12-22): weryfikatorem jest głowa kolektywu
+    // przez adapter egress (decyzja właściciela 12:27: głowa
+    // prowadzi verify). ZMIANA GŁOWY 0.53.0 (decyzja 20:30):
+    // głową verify jest gpt-oss-120b na Groq, więc to on
+    // weryfikuje producenta Workers AI (Qwen) — inna rodzina
+    // na innej trasie, sens testu bez zmian. Gdy producentem
+    // jest sama głowa, sędzią zostaje Nemotron (dowód:
+    // test/mission-egress.test.ts, krok verify).
+    expect(result.model).toBe('openai/gpt-oss-120b');
+    expect(result.route?.serving_key).toBe('gpt-oss-120b@groq');
   });
 });
 
@@ -605,7 +617,7 @@ describe('Zapora danych przed treningiem (właściciel 2026-12-16)', () => {
     expect(plan.degradation_reasons.some((r) => r.startsWith('data_firewall'))).toBe(true);
   });
 
-  it('public data may ride the may_train route, with the firewall note on the candidate', async () => {
+  it('public data may carry the may_train route in the plan, with the firewall note on the candidate', async () => {
     const plan = await planModelRoute(db, testEnv, {
       organizationId: 'org-firewall',
       taskType: 'chat_quality',
@@ -616,12 +628,15 @@ describe('Zapora danych przed treningiem (właściciel 2026-12-16)', () => {
     expect(nemotron!.firewall_blocked).toBe(false);
     expect(nemotron!.training_policy).toBe('may_train');
     expect(nemotron!.reasons.some((r) => r.startsWith('data_firewall'))).toBe(true);
-    // ETAP 4 (2026-12-22): chat_quality prowadzi głowa
-    // kolektywu, więc przy danych publicznych plan OBSŁUGUJE
-    // właśnie trasa may_train — punkt testu udowodniony wprost
-    // (przed etapem 4 serving był no_train Qwenem na Groq, a
-    // may_train był tylko dopuszczony w planie).
-    expect(plan.serving_key).toBe('nemotron-3-ultra@nvidia');
+    // ETAP 4 (2026-12-22): chat_quality prowadziła głowa
+    // kolektywu na trasie may_train i to ona obsługiwała plan.
+    // ZMIANA GŁOWY 0.53.0 (decyzja właściciela 20:30): głową
+    // chat_quality jest gpt-oss-120b@groq (no_train), więc to
+    // ona obsługuje plan, a trasa may_train zostaje w planie
+    // jako dopuszczony kandydat z notą zapory — punkt testu
+    // (may_train dopuszczony przy danych publicznych, nigdy
+    // po cichu) bez zmian.
+    expect(plan.serving_key).toBe('gpt-oss-120b@groq');
   });
 
   it('confidential data is blocked exactly like people data', async () => {
@@ -1113,11 +1128,14 @@ describe('Czysty kolektyw 0.48.0 + przywrócenie Gemini 0.49.0 (decyzje właści
     expect(poolEntry('gemini', 'gemini-3.6-flash', 'paid')).toBeNull();
   });
 
-  it('żadna aktywna tabela ról nie prowadzi wpisu @gemini; głową verify/forecast/agent_long jest Nemotron', () => {
+  it('żadna aktywna tabela ról nie prowadzi wpisu @gemini; głową forecast/agent_long jest Nemotron, a verify od 0.53.0 gpt-oss-120b', () => {
     for (const [name, list] of Object.entries(ROLE_TABLE)) {
       for (const key of list) expect(key.endsWith('@gemini'), `${name}:${key}`).toBe(false);
     }
-    expect(ROLE_TABLE.verify[0]).toBe('nemotron-3-ultra@nvidia');
+    // 0.53.0 (decyzja właściciela 2026-12-22 20:30): verify
+    // prowadzi nowa głowa czatu; forecast i agent_long bez
+    // zmian przy Nemotronie.
+    expect(ROLE_TABLE.verify[0]).toBe('gpt-oss-120b@groq');
     expect(ROLE_TABLE.forecast[0]).toBe('nemotron-3-ultra@nvidia');
     expect(ROLE_TABLE.agent_long[0]).toBe('nemotron-3-ultra@nvidia');
   });

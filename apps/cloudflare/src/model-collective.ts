@@ -256,7 +256,7 @@ export const MODEL_COLLECTIVE: readonly CollectiveModelEntry[] = [
     contextTokens: null,
     costUsdPer1M: null,
     notes:
-      'PIERWSZY DARMOWY WORKER KOLEKTYWU (decyzja właściciela 2026-12-16): najmocniejszy model darmowego katalogu NVIDIA (550B MoE) na kluczu Developer Program właściciela — limit ok. 40 zapytań/min wystarcza na awarie i ciężkie zadania. Zweryfikowany na żywo 2026-12-16 kluczem z sejfu: sonda czatu OK (5,3 s) oraz zadanie log-05 z zapieczętowanego benchmarku CORE rozwiązane poprawnie z dowodem optymalności (14,9 s). Pierwszy kandydat tabel ról dla zadań ciężkich (mission, forecast, verify, chat_quality, code, agent_tools, agent_long); płaszczyzna misji wykonuje dziś wyłącznie tor Workers AI, więc wpis służy płaszczyźnie czatu i planom „any” do czasu adaptera egress w models.ts. UCZCIWE ZASTRZEŻENIE: darmowe endpointy NVIDIA działają na warunkach API Trial (testy i ewaluacja; NVIDIA może zbierać prompty do ulepszania usług) — właściciel podjął decyzję o wgraniu świadomie, a wpis nie niesie danych poufnych (bramki polityk CF-7 bez zmian).',
+      'PIERWSZY DARMOWY WORKER KOLEKTYWU (decyzja właściciela 2026-12-16): najmocniejszy model darmowego katalogu NVIDIA (550B MoE) na kluczu Developer Program właściciela — limit ok. 40 zapytań/min wystarcza na awarie i ciężkie zadania. Zweryfikowany na żywo 2026-12-16 kluczem z sejfu: sonda czatu OK (5,3 s) oraz zadanie log-05 z zapieczętowanego benchmarku CORE rozwiązane poprawnie z dowodem optymalności (14,9 s). Pierwszy kandydat tabel ról dla zadań ciężkich (mission, forecast, verify, chat_quality, code, agent_tools, agent_long); płaszczyzna misji wykonuje dziś wyłącznie tor Workers AI, więc wpis służy płaszczyźnie czatu i planom „any” do czasu adaptera egress w models.ts. UCZCIWE ZASTRZEŻENIE: darmowe endpointy NVIDIA działają na warunkach API Trial (testy i ewaluacja; NVIDIA może zbierać prompty do ulepszania usług) — właściciel podjął decyzję o wgraniu świadomie, a wpis nie niesie danych poufnych (bramki polityk CF-7 bez zmian). ZMIANA GŁOWY 0.53.0 (decyzja właściciela 2026-12-22 20:30): wpis NIE jest już głową chat_quality ani verify — wieczorem 2026-12-22 w żywych turach trybu POTWÓR był próbowany jako pierwszy dwukrotnie i dwukrotnie padł timeoutem (odpowiadał Groq), więc właściciel przesunął go do prognoz: prowadzi dalej forecast, mission i agent_long, w verify stoi drugi jako sędzia pracy głowy (gdy producentem jest gpt-oss-120b), a w chat_quality trzeci jako ciężka rezerwa. Siła modelu bez zmian — zmieniła się rola: z głowy interaktywnej na głęboką prognozę i nadzór asynchroniczny, gdzie czas odpowiedzi nie jest wąskim gardłem.',
   },
   // 'qwq-32b@workers-ai' REMOVED 2026-12-16 (przyrost potwora):
   // the live Workers AI catalog search no longer lists
@@ -291,7 +291,7 @@ export const MODEL_COLLECTIVE: readonly CollectiveModelEntry[] = [
     contextTokens: 131_072,
     costUsdPer1M: { in: 0.15, out: 0.6 },
     notes:
-      'Zapas rodziny na najszybszej inferencji (model produkcyjny Groq, nie preview). Regulowany poziom rozumowania low/medium/high, natywne function calling. Dostęp: free tier konta właściciela (zweryfikowano na żywo 2026-12-16: wywołanie funkcyjne OK; konto free tier nie billuje — po limitach zwraca 429, nie rachunek). Cena w costUsdPer1M to wyłącznie cennik listowy do wartościowania.',
+      'Zapas rodziny na najszybszej inferencji (model produkcyjny Groq, nie preview). Regulowany poziom rozumowania low/medium/high, natywne function calling. Dostęp: free tier konta właściciela (zweryfikowano na żywo 2026-12-16: wywołanie funkcyjne OK; konto free tier nie billuje — po limitach zwraca 429, nie rachunek). Cena w costUsdPer1M to wyłącznie cennik listowy do wartościowania. GŁOWA OD 0.53.0 (decyzja właściciela 2026-12-22 20:30): pierwszy kandydat tabel chat_quality i verify — ten sam model jest też modelem głównym slotu Groq płaszczyzny czatu (CHAT_MODELS), więc głowa kolektywu i głowa czatu to od teraz jeden model. Awans z pomiaru, nie z katalogu: wieczorem 2026-12-22 to on faktycznie obsłużył tury POTWORA i testy wiedzy po timeoutach Nemotrona 3 Ultra.',
   },
   {
     key: 'gpt-oss-20b@groq',
@@ -1909,9 +1909,29 @@ export const ROLE_TABLE: Record<ModelTaskType, readonly string[]> = {
   // była wdrożona połowicznie (audyt workflow 2026-12-22).
   // Obie tabele prowadzą od teraz głową; Qwen zostaje drugim
   // kandydatem (szybki worker Groq), podłoga bez zmian.
-  chat_quality: ['nemotron-3-ultra@nvidia', 'qwen3.8-27b@groq', 'gpt-oss-120b@groq', 'qwen3-32b@openrouter', 'gpt-oss-120b@workers-ai', BASE_MODEL_KEY, 'glm-5.3@openrouter'],
+  // ZMIANA GŁOWY 0.53.0 (decyzja właściciela 2026-12-22 20:30:
+  // „Od razu ustaw gpt-oss-120b jako głowę, Nemotron do
+  // prognoz"): głową chat_quality i verify zostaje
+  // gpt-oss-120b@groq — model, który wieczorem 2026-12-22
+  // FAKTYCZNIE obsłużył tury trybu POTWÓR i testy wiedzy, gdy
+  // Nemotron 3 Ultra, próbowany jako pierwszy w obu turach,
+  // dwukrotnie skończył się timeoutem (550B na darmowym
+  // endpoincie NVIDIA jest najmocniejszy w rejestrze, ale za
+  // wolny na tury interaktywne — głowa, która nie zdąża
+  // odpowiedzieć, jest wąskim gardłem, nie głową). Nemotron
+  // schodzi do roli, w której latencja nie boli: forecast
+  // prowadzi jak dotąd (prognozy i scenariusze, ogon
+  // workflow), w verify stoi DRUGI — gdy producentem jest
+  // sam gpt-oss-120b, reguła różnorodności rodzin routera
+  // i tak stawia Nemotrona sędzią pracy głowy, więc
+  // najmocniejszy model nadal weryfikuje to, co głowa
+  // wyprodukowała; w chat_quality stoi trzeci jako ciężka
+  // rezerwa jakościowa za dwoma szybkimi workerami Groq.
+  // Tabele mission i agent_long BEZ ZMIAN: decyzja nazywa
+  // czat, weryfikację i prognozy — misji nie dotyczy.
+  chat_quality: ['gpt-oss-120b@groq', 'qwen3.8-27b@groq', 'nemotron-3-ultra@nvidia', 'qwen3-32b@openrouter', 'gpt-oss-120b@workers-ai', BASE_MODEL_KEY, 'glm-5.3@openrouter'],
   mission: ['nemotron-3-ultra@nvidia', 'qwen3.8-27b@groq', BASE_MODEL_KEY, 'gpt-oss-120b@groq', 'llama-3.3-70b@workers-ai', 'gpt-oss-120b@workers-ai', 'qwen3-235b@openrouter', 'deepseek-r1@openrouter', 'glm-4.5-air@openrouter'],
-  verify: ['nemotron-3-ultra@nvidia', 'gpt-oss-120b@groq', 'gpt-oss-120b@workers-ai', 'qwen3-235b@openrouter', 'llama-3.3-70b@workers-ai', BASE_MODEL_KEY],
+  verify: ['gpt-oss-120b@groq', 'nemotron-3-ultra@nvidia', 'gpt-oss-120b@workers-ai', 'qwen3-235b@openrouter', 'llama-3.3-70b@workers-ai', BASE_MODEL_KEY],
   forecast: ['nemotron-3-ultra@nvidia', 'qwen3.8-27b@groq', BASE_MODEL_KEY, 'llama-3.3-70b@workers-ai', 'qwen3-235b@openrouter', 'deepseek-r1@openrouter', 'qwen3-32b@openrouter', 'gpt-oss-120b@workers-ai'],
   code: ['qwen3.8-27b@groq', 'nemotron-3-ultra@nvidia', 'gpt-oss-120b@groq', 'qwen3-235b@openrouter', BASE_MODEL_KEY],
   agent_tools: ['qwen3.8-27b@groq', 'nemotron-3-ultra@nvidia', 'glm-4.5-air@openrouter', 'kimi-k2@openrouter', 'gpt-oss-120b@groq', BASE_MODEL_KEY],

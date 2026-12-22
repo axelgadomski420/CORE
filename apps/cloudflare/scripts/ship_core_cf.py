@@ -139,17 +139,26 @@ def gh_push(delta, message):
 
 
 # ---------- Cloudflare deploy przez cf_deploy.call ----------
-def apply_migration_0041():
-    # 0040 jest już na produkcji od shipu 0.51 (runda 1); tu tylko 0041.
-    sql = open(os.path.join(CF_DIR, "migrations/0041_capability_gaps.sql")).read()
-    # zdejmij komentarze liniowe, podziel na polecenia
-    lines = [ln for ln in sql.splitlines() if not ln.strip().startswith("--")]
-    stmts = [s.strip() for s in "\n".join(lines).split(";") if s.strip()]
-    for st in stmts:
-        status, data = cf_deploy.d1(DB, st)
-        if status != 200 or not data.get("success"):
-            raise RuntimeError(f"migration stmt failed HTTP {status}: {json.dumps(data.get('errors'))[:300]} :: {st[:80]}")
-    log("migration", f"0041 applied: {len(stmts)} statements")
+# Migracje do zastosowania w TYM shipie (nazwy plików z apps/cloudflare/migrations).
+# 0040 zastosowana przy shipie 0.51, 0041 przy shipie 0.52 — nie aplikować ponownie.
+# Ship 0.53.0-glowa-gpt-oss: brak nowych migracji (sama zmiana routingu głowy).
+MIGRATIONS_TO_APPLY = []
+
+
+def apply_migrations():
+    if not MIGRATIONS_TO_APPLY:
+        log("migration", "no new migrations for this ship")
+        return
+    for name in MIGRATIONS_TO_APPLY:
+        sql = open(os.path.join(CF_DIR, "migrations", name)).read()
+        # zdejmij komentarze liniowe, podziel na polecenia
+        lines = [ln for ln in sql.splitlines() if not ln.strip().startswith("--")]
+        stmts = [s.strip() for s in "\n".join(lines).split(";") if s.strip()]
+        for st in stmts:
+            status, data = cf_deploy.d1(DB, st)
+            if status != 200 or not data.get("success"):
+                raise RuntimeError(f"migration stmt failed HTTP {status}: {json.dumps(data.get('errors'))[:300]} :: {st[:80]}")
+        log("migration", f"{name} applied: {len(stmts)} statements")
 
 
 def deploy_bundle(bundle_path, version):
@@ -273,7 +282,7 @@ def main():
     deploy_res = None
     if not a.skip_deploy:
         t = time.time()
-        apply_migration_0041()
+        apply_migrations()
         deploy_res = deploy_bundle(bundle_path, version)
         timings["deploy"] = round(time.time() - t, 1)
         log("deploy", f"result keys: {list(deploy_res.keys())}")

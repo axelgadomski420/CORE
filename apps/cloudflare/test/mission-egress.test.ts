@@ -18,11 +18,14 @@ import type { Env } from '../src/providers.js';
  * głowa kolektywu (Nemotron 3 Ultra) była w tabelach ról
  * verify/forecast/mission wyłącznie zapisem — żaden krok misji
  * nie mógł jej wykonać. Ten plik dowodzi:
- *  - tabele ról wg decyzji właściciela 2026-12-22 12:27:
- *    Nemotron PIERWSZY dla verify/forecast/mission/chat_quality;
- *  - krok verify realnie obsługuje Nemotron (trasa HTTP
- *    kolektywu), ze śladem trasy i wierszem model_calls
- *    provider='nvidia';
+ *  - tabele ról wg decyzji właściciela 2026-12-22 12:27,
+ *    zaktualizowane decyzją 20:30 tego samego dnia (0.53.0):
+ *    głową verify/chat_quality jest gpt-oss-120b@groq,
+ *    Nemotron prowadzi forecast/mission i stoi drugi
+ *    w verify jako sędzia pracy głowy;
+ *  - krok verify, którego producentem jest sama głowa,
+ *    realnie obsługuje Nemotron (trasa HTTP kolektywu), ze
+ *    śladem trasy i wierszem model_calls provider='nvidia';
  *  - democja modelu tieru w domenie przesuwa krok misji na
  *    głowę; pogoda 429 na głowie kaskaduje w tym samym kroku
  *    na następnego kandydata planu;
@@ -184,18 +187,25 @@ let missionSeq = 0;
 const nextMission = (): string => `mis-egress-${++missionSeq}`;
 
 describe('etap 4: tabele ról i plan bez filtra płaszczyzny', () => {
-  it('decyzja 12:27: Nemotron prowadzi verify, forecast, mission i chat_quality', () => {
-    expect(ROLE_TABLE.verify[0]).toBe('nemotron-3-ultra@nvidia');
+  it('decyzja 20:30 (0.53.0): gpt-oss-120b prowadzi verify i chat_quality; Nemotron prowadzi forecast i mission', () => {
+    // Układ 12:27 (Nemotron głową czterech tabel) zmieniony
+    // decyzją właściciela 2026-12-22 20:30 po żywych timeoutach
+    // głowy w turach POTWORA: czat i weryfikację prowadzi
+    // gpt-oss-120b@groq, Nemotron zostaje głową prognoz
+    // (forecast) i misji oraz drugim kandydatem verify —
+    // sędzią pracy głowy.
+    expect(ROLE_TABLE.verify[0]).toBe('gpt-oss-120b@groq');
+    expect(ROLE_TABLE.verify[1]).toBe('nemotron-3-ultra@nvidia');
     expect(ROLE_TABLE.forecast[0]).toBe('nemotron-3-ultra@nvidia');
     expect(ROLE_TABLE.mission[0]).toBe('nemotron-3-ultra@nvidia');
-    expect(ROLE_TABLE.chat_quality[0]).toBe('nemotron-3-ultra@nvidia');
+    expect(ROLE_TABLE.chat_quality[0]).toBe('gpt-oss-120b@groq');
   });
 
   it('plan bez plane obejmuje głowę; jawny plane:mission nadal filtruje do platformy (filtr istnieje, krok go nie używa)', async () => {
     const org = 'org-egress-plan';
     const plan = await planModelRoute(db, envTest() as unknown as Env, { organizationId: org, taskType: 'verify' });
-    expect(plan.primary_key).toBe('nemotron-3-ultra@nvidia');
-    expect(plan.candidates[0]!.key).toBe('nemotron-3-ultra@nvidia');
+    expect(plan.primary_key).toBe('gpt-oss-120b@groq');
+    expect(plan.candidates[0]!.key).toBe('gpt-oss-120b@groq');
     expect(plan.candidates.some((c) => c.provider !== 'workers-ai')).toBe(true);
     const filtered = await planModelRoute(db, envTest() as unknown as Env, { organizationId: org, taskType: 'verify', plane: 'mission' });
     expect(filtered.candidates.every((c) => c.provider === 'workers-ai')).toBe(true);
@@ -222,7 +232,13 @@ describe('etap 4: kroki misji na trasach kolektywu', () => {
     expect(result.provider).toBe('nvidia');
     expect(result.model).toBe(NEMOTRON);
     expect(result.text).toBe('VERDICT:PASS');
-    expect(result.route?.primary_key).toBe('nemotron-3-ultra@nvidia');
+    // 0.53.0: primary planu to nowa głowa (gpt-oss-120b@groq),
+    // ale producentem kroku jest SAMA głowa — reguła
+    // różnorodności rodzin stawia więc sędzią drugiego
+    // kandydata, Nemotrona. Dokładnie ten mechanizm miała
+    // na myśli decyzja właściciela: najmocniejszy model
+    // weryfikuje pracę głowy, nie własną.
+    expect(result.route?.primary_key).toBe('gpt-oss-120b@groq');
     expect(result.route?.serving_key).toBe('nemotron-3-ultra@nvidia');
     const calls = await db
       .prepare("SELECT * FROM model_calls WHERE mission_id = ? AND step_id = 'step-verify-1'")
@@ -271,7 +287,12 @@ describe('etap 4: kroki misji na trasach kolektywu', () => {
     expect(result.route?.serving_key).toBe('nemotron-3-ultra@nvidia');
   }, 60_000);
 
-  it('429 na głowie: kaskada kwotowa przechodzi w tym samym kroku na następnego kandydata planu (Groq)', async () => {
+  it('429 na głowie: kaskada kwotowa przechodzi w tym samym kroku na następnego kandydata planu (Nemotron)', async () => {
+    // 0.53.0: głową verify jest gpt-oss-120b@groq, więc to
+    // JEGO 429 wymusza kaskadę — a przejmuje ją drugi
+    // kandydat planu, Nemotron (przed 0.53.0 kierunek był
+    // odwrotny: 429 Nemotrona przejmował Groq). Sens testu
+    // bez zmian: kaskada w obrębie kroku, ze śladem obu prób.
     const org = 'org-egress-cascade';
     const missionId = nextMission();
     const result = await runModelStep(db, envTest(), {
@@ -280,14 +301,15 @@ describe('etap 4: kroki misji na trasach kolektywu', () => {
       stepId: 'step-verify-429',
       agentId: 'VERIFY',
       tier: 'coordinator',
-      prompt: `VERIFY_CLAIM: teza RATELIMIT:${NEMOTRON}`,
+      prompt: 'VERIFY_CLAIM: teza RATELIMIT:openai/gpt-oss-120b',
       dataClass: 'public',
       forVerification: true,
       taskType: 'verify',
       producerModel: { provider: 'workers-ai', model: '@cf/qwen/qwen3.8-27b' },
     });
     expect(result.status).toBe('completed');
-    expect(result.provider).toBe('groq');
+    expect(result.provider).toBe('nvidia');
+    expect(result.model).toBe(NEMOTRON);
     expect(result.text).toBe('VERDICT:PASS');
     expect(result.route?.degradation_reasons.some((r) => r.includes('quota_cascade'))).toBe(true);
     const calls = await db
@@ -295,8 +317,8 @@ describe('etap 4: kroki misji na trasach kolektywu', () => {
       .bind(missionId)
       .all<{ provider: string; status: string; error_class: string | null }>();
     expect(calls.results.length).toBe(2);
-    expect(calls.results[0]).toMatchObject({ provider: 'nvidia', status: 'error', error_class: 'rate_limited' });
-    expect(calls.results[1]).toMatchObject({ provider: 'groq', status: 'ok' });
+    expect(calls.results[0]).toMatchObject({ provider: 'groq', status: 'error', error_class: 'rate_limited' });
+    expect(calls.results[1]).toMatchObject({ provider: 'nvidia', status: 'ok' });
   }, 60_000);
 
   it('krok powiązany z osobą: obsługuje platforma, ZERO prób HTTP w księdze (CF-8)', async () => {

@@ -33,9 +33,11 @@ import {
 const WORKER_MODEL = WORKERS_AI_MODELS.worker.id;
 const SUPERVISOR_MODEL = WORKERS_AI_MODELS.supervisor.id;
 const COORDINATOR_MODEL = WORKERS_AI_MODELS.coordinator.id;
-// ETAP 4: głowa ról verify/forecast/mission/chat_quality — Nemotron 3 Ultra
-// na trasie NVIDIA (adapter egress kroków misji, nie Workers AI).
-const NEMOTRON_HEAD_MODEL = 'nvidia/nemotron-3-ultra-550b-a55b';
+// ETAP 4: głowa ról jakościowych jechała adapterem egress kroków
+// misji, nie Workers AI. ZMIANA GŁOWY 0.53.0 (decyzja właściciela
+// 2026-12-22 20:30): głową verify jest gpt-oss-120b na Groq;
+// Nemotron 3 Ultra zostaje głową forecast/mission.
+const VERIFY_HEAD_MODEL = 'openai/gpt-oss-120b';
 
 describe('token-economy: klasyfikacja wagi zadania', () => {
   it('krótkie zapytanie czatu jest lekkie; długie wejście jest ciężkie', () => {
@@ -414,7 +416,7 @@ describe('token-economy: płaszczyzna misji (democja lekkiej klasy + eskalacja)'
     expect(result.economy).toBeUndefined();
   });
 
-  it('weryfikacja jest wyłączona z democji (producent ≠ weryfikator); jej budżet to 24 tokeny planu, podniesione podłogą rozumowania weryfikatora (Nemotron) do 256', async () => {
+  it('weryfikacja jest wyłączona z democji (producent ≠ weryfikator); jej budżet to 24 tokeny planu, podniesione podłogą rozumowania weryfikatora (gpt-oss-120b) do 256', async () => {
     const result = await runModelStep(db, testModelEnv, {
       organizationId: 'org-te-verify',
       missionId: 'mission-te-verify',
@@ -429,10 +431,12 @@ describe('token-economy: płaszczyzna misji (democja lekkiej klasy + eskalacja)'
       producerModel: { provider: 'workers-ai', model: WORKER_MODEL },
     });
     expect(result.status).toBe('completed');
-    // ETAP 4: weryfikatora wybiera trasa roli verify z rejestru
-    // (głowa = Nemotron 3 Ultra), nie ekonomia — krok idzie adapterem
-    // egress misji na trasę NVIDIA, nie na Workers AI producenta.
-    expect(result.model).toBe(NEMOTRON_HEAD_MODEL);
+    // ETAP 4: weryfikatora wybiera trasa roli verify z rejestru,
+    // nie ekonomia — krok idzie adapterem egress misji, nie na
+    // Workers AI producenta. 0.53.0: głową verify jest
+    // gpt-oss-120b (Groq) — też model rozumujący, więc podłoga
+    // budżetu werdyktu działa jak przy Nemotronie.
+    expect(result.model).toBe(VERIFY_HEAD_MODEL);
     expect(result.economy?.output_budget).toBe(256);
     expect(result.economy?.demoted_from).toBeNull();
   });
