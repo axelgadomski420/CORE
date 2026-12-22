@@ -102,6 +102,7 @@ import {
   type CoreMinutePackRow,
 } from './core.js';
 import { handleCoreEventsBatch } from './corequeue.js';
+import { listToolRejections, listTools, toolRegistryDto } from './tool-registry.js';
 import {
   ensureCoreMainNumber,
   getTelephonySettings,
@@ -1960,6 +1961,20 @@ async function handleFetch(req: Request, env: Env, ctx?: ExecutionContext): Prom
           session_engine: 'd1_fallback',
         });
       }
+    }
+    // E1 (rejestr narzędzi v1): odczyt rejestru i logu odrzuceń —
+    // ten sam scope co odczyt integracji ('core:read'); rejestr
+    // jest widokiem prawdy o narzędziach, nie osobnym ekranem
+    // ustawień (zasada ekosystemu: rozmowa i API, nie panele).
+    if (path === '/v1/core/tools' && method === 'GET') {
+      const { key } = await requireBrain(env, req, 'core:read');
+      const tools = await listTools(db, key.organizationId);
+      return json({ items: tools.map(toolRegistryDto) });
+    }
+    if (path === '/v1/core/tools/rejections' && method === 'GET') {
+      const { key } = await requireBrain(env, req, 'core:read');
+      const items = await listToolRejections(db, key.organizationId);
+      return json({ items });
     }
     if (path === '/v1/core/integrations' && method === 'GET') {
       const { key } = await requireBrain(env, req, 'core:read');

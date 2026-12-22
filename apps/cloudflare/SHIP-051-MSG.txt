@@ -1,0 +1,77 @@
+CORE 0.51.0-rejestr-narzedzi — E1: rejestr narzędzi v1 (projekt
+środowiska CORE po bramce CORE, 2026-12-22; paczka A programu
+„DUMA"). Budowa lokalna na gałęzi e1-tool-registry; ten plik jest
+opisem przyrostu do jednego commita i późniejszego shipu drogą
+bez kart (DEPLOY-BEZ-KART) — w tej paczce NIE było deployu ani
+żadnego wywołania konektora Cloudflare.
+
+CO POWSTAŁO
+
+1. Migracja 0040_tool_registry.sql: tabela `tools` (nazwa, opis,
+   input_schema_json i output_schema_json jako PEŁNE schematy
+   JSON, required_scope, daily_call_limit, owner, handler_kind
+   internal/integration/registry + handler_ref, status; wpis
+   globalny organization_id '*' + wpisy organizacji, organizacja
+   wygrywa), tabela `tool_rejections` (log KAŻDEGO odrzucenia
+   z bramki: narzędzie, wymagany scope, przedstawione scope'y,
+   powód missing_scope/rate_limit/tool_disabled — bez treści
+   argumentów) oraz `tool_invocations` (księga dozwolonych
+   wywołań przez rejestr, podstawa limitu dobowego).
+
+2. src/tool-registry.ts: definicje PEŁNYCH kontraktów każdego
+   istniejącego narzędzia czatu (wymóg bramki CORE: nie tylko
+   nowych) — core_account_status (wewnętrzne), calendar_events,
+   crm_upsert_contact, telephony_call_status (presety 0014,
+   schematy wejścia 1:1 z migracji), evidence_search
+   i evidence_extract (presety 0035); synchronizacja integracji
+   organizacji do wpisów rejestru (handler_kind 'integration',
+   handler_ref = id integracji); dispatchToolCall z kolejnością
+   kontraktową: scope → limit dobowy → walidacja pełnym
+   schematem wejścia → handler. Każde odrzucenie z bramki jest
+   zapisywane w tool_rejections PRZED zwróceniem wyniku —
+   odrzucenie bez wpisu w logu w tej konstrukcji nie istnieje.
+   Handlery narzędzi dodanych wyłącznie wpisem rejestru są
+   deterministyczne i bez egress ('echo', 'core_time').
+
+3. Podpięcie bez zmiany zachowania (src/core.ts):
+   executeCoreToolCall przechodzi bramkę rejestru dla każdego
+   wywołania, a handlery to dotychczasowe ścieżki (status
+   wewnętrzny; invokeIntegration z bramką approval, kolejką
+   i executor egress). Narzędzia sprzed E1 mają required_scope
+   'core:write' — dokładnie scope wymagany dotąd przez trasę
+   czatu — więc żaden dotychczasowy wywołujący nie traci
+   dostępu; ścieżki sesji bez jawnych scope'ów (DO/D1 po
+   autoryzacji trasy) niosą wyłącznie 'core:write'. Ścieżka D1
+   przekazuje scope'y klucza do bramki. buildCoreTools
+   synchronizuje rejestr i oferuje modelowi także narzędzia
+   dodane wyłącznie wpisem rejestru. Gdy wpisu rejestru brak
+   (baza sprzed 0040), działa dawna ścieżka — czat nie traci
+   narzędzia przez rejestr.
+
+4. Trasy odczytu (src/index.ts, scope 'core:read' jak integracje):
+   GET /v1/core/tools oraz GET /v1/core/tools/rejections.
+
+5. Test integracyjny test/tool-registry.test.ts (8 testów):
+   pełne kontrakty wszystkich istniejących narzędzi w D1;
+   narzędzie dodane WYŁĄCZNIE wpisem rejestru (registry_echo)
+   działa w prawdziwej turze czatu (runChatTurn: oferta →
+   wywołanie modelu → bramka → handler → wpis w
+   tool_invocations); wywołanie bez scope 'tools:registry_echo'
+   jest odrzucane (status missing_scope) I logowane — także na
+   ścieżce sesji bez jawnych scope'ów; wywołanie integracji
+   zgodne z kontraktem przechodzi do lokalnej fikstury HTTP
+   (licznik = 1, status completed), a łamiące kontrakt jest
+   blokowane przed siecią (licznik bez zmian); przekroczenie
+   limitu dobowego = odrzucenie logowane z powodem rate_limit;
+   regresja wewnętrznego narzędzia statusu.
+
+WERSJA: wrangler.toml APP_VERSION 0.50.0-workflow-scenariusze
+→ 0.51.0-rejestr-narzedzi.
+
+CZEGO BRAKUJE DO DEPLOYU (nazwane wprost): produkcja nadal
+0.50.0; wdrożenie wyłącznie drogą bez kart
+(~/workspace/saldo-deploy/DEPLOY-BEZ-KART.md, jeden proces
+cf_deploy.py) po zarejestrowaniu przez właściciela tokenu API
+w połączeniu custom.cloudflare-token; do tego czasu przyrost
+żyje lokalnie na gałęzi e1-tool-registry (bez pusha — push
+generowałby karty właściciela).

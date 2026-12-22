@@ -8,6 +8,7 @@ import { getActiveTestPlan, assertTestQueryBudget } from './testplan.js';
 import { assembleContextPack } from './context.js';
 import type { ChatToolCall, ChatToolDef } from './egress.js';
 import { applyFieldMapping, parseIcsEvents, shapeFirecrawlScrapeResult, shapeTavilySearchResult } from './presets.js';
+import { dispatchToolCall, listTools, resolveTool, syncIntegrationTools, type ToolRegistryRow } from './tool-registry.js';
 import type { BrainApplicationRow } from './people.js';
 
 /**
@@ -1079,6 +1080,27 @@ export async function buildCoreTools(db: D1Database, organizationId: string, app
       parameters: JSON.parse(row.parameters_json) as Record<string, unknown>,
     });
   }
+  // E1 (rejestr narzędzi): integracje organizacji lądują jako
+  // wpisy rejestru, a narzędzia dodane WYŁĄCZNIE wpisem rejestru
+  // (handler_kind 'registry') są oferowane modelowi dokładnie tak
+  // samo jak integracje — to jest dowód, że nowe narzędzie nie
+  // wymaga przebudowy mózgu. Awaria rejestru nie wywraca czatu:
+  // oferty wracają do stanu sprzed E1 (integracje + status).
+  try {
+    await syncIntegrationTools(db, organizationId);
+    const registryTools = await listTools(db, organizationId);
+    for (const regTool of registryTools) {
+      if (regTool.handler_kind !== 'registry' || seen.has(regTool.name)) continue;
+      seen.add(regTool.name);
+      tools.push({
+        name: regTool.name,
+        description: regTool.description || `Registry tool ${regTool.name}`,
+        parameters: JSON.parse(regTool.input_schema_json) as Record<string, unknown>,
+      });
+    }
+  } catch (e) {
+    console.error('tool registry offer sync failed:', e instanceof Error ? e.message : String(e));
+  }
   tools.push({
     name: CORE_INTERNAL_TOOL_STATUS,
     description: 'Read-only: the CORE account status for this organization (active agents, minute pools per call type, add-on packs). No parameters.',
@@ -1112,6 +1134,11 @@ export async function executeCoreToolCall(
     actorId: string;
     sessionId: string;
     call: ChatToolCall;
+    /** E1: scope'y kontekstu wywołującego (klucz API tury).
+     * Brak = ścieżka sesji po autoryzacji trasy (DO/D1) — rejestr
+     * traktuje ją jako niosącą wyłącznie 'core:write'
+     * (patrz dispatchToolCall w src/tool-registry.ts). */
+    scopes?: string[];
   },
 ): Promise<{ content: string; status: string; fillerPhrase: string | null }> {
   const db = env.DB;
@@ -1122,14 +1149,75 @@ export async function executeCoreToolCall(
   } catch {
     return { content: `Tool '${input.call.name}': the model produced arguments that are not valid JSON; the tool was not executed.`, status: 'invalid_params', fillerPhrase: null };
   }
-  if (input.call.name === CORE_INTERNAL_TOOL_STATUS) {
-    const balance = await getCoreBalance(db, input.organizationId);
-    return { content: JSON.stringify({ tool: CORE_INTERNAL_TOOL_STATUS, balance }), status: 'completed', fillerPhrase: null };
+  // E1: KAŻDE wywołanie narzędzia czatu przechodzi bramkę
+  // rejestru (scope → limit dobowy → pełny schemat wejścia →
+  // handler), a każde odrzucenie z bramki jest logowane w
+  // tool_rejections przed zwróceniem. Handlery poniżej to
+  // DOKŁADNIE dotychczasowe ścieżki wykonania (status wewnętrzny
+  // i executor integracji), więc zachowanie narzędzi sprzed E1
+  // się nie zmienia — zmienia się tylko to, że przed wykonaniem
+  // stoi rejestr.
+  const registryTool: ToolRegistryRow | null = await resolveTool(db, input.organizationId, input.call.name).catch(() => null);
+  if (!registryTool) {
+    // Wpis rejestru nie istnieje (np. baza sprzed migracji 0040
+    // albo integracja jeszcze niezsychronizowana): dawna ścieżka
+    // bez zmian, żeby czat nigdy nie stracił narzędzia przez
+    // rejestr. Synchronizacja w buildCoreTools domyka ten stan
+    // przy następnej turze.
+    if (input.call.name === CORE_INTERNAL_TOOL_STATUS) {
+      const balance = await getCoreBalance(db, input.organizationId);
+      return { content: JSON.stringify({ tool: CORE_INTERNAL_TOOL_STATUS, balance }), status: 'completed', fillerPhrase: null };
+    }
+    const integration = await findIntegrationForApp(db, input.organizationId, input.applicationId, input.call.name);
+    if (!integration) {
+      return { content: `Tool '${input.call.name}' is not registered for this application in this organization; it was not executed.`, status: 'not_registered', fillerPhrase: null };
+    }
+    return invokeIntegrationAsToolResult(env, input, integration, args);
   }
-  const integration = await findIntegrationForApp(db, input.organizationId, input.applicationId, input.call.name);
-  if (!integration) {
-    return { content: `Tool '${input.call.name}' is not registered for this application in this organization; it was not executed.`, status: 'not_registered', fillerPhrase: null };
-  }
+  const dispatched = await dispatchToolCall(
+    db,
+    {
+      organizationId: input.organizationId,
+      toolName: input.call.name,
+      args,
+      ...(input.scopes ? { presentedScopes: input.scopes } : {}),
+      actorId: input.actorId,
+      sessionId: input.sessionId,
+    },
+    {
+      internal: async (name) => {
+        if (name === CORE_INTERNAL_TOOL_STATUS) {
+          const balance = await getCoreBalance(db, input.organizationId);
+          return { content: JSON.stringify({ tool: CORE_INTERNAL_TOOL_STATUS, balance }), status: 'completed' };
+        }
+        return { content: `Tool '${name}' is an internal tool with no handler in this build; it was not executed.`, status: 'not_registered' };
+      },
+      integration: async (tool, handlerArgs) => {
+        const integration =
+          (tool.handler_ref ? await loadIntegration(db, input.organizationId, tool.handler_ref).catch(() => null) : null) ??
+          (await findIntegrationForApp(db, input.organizationId, input.applicationId, tool.name));
+        if (!integration) {
+          return { content: `Tool '${tool.name}' is not registered for this application in this organization; it was not executed.`, status: 'not_registered', fillerPhrase: null };
+        }
+        return invokeIntegrationAsToolResult(env, input, integration, handlerArgs);
+      },
+    },
+  );
+  return { content: dispatched.content, status: dispatched.status, fillerPhrase: dispatched.fillerPhrase };
+}
+
+/** Dotychczasowe wykonanie integracji jako wynik narzędzia —
+ * wyciągnięte bez zmiany zachowania z executeCoreToolCall sprzed
+ * E1: bramka approval parkuje w pending_approvals, tryb queued
+ * kolejkuje, sync zwraca fragment odpowiedzi; walidacja schematu
+ * wewnątrz invokeIntegration nadal broni endpointu przed złymi
+ * parametrami (rejestr waliduje wcześniej tą samą regułą). */
+async function invokeIntegrationAsToolResult(
+  env: Env,
+  input: { organizationId: string; applicationId: string; actorId: string; sessionId: string },
+  integration: CoreIntegrationRow,
+  args: Record<string, unknown>,
+): Promise<{ content: string; status: string; fillerPhrase: string | null }> {
   try {
     const invoked = await invokeIntegration(env, {
       organizationId: input.organizationId,
@@ -1467,6 +1555,7 @@ export async function runCoreTurnD1(
               actorId: input.key.keyId,
               sessionId: session.id,
               call,
+              scopes: input.key.scopes,
             }),
         }
       : {}),
