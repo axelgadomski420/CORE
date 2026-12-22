@@ -4894,9 +4894,12 @@ describe('CORE CF-11 (talking assistant in the CF edition)', () => {
     expect(status.body['product']).toBe('CORE');
     expect(status.body['session_engine']).toBe('durable_object');
     const providers = status.body['providers'] as { provider: string; status: string }[];
-    expect(providers.map((p) => p.provider)).toEqual(['groq', 'mistral', 'gemini', 'workers-ai', 'nvidia', 'qwen', 'openrouter']);
+    // Democja 0.47.0 (2026-12-22): dostawcy 'qwen' nie ma na
+    // liście płaszczyzny czatu — slot DashScope zdjęty z
+    // łańcucha (brak zweryfikowanej puli Free Quota modeli czatu).
+    expect(providers.map((p) => p.provider)).toEqual(['groq', 'mistral', 'gemini', 'workers-ai', 'nvidia', 'openrouter']);
     expect(providers.find((p) => p.provider === 'gemini')?.status).toBe('unverified_live');
-    expect(providers.find((p) => p.provider === 'qwen')?.status).toBe('unverified_live');
+    expect(providers.find((p) => p.provider === 'qwen')).toBeUndefined();
     expect(providers.find((p) => p.provider === 'workers-ai')?.status).toBe('unconfigured');
     const voice = status.body['voice'] as { stt: { status: string; provider?: string }; tts: { status: string; provider?: string; voice?: string; haloVoice?: string } };
     // Google Cloud speech is wired (owner increment 2026-12-15):
@@ -4996,13 +4999,14 @@ describe('CORE CF-11 (talking assistant in the CF edition)', () => {
   });
 
   it('openrouter registry is free-only and sits last in the chat chain (owner rule 2026-12-15)', () => {
-    expect(CHAT_CHAIN).toEqual(['groq', 'mistral', 'gemini', 'workers-ai', 'nvidia', 'qwen', 'openrouter']);
+    // Democja 0.47.0 (2026-12-22): łańcuch bez slotu 'qwen' —
+    // modele czatu DashScope nie mają zweryfikowanej puli Free
+    // Quota, więc CORE ich nie woła; OpenRouter ostatni jak
+    // dotąd, NVIDIA przedostatnia.
+    expect(CHAT_CHAIN).toEqual(['groq', 'mistral', 'gemini', 'workers-ai', 'nvidia', 'openrouter']);
     expect(CHAT_CHAIN[CHAT_CHAIN.length - 1]).toBe('openrouter');
-    // Przyrost Qwen 2026-12-21: DashScope siada PRZED ostatnią
-    // instancją — first-party trasa rodziny podstawowej wyprzedza
-    // agregator, a reguła „OpenRouter ostatni" zostaje nietknięta.
-    expect(CHAT_CHAIN[CHAT_CHAIN.length - 2]).toBe('qwen');
-    expect(CHAT_MODELS.qwen).toBe('qwen3.8-max');
+    expect(CHAT_CHAIN[CHAT_CHAIN.length - 2]).toBe('nvidia');
+    expect(Object.keys(CHAT_MODELS)).not.toContain('qwen');
     expect(CHAT_MODELS.openrouter).toBe('z-ai/glm-5.3:free');
     expect(OPENROUTER_CHAT_MODELS.length).toBeGreaterThan(0);
     for (const m of OPENROUTER_CHAT_MODELS) {
@@ -5037,11 +5041,11 @@ describe('CORE CF-11 (talking assistant in the CF edition)', () => {
     expect(attempts[attempts.length - 1]).toMatchObject({ provider: 'nvidia', status: 'ok' });
   });
 
-  it('last resort: Groq 429 + Mistral 429 + NVIDIA 429 + Qwen 429 with Workers AI unconfigured — the free GLM-5.3 endpoint serves the turn (0.40.0; Qwen dołącza do wymuszonych błędów od 0.44.0)', async () => {
+  it('last resort: Groq 429 + Mistral 429 + NVIDIA 429 with Workers AI unconfigured — the free GLM-5.3 endpoint serves the turn (0.40.0; slot Qwen zdjęty z łańcucha w 0.47.0)', async () => {
     const orBefore = openrouterChatCount;
     const turn = await api(`/v1/core/sessions/${sessionA}/turns`, KEY_CORE_A, {
       method: 'POST',
-      body: JSON.stringify({ text: 'FORCE_GROQ_429 FORCE_MISTRAL_429 FORCE_GEMINI_429 FORCE_NVIDIA_429 FORCE_QWEN_429 — ostatnia deska ratunku.' }),
+      body: JSON.stringify({ text: 'FORCE_GROQ_429 FORCE_MISTRAL_429 FORCE_GEMINI_429 FORCE_NVIDIA_429 — ostatnia deska ratunku.' }),
     });
     expect(turn.status).toBe(200);
     expect(turn.body['status']).toBe('completed');
@@ -5060,34 +5064,30 @@ describe('CORE CF-11 (talking assistant in the CF edition)', () => {
     expect(providers[providers.length - 1]).toMatchObject({ provider: 'openrouter', model: 'z-ai/glm-5.3:free' });
   });
 
-  it('qwen (DashScope) serves the turn when every earlier HTTP provider is rate-limited — before the OpenRouter last resort (przyrost 2026-12-21)', async () => {
+  it('demotion 0.47.0: with every earlier HTTP provider rate-limited the turn goes straight to the OpenRouter last resort — the DashScope chat slot is NOT attempted', async () => {
     const qwenBefore = qwenChatCount;
     const orBefore = openrouterChatCount;
-    // ŚWIEŻA sesja: historia sesji A niesie już marker
-    // FORCE_QWEN_429 z testu ostatniej deski powyżej, a ciało
-    // żądania czatu zawiera historię — na sesji A Qwen padałby
-    // wiecznie. Tu historia jest czysta i decyduje tylko tekst
-    // tej tury.
+    // ŚWIEŻA sesja: czysta historia, decyduje tylko tekst tej
+    // tury (jak w dawnym teście trasy Qwen z 0.44.0).
     const fresh = await api('/v1/core/sessions', KEY_CORE_A, { method: 'POST', body: JSON.stringify({ mode: 'text' }) });
     expect(fresh.status).toBe(201);
     const turn = await api(`/v1/core/sessions/${String(fresh.body['id'])}/turns`, KEY_CORE_A, {
       method: 'POST',
-      body: JSON.stringify({ text: 'FORCE_GROQ_429 FORCE_MISTRAL_429 FORCE_GEMINI_429 FORCE_NVIDIA_429 — przejmij, Qwen.' }),
+      body: JSON.stringify({ text: 'FORCE_GROQ_429 FORCE_MISTRAL_429 FORCE_GEMINI_429 FORCE_NVIDIA_429 — kto przejmie turę?' }),
     });
     expect(turn.status).toBe(200);
     expect(turn.body['status']).toBe('completed');
-    expect(turn.body['provider']).toBe('qwen');
-    expect(turn.body['model']).toBe('qwen3.8-max');
-    expect(turn.body['reply']).toBe('qwen-fixture-reply');
-    expect(qwenChatCount).toBe(qwenBefore + 1);
-    // The gateway injected the DashScope key itself, only to the
-    // registered DashScope destination.
-    expect(qwenLastAuthorization).toBe('Bearer test-dashscope-key');
-    // OpenRouter (the last resort) was NOT touched — Qwen sits
-    // before it in the chain.
-    expect(openrouterChatCount).toBe(orBefore);
+    // Po NVIDIA drabina idzie WPROST na ostatnią instancję:
+    // dostawcy 'qwen' nie ma w próbach, a fikstura DashScope
+    // nie odnotowała żadnego wywołania czatu.
+    expect(turn.body['provider']).toBe('openrouter');
+    expect(turn.body['model']).toBe('z-ai/glm-5.3:free');
+    expect(turn.body['reply']).toBe('openrouter-fixture-reply');
+    expect(openrouterChatCount).toBe(orBefore + 1);
+    expect(qwenChatCount).toBe(qwenBefore);
     const attempts = turn.body['attempts'] as { provider: string; status: string }[];
-    expect(attempts[attempts.length - 1]).toMatchObject({ provider: 'qwen', status: 'ok' });
+    expect(attempts.map((a) => a.provider)).not.toContain('qwen');
+    expect(attempts[attempts.length - 1]).toMatchObject({ provider: 'openrouter', status: 'ok' });
   });
 
   it('barge-in discards the in-flight generation: the slow answer never enters the history', async () => {

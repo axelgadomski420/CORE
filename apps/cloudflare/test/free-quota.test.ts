@@ -137,18 +137,25 @@ describe('free-quota hard stop', () => {
 
   it('RPM exhaustion cuts the provider off until the minute resets — with the state row to prove it', { timeout: 30_000 }, async () => {
     const rpm = FREE_QUOTA_LIMITS['nvidia']!.rpm!;
-    for (let i = 0; i < rpm; i++) await recordFreeQuotaUsage(db, 'nvidia', 10);
-    const decision = await checkFreeQuota(db, 'nvidia');
+    // Pinned clock (2026-12-22): the loop previously ran on the real
+    // wall clock, so under parallel load it could straddle a minute
+    // boundary — the minute window split and the cap never landed in
+    // one window (flaky failure in the full suite, green in
+    // isolation). Every record and check now shares one fixed
+    // instant inside a single minute window.
+    const t0 = new Date('2026-12-16T10:00:00.000Z');
+    for (let i = 0; i < rpm; i++) await recordFreeQuotaUsage(db, 'nvidia', 10, t0);
+    const decision = await checkFreeQuota(db, 'nvidia', t0);
     expect(decision.allowed).toBe(false);
     expect(decision.reason).toBe('quota_free_exhausted');
     expect(decision.blockedUntil).toBeTruthy();
-    const status = await freeQuotaStatus(db);
+    const status = await freeQuotaStatus(db, t0);
     const nvidia = status.find((s) => s.provider === 'nvidia')!;
     expect(nvidia.block_reason).toBe('quota_free_exhausted');
     expect(nvidia.calls_last_minute).toBe(rpm);
     // The block is a state, not a recomputation: a second check
     // reads the same cut-off.
-    const again = await checkFreeQuota(db, 'nvidia');
+    const again = await checkFreeQuota(db, 'nvidia', t0);
     expect(again.allowed).toBe(false);
     expect(again.blockedUntil).toBe(decision.blockedUntil);
   });

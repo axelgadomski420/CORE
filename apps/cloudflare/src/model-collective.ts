@@ -57,12 +57,15 @@ export type ModelFamily =
   | 'cosmos'
   | 'riva'
   | 'bielik'
+  | 'qwen-asr'
+  | 'qwen-audio'
+  | 'wan'
   | 'pllum'
   | 'mmlw'
   | 'mistral'
   | 'eurollm'
   | 'bge'; // rodziny dopisane skanem katalogów 2026-12-18 (0.39.0)
-export type CollectiveProvider = 'workers-ai' | 'groq' | 'openrouter' | 'nvidia' | 'gemini' | 'huggingface';
+export type CollectiveProvider = 'workers-ai' | 'groq' | 'openrouter' | 'nvidia' | 'gemini' | 'huggingface' | 'qwen';
 export type ModelTaskType =
   | 'chat_fast'
   | 'chat_quality'
@@ -80,7 +83,9 @@ export type ModelTaskType =
   | 'documents'
   | 'speech_to_text'
   | 'text_to_speech'
-  | 'video_check';
+  | 'video_check'
+  | 'image_generation'
+  | 'realtime_voice';
 
 /** Owner rule 2026-12-16: FREE APIs and free limits only. A route
  * is 'free' when it cannot bill the owner — the Workers AI neuron
@@ -127,6 +132,22 @@ export const FREE_ONLY_RULE = 'zasada darmowych API (właściciel 2026-12-16)';
  *    anywhere at all; the 'unknown' class additionally fences
  *    every HF entry off client and people data by construction.
  *    -> unknown
+ *  - qwen (Alibaba Model Studio / DashScope, dodany 2026-12-21):
+ *    the International Product Terms (§4.48, read 2026-12-21)
+ *    state Alibaba Cloud "will not use your Member Content to
+ *    develop or improve the models on Model Studio, unless you
+ *    separately provide your consent"; the Model Studio privacy
+ *    notice says the same in plain words ("will never use your
+ *    data for model training"), and the Data Retention Policy
+ *    repeats it for business data. That is a contractual
+ *    no-training commitment for Alibaba's own models, so the
+ *    first-party Qwen routes are 'no_train'. Two honest caveats
+ *    that do NOT change the class: prompts/responses are RETAINED
+ *    up to 30 days by default (retention is not training; Zero
+ *    Data Retention is a per-workspace option), and third-party
+ *    models sold through Model Studio carry their own providers'
+ *    terms — the registry therefore registers ONLY Alibaba's own
+ *    Qwen models under this provider. -> no_train
  * 'unknown' is treated EXACTLY like 'may_train' until verified
  * (owner rule): a may_train/unknown route carries tests only —
  * never client data, never data about people. Router v2 enforces
@@ -139,6 +160,7 @@ export const PROVIDER_TRAINING_POLICY: Record<CollectiveProvider, TrainingPolicy
   openrouter: 'unknown',
   gemini: 'may_train',
   huggingface: 'unknown',
+  qwen: 'no_train',
 };
 
 export function trainingPolicyOf(entry: CollectiveModelEntry): TrainingPolicy {
@@ -162,7 +184,7 @@ export interface CollectiveModelEntry {
   license: string;
   /** Secret NAME the Worker needs for this entry, or null when the
    * platform binding itself is the credential (Workers AI). */
-  requiresSecret: 'GROQ_API_KEY' | 'OPENROUTER_API_KEY' | 'NVIDIA_API_KEY' | 'GEMINI_API_KEY' | 'HF_TOKEN' | null;
+  requiresSecret: 'GROQ_API_KEY' | 'OPENROUTER_API_KEY' | 'NVIDIA_API_KEY' | 'GEMINI_API_KEY' | 'HF_TOKEN' | 'DASHSCOPE_API_KEY' | null;
   /** Free/paid classification under FREE_ONLY_RULE. 'paid' entries
    * are never configured and never serve (see disabledReason). */
   access: 'free' | 'paid';
@@ -183,6 +205,13 @@ export interface CollectiveModelEntry {
    * route. Reserve entries stay OUT of the main ROLE_TABLE
    * lists (or at their tails) and are named honestly as such. */
   reserve?: boolean;
+  /** Zweryfikowana darmowa pula (przyrost 0.47.0, 2026-12-22):
+   * data odczytu konsoli dostawcy, w którym wpis miał WIERSZ
+   * Free Quota ze Stop-on-Exhaust ENABLED — jedyna podstawa,
+   * na której wpis Alibaby może nosić klasyfikację 'free'.
+   * Brak pola = pula niezweryfikowana (wpisy czatu Qwen zdjęte
+   * z aktywnych tras właśnie z tego powodu). */
+  freeVerifiedAt?: string;
   notes: string;
 }
 
@@ -1499,6 +1528,182 @@ export const MODEL_COLLECTIVE: readonly CollectiveModelEntry[] = [
     notes:
       'Skan 2026-12-18: Bielik Guard 0.5B v1.1 — większy brat wpisu 0.1B (baza PKOBP/polish-roberta-8k; Apache 2.0 wg karty HF) — ten sam kandydat antyfrauda LENS w wariancie mocniejszym. REZERWA BIBLIOTECZNA bez tabeli ról: ogon tabeli safety zostaje przy zmierzonej kolejności z 0.1B na końcu, a 0.5B czeka na ewaluację porównawczą na danych publicznych/syntetycznych (zapora: polityka unknown).',
   },
+  // ============================================================
+  // Qwen przez Alibaba Model Studio / DashScope (przyrost
+  // 2026-12-21, polecenie właściciela: „Dodasz qwen do core
+  // i wyciągnij api"). Rodzina podstawowa kolektywu (Qwen)
+  // dostaje PIERWSZĄ trasę first-party: te same wagi, które
+  // podłoga Workers AI i Groq serwują z drugiej ręki, prosto
+  // od Alibaby — endpoint OpenAI-compatible regionu
+  // międzynarodowego (Singapur), klucz DASHSCOPE_API_KEY.
+  // Fakty zweryfikowane 2026-12-21 w oficjalnej dokumentacji
+  // i cenniku Model Studio (rozdział 18 w docs/MODEL_COLLECTIVE.md).
+  // ============================================================
+  {
+    key: 'qwen3.8-max@qwen',
+    family: 'qwen3',
+    provider: 'qwen',
+    model: 'qwen3.8-max',
+    roles: ['chat_quality', 'mission', 'verify', 'code', 'agent_tools'],
+    license: 'Alibaba Model Studio Terms',
+    requiresSecret: 'DASHSCOPE_API_KEY',
+    access: 'paid',
+    disabledReason:
+      'Brak zweryfikowanej puli Free Quota (weryfikacja konsoli Model Studio 2026-12-22: model nie ma wiersza Free Quota — „No data found", więc nie ma na nim włączonego Stop-on-Exhaust i wywołanie mogłoby pójść jako pay-as-you-go) — trasa wstrzymana do ponownej weryfikacji puli; zasada darmowych API (właściciel 2026-12-16) zabrania wołać niezweryfikowanego modelu jako darmowego.',
+    contextTokens: 1_000_000,
+    costUsdPer1M: { in: 2.0, out: 6.0 },
+    reserve: true,
+    notes:
+      'WPIS HISTORYCZNY — TRASA WSTRZYMANA (democja 2026-12-22, przyrost 0.47.0, decyzja właściciela: „Podłącz do CORE tylko zweryfikowane darmowe modele Alibaby"). Flagowiec first-party rodziny Qwen z przyrostu 2026-12-21 (cena katalogowa $2,00/$6,00 za 1M, kontekst do 1M, region Singapur). W pierwszym odczycie konsoli model figurował z pulą free, ale ZWERYFIKOWANY drugi odczyt Free Quota z 2026-12-22 nie pokazuje dla niego (ani dla qwen-plus/qwen-turbo/qwen3.5-235b) żadnego wiersza — nie ma więc wiersza, na którym dałoby się włączyć Stop-on-Exhaust, a wywołanie mogłoby zostać rozliczone pay-as-you-go od pierwszego tokenu. Żywa tura z 0.44.0 i tak dostawała od Alibaby HTTP 403 (status unverified_live). Dlatego wpis stoi wyłączony konstrukcyjnie (access paid + disabledReason, wzór muse-ember z 0.40.0), jest zdjęty z CHAT_CHAIN, CHAT_MODELS, tabel ról, fortecy egress i puli llmOptimizer — CORE go nie woła. Role powyżej to zapis historycznego przydziału, nie aktywna trasa. Przywrócenie wyłącznie po ponownej weryfikacji: wiersz Free Quota ze Stop-on-Exhaust ENABLED w konsoli Model Studio. Polityka treningu no_train bez zmian (regulamin Model Studio §4.48).',
+  },
+  {
+    key: 'qwen3.8-flash@qwen',
+    family: 'qwen3',
+    provider: 'qwen',
+    model: 'qwen3.8-flash',
+    roles: ['chat_fast', 'chat_quality', 'mission'],
+    license: 'Alibaba Model Studio Terms',
+    requiresSecret: 'DASHSCOPE_API_KEY',
+    access: 'paid',
+    disabledReason:
+      'Brak zweryfikowanej puli Free Quota (weryfikacja konsoli Model Studio 2026-12-22: brak wiersza Free Quota, brak włączonego Stop-on-Exhaust) — trasa wstrzymana do ponownej weryfikacji puli; zasada darmowych API (właściciel 2026-12-16).',
+    contextTokens: 1_000_000,
+    costUsdPer1M: { in: 0.15, out: 0.47 },
+    reserve: true,
+    notes:
+      'WPIS HISTORYCZNY — TRASA WSTRZYMANA (democja 2026-12-22, przyrost 0.47.0): lekka trasa DashScope z przyrostu 2026-12-21 (model tur lekkich CHAT_LIGHT_MODELS.qwen i ogon tabel chat_fast; cena katalogowa $0,15/$0,47 za 1M, kontekst do 1M). Ten sam powód wyłączenia co wpis Max: w zweryfikowanym odczycie Free Quota z 2026-12-22 model nie ma wiersza puli („No data found"), więc jego darmowość nie jest zweryfikowana i CORE nie woła go jako darmowego. Zdjęty z CHAT_CHAIN, CHAT_LIGHT_MODELS, tabel ról, fortecy egress i puli llmOptimizer; role powyżej to zapis historyczny. Przywrócenie wyłącznie po ponownej weryfikacji puli ze Stop-on-Exhaust ENABLED.',
+  },
+  {
+    key: 'qwen3-asr-flash@qwen',
+    family: 'qwen-asr',
+    provider: 'qwen',
+    model: 'qwen3-asr-flash',
+    roles: ['speech_to_text'],
+    license: 'Alibaba Model Studio Terms',
+    requiresSecret: 'DASHSCOPE_API_KEY',
+    access: 'free',
+    contextTokens: null,
+    costUsdPer1M: null,
+    reserve: true,
+    notes:
+      'STT Z POLSKIM (przyrost 2026-12-21) — REZERWA: Qwen3-ASR-Flash, model rozpoznawania mowy Model Studio; oficjalna lista języków API (dokumentacja Qwen-ASR, odczyt 2026-12-21) zawiera polski (pl) wśród 30 języków, cena API ok. $0,00009/s (~$0,32/h), z darmową pulą próbną regionu Singapur. Dlaczego rezerwa, a nie aktywna trasa: kanał wykonawczy NIE jest zgodny z kształtem dzisiejszych adapterów STT w src/voice.ts / src/egress.ts — Qwen-ASR woła się protokołem DashScope multimodal-generation (treść input_audio) albo compatible-mode o innym kształcie niż multipart Groq i JSON Google, więc wymaga OSOBNEGO adaptera wykonawczego (TODO w PROGRESS, przyrost 2026-12-21). Do czasu adaptera wpis jest wiedzą routingu i ogonem tabeli speech_to_text — transkrypcje nadal niosą Whisper (Groq/Workers AI), a wpis niczego nie udaje. Polityka treningu no_train jak cała trasa Model Studio.',
+  },
+  // ============================================================
+  // Zweryfikowane darmowe modele Alibaby (przyrost 0.47.0,
+  // 2026-12-22, decyzja właściciela: „Podłącz do CORE tylko
+  // zweryfikowane darmowe modele Alibaby"). Kryterium wejścia
+  // jest TWARDE i dowodowe: wpis musiał mieć w ZWERYFIKOWANYM
+  // (drugim, potwierdzonym) odczycie strony Free Quota konsoli
+  // Model Studio Intl (Singapur, 2026-12-22) własny wiersz puli
+  // ze Stop-on-Exhaust ENABLED. Tylko 14 modeli ten odczyt
+  // pokazał; z nich nazwane wprost w raporcie są wpisy poniżej.
+  // Pozostałe identyfikatory rodziny qwen-audio-3.1 NIE zostały
+  // w raporcie nazwane wprost — rejestr ich NIE zgaduje; wejdą
+  // dopiero po dokładnym odczycie nazw z konsoli (nota w
+  // docs/MODEL_COLLECTIVE.md rozdział 19 i w PROGRESS).
+  // Wszystkie wpisy poniżej to REZERWA WYKONAWCZA: forteca
+  // egress nie ma dziś ani kształtu embeddings, ani protokołu
+  // DashScope multimodal-generation (obraz / audio / realtime),
+  // więc żaden z nich nie ma trasy wykonawczej, kapy puli
+  // llmOptimizer ani wywołań — dokładnie jak Qwen3-ASR-Flash
+  // w 0.44.0 i wpisy HF w 0.36.0. Adapter = osobny przyrost.
+  // ============================================================
+  {
+    key: 'qwen3.7-text-embedding@qwen',
+    family: 'qwen3',
+    provider: 'qwen',
+    model: 'qwen3.7-text-embedding',
+    roles: ['embed'],
+    license: 'Alibaba Model Studio Terms',
+    requiresSecret: 'DASHSCOPE_API_KEY',
+    access: 'free',
+    freeVerifiedAt: '2026-12-22',
+    contextTokens: null,
+    costUsdPer1M: null,
+    reserve: true,
+    notes:
+      'ZWERYFIKOWANY DARMOWY EMBEDDING (przyrost 0.47.0): wiersz Free Quota ze Stop-on-Exhaust ENABLED w zweryfikowanym odczycie konsoli Model Studio z 2026-12-22 (pula embeddingów raportowana na 100 mln tokenów do 2027-03-21 — liczba z pierwszego odczytu, w rejestrze zapisana jako kontekst, nie jako kapa). REZERWA WYKONAWCZA: compatible-mode ma kształt /embeddings, ale forteca egress (src/egress.ts) nie ma dziś ŻADNEGO wywołania embeddings — zna tylko chat completions, binding Workers AI i kształty głosowe — więc wpis nie ma trasy wykonawczej ani kapy puli i niczego nie udaje; adapter embeddings to osobny przyrost. Docelowo: kanał pamięci CORE i wyszukiwanie LENS na trasie no_train. Polityka treningu no_train jak cała trasa Model Studio; sekret DASHSCOPE_API_KEY (klucz workspace, Singapur).',
+  },
+  {
+    key: 'wan2.7-image-pro@qwen',
+    family: 'wan',
+    provider: 'qwen',
+    model: 'wan2.7-image-pro',
+    roles: ['image_generation'],
+    license: 'Alibaba Model Studio Terms',
+    requiresSecret: 'DASHSCOPE_API_KEY',
+    access: 'free',
+    freeVerifiedAt: '2026-12-22',
+    contextTokens: null,
+    costUsdPer1M: null,
+    reserve: true,
+    notes:
+      'ZWERYFIKOWANE DARMOWE GENEROWANIE OBRAZU — szczebel Pro (przyrost 0.47.0): wiersz Free Quota ze Stop-on-Exhaust ENABLED w zweryfikowanym odczycie konsoli Model Studio z 2026-12-22. REZERWA WYKONAWCZA: generowanie obrazu Wan idzie natywnym protokołem DashScope (multimodal-generation), który nie mieści się w żadnym istniejącym kształcie adaptera egress (chat / binding / głos) — wpis nie ma trasy wykonawczej ani kapy puli i niczego nie udaje; adapter obrazu to osobny przyrost. Polityka treningu no_train; sekret DASHSCOPE_API_KEY.',
+  },
+  {
+    key: 'wan2.7-image@qwen',
+    family: 'wan',
+    provider: 'qwen',
+    model: 'wan2.7-image',
+    roles: ['image_generation'],
+    license: 'Alibaba Model Studio Terms',
+    requiresSecret: 'DASHSCOPE_API_KEY',
+    access: 'free',
+    freeVerifiedAt: '2026-12-22',
+    contextTokens: null,
+    costUsdPer1M: null,
+    reserve: true,
+    notes:
+      'ZWERYFIKOWANE DARMOWE GENEROWANIE OBRAZU — szczebel podstawowy (przyrost 0.47.0): wiersz Free Quota ze Stop-on-Exhaust ENABLED w zweryfikowanym odczycie konsoli Model Studio z 2026-12-22. REZERWA WYKONAWCZA jak wpis Pro powyżej: natywny protokół DashScope poza istniejącymi kształtami adapterów, brak trasy wykonawczej i kapy puli do czasu osobnego przyrostu adaptera. Polityka treningu no_train; sekret DASHSCOPE_API_KEY.',
+  },
+  {
+    key: 'qwen-audio-3.1-tts-next@qwen',
+    family: 'qwen-audio',
+    provider: 'qwen',
+    model: 'qwen-audio-3.1-tts-next',
+    roles: ['text_to_speech'],
+    license: 'Alibaba Model Studio Terms',
+    requiresSecret: 'DASHSCOPE_API_KEY',
+    access: 'free',
+    freeVerifiedAt: '2026-12-22',
+    contextTokens: null,
+    costUsdPer1M: null,
+    reserve: true,
+    notes:
+      'ZWERYFIKOWANY DARMOWY TTS (przyrost 0.47.0): model syntezy mowy rodziny qwen-audio-3.1 nazwany wprost w raporcie weryfikacji; wiersz Free Quota ze Stop-on-Exhaust ENABLED w odczycie konsoli z 2026-12-22. REZERWA WYKONAWCZA: synteza DashScope wymaga protokołu multimodal-generation o innym kształcie niż dzisiejsze kanały TTS w src/voice.ts (Google JSON, NVIDIA NVCF) — wpis nie ma trasy wykonawczej ani kapy puli; głos CORE/HALO nadal niosą sprawdzone kanały, a wpis niczego nie udaje. UWAGA JĘZYKOWA: polski TTS Alibaby NIE jest zweryfikowany (ocena z 2026-12-21: CosyVoice/Qwen-TTS bez polskiego) — wpis jest rezerwą technologiczną, nie obietnicą polskiego głosu. Polityka treningu no_train; sekret DASHSCOPE_API_KEY.',
+  },
+  {
+    key: 'fun-asr-flash-2026-06-15@qwen',
+    family: 'qwen-asr',
+    provider: 'qwen',
+    model: 'fun-asr-flash-2026-06-15',
+    roles: ['speech_to_text'],
+    license: 'Alibaba Model Studio Terms',
+    requiresSecret: 'DASHSCOPE_API_KEY',
+    access: 'free',
+    freeVerifiedAt: '2026-12-22',
+    contextTokens: null,
+    costUsdPer1M: null,
+    reserve: true,
+    notes:
+      'ZWERYFIKOWANE DARMOWE STT (przyrost 0.47.0): identyfikator z datą nazwany wprost w raporcie weryfikacji; wiersz Free Quota ze Stop-on-Exhaust ENABLED w odczycie konsoli Model Studio z 2026-12-22. REZERWA WYKONAWCZA: kanał ASR DashScope (multimodal-generation / input_audio) nie mieści się w dzisiejszych adapterach STT (multipart Groq, JSON Google) — wpis stoi w ogonie tabeli speech_to_text za rezerwą Qwen3-ASR-Flash, bez trasy wykonawczej i kapy puli; transkrypcje nadal niosą Whisper (Groq/Workers AI). Polityka treningu no_train; sekret DASHSCOPE_API_KEY.',
+  },
+  {
+    key: 'qwen-audio-3.1-realtime-plus@qwen',
+    family: 'qwen-audio',
+    provider: 'qwen',
+    model: 'qwen-audio-3.1-realtime-plus',
+    roles: ['realtime_voice'],
+    license: 'Alibaba Model Studio Terms',
+    requiresSecret: 'DASHSCOPE_API_KEY',
+    access: 'free',
+    freeVerifiedAt: '2026-12-22',
+    contextTokens: null,
+    costUsdPer1M: null,
+    reserve: true,
+    notes:
+      'ZWERYFIKOWANY DARMOWY REALTIME (przyrost 0.47.0): model rozmowy głosowej w czasie rzeczywistym rodziny qwen-audio-3.1 nazwany wprost w raporcie weryfikacji; wiersz Free Quota ze Stop-on-Exhaust ENABLED w odczycie konsoli z 2026-12-22. REZERWA: taksonomia kolektywu nie miała dotąd roli realtime — wpis niesie nową rolę realtime_voice jako rezerwę z tą notą; kanał realtime (sesja WebSocket DashScope) to zupełnie nowy protokół poza fortecą egress, więc brak trasy wykonawczej i kapy puli do osobnego przyrostu. Docelowo kandydat na tor rozmów głosowych CORE/HALO po weryfikacji polskiego. Polityka treningu no_train; sekret DASHSCOPE_API_KEY.',
+  },
 ];
 
 const ENTRY_BY_KEY = new Map(MODEL_COLLECTIVE.map((e) => [e.key, e]));
@@ -1515,6 +1720,9 @@ export function familyOfModel(provider: string, model: string): ModelFamily | nu
   // does not carry (e.g. a legacy tier model): the id prefixes are
   // the providers' own naming, not a guess about capability.
   const id = model.toLowerCase();
+  if (id.includes('qwen-audio')) return 'qwen-audio';
+  if (id.includes('fun-asr')) return 'qwen-asr';
+  if (id.includes('wan')) return 'wan';
   if (id.includes('qwen') || id.includes('qwq')) return 'qwen3';
   if (id.includes('gpt-oss')) return 'gpt-oss';
   if (id.includes('deepseek')) return 'deepseek';
@@ -1561,6 +1769,10 @@ export const ROLE_TABLE: Record<ModelTaskType, readonly string[]> = {
   // wymusza to w planModelRoute; kolejność poniżej stawia
   // Nemotrona przed producentami Qwen/gpt-oss, a gpt-oss przed
   // producentami NVIDIA). Podłoga Workers AI zamyka każdą listę.
+  // Democja 2026-12-22 (0.47.0): qwen3.8-flash@qwen i
+  // qwen3.8-max@qwen ZDJĘTE z tabel czatu — brak zweryfikowanej
+  // puli Free Quota (patrz noty wpisów); żadna aktywna tabela nie
+  // prowadzi niezweryfikowanego modelu Alibaby.
   chat_fast: ['gpt-oss-120b@groq', 'qwen3.8-27b@groq', 'gpt-oss-20b@groq', 'gemini-3.8-flash@gemini', BASE_MODEL_KEY, 'gpt-oss-120b@workers-ai', 'glm-4.7-flash@workers-ai', 'gemma-4-26b-a4b@workers-ai', 'gemma-4-31b@openrouter'],
   chat_quality: ['qwen3.8-27b@groq', 'nemotron-3-ultra@nvidia', 'gpt-oss-120b@groq', 'gemini-3.8-flash@gemini', 'qwen3-32b@openrouter', 'gpt-oss-120b@workers-ai', BASE_MODEL_KEY, 'glm-5.3@openrouter'],
   mission: ['qwen3.8-27b@groq', 'nemotron-3-ultra@nvidia', BASE_MODEL_KEY, 'gpt-oss-120b@groq', 'llama-3.3-70b@workers-ai', 'gpt-oss-120b@workers-ai', 'qwen3-235b@openrouter', 'deepseek-r1@openrouter', 'glm-4.5-air@openrouter'],
@@ -1577,7 +1789,11 @@ export const ROLE_TABLE: Record<ModelTaskType, readonly string[]> = {
   // biblioteczne (pobranie wag, liczenie w bezpiecznym kanale),
   // dlatego stoją ZA kanałami, które już liczą, i nigdy nie
   // prowadzą tabeli.
-  embed: ['qwen3-embedding@workers-ai', 'bge-m3@workers-ai', 'nemotron-3.5-embed-1b@nvidia', 'nemotron-3.5-embed-8b@nvidia', 'arctic-embed-l@nvidia', 'mmlw-retrieval-roberta-large@huggingface', 'mmlw-retrieval-e5-large@huggingface', 'polish-reranker-bge-v2@huggingface'],
+  // Ogon embed (przyrost 0.47.0): zweryfikowany darmowy
+  // embedding Alibaby jako REZERWA za biblioteką HF — kanałami,
+  // które dziś nie liczą; forteca egress nie ma kształtu
+  // embeddings, więc wpis niczego nie prowadzi (patrz nota).
+  embed: ['qwen3-embedding@workers-ai', 'bge-m3@workers-ai', 'nemotron-3.5-embed-1b@nvidia', 'nemotron-3.5-embed-8b@nvidia', 'arctic-embed-l@nvidia', 'mmlw-retrieval-roberta-large@huggingface', 'mmlw-retrieval-e5-large@huggingface', 'polish-reranker-bge-v2@huggingface', 'qwen3.7-text-embedding@qwen'],
   translate: ['riva-translate-4b@nvidia', 'qwen3.8-27b@groq', BASE_MODEL_KEY],
   // Ogon safety (przyrost HF 2026-12-18): Bielik Guard jako
   // kandydat antyfrauda LENS — rezerwa biblioteczna za
@@ -1586,9 +1802,24 @@ export const ROLE_TABLE: Record<ModelTaskType, readonly string[]> = {
   pii_scan: ['gliner2-pii@nvidia', 'llama-prompt-guard-2-86m@groq'],
   vision: ['cosmos-reason2@nvidia', 'nemotron-super-vl@nvidia', 'llama-4-scout@workers-ai', 'llama-3.2-11b-vision@workers-ai'],
   documents: ['nemotron-super-vl@nvidia', 'embed-qa-4@nvidia', 'nv-embedqa-mistral-7b@nvidia', 'nemoretriever-vlm@nvidia'],
-  speech_to_text: ['whisper-large-v3-turbo@groq', 'whisper-large-v3@groq', 'whisper-large-v3-turbo@workers-ai'],
-  text_to_speech: ['orpheus-v1-english@groq', 'orpheus-arabic-saudi@groq'],
+  // Ogon speech_to_text (przyrost Qwen 2026-12-21): Qwen3-ASR-Flash
+  // jako rezerwa z polskim — stoi za kanałami Whisper, które dziś
+  // realnie transkrybują; adapter wykonawczy DashScope to osobny
+  // przyrost (patrz nota wpisu w rejestrze).
+  // Drugi ogon STT (przyrost 0.47.0): fun-asr-flash jako
+  // zweryfikowana darmowa rezerwa za Qwen3-ASR-Flash.
+  speech_to_text: ['whisper-large-v3-turbo@groq', 'whisper-large-v3@groq', 'whisper-large-v3-turbo@workers-ai', 'qwen3-asr-flash@qwen', 'fun-asr-flash-2026-06-15@qwen'],
+  // Ogon TTS (przyrost 0.47.0): zweryfikowany darmowy TTS
+  // Alibaby jako rezerwa — polski niezweryfikowany, głos nadal
+  // niosą kanały Orpheus/Google (patrz nota wpisu).
+  text_to_speech: ['orpheus-v1-english@groq', 'orpheus-arabic-saudi@groq', 'qwen-audio-3.1-tts-next@qwen'],
   video_check: ['ai-synthetic-video-detector@nvidia', 'cosmos-reason2@nvidia'],
+  // Nowe tabele rezerwowe (przyrost 0.47.0): generowanie obrazu
+  // Wan i głos realtime Alibaby — wyłącznie wpisy zweryfikowane
+  // jako darmowe, wszystkie rezerwowe (brak adaptera wykonawczego
+  // w fortecy egress), więc tabele są wiedzą routingu, nie trasą.
+  image_generation: ['wan2.7-image-pro@qwen', 'wan2.7-image@qwen'],
+  realtime_voice: ['qwen-audio-3.1-realtime-plus@qwen'],
 };
 
 // ------------------------------------------------------------ configuration
@@ -1606,6 +1837,7 @@ export function entryConfigured(env: Env, entry: CollectiveModelEntry): boolean 
   if (entry.requiresSecret === 'OPENROUTER_API_KEY') return Boolean(env.OPENROUTER_API_KEY);
   if (entry.requiresSecret === 'NVIDIA_API_KEY') return Boolean(env.NVIDIA_API_KEY);
   if (entry.requiresSecret === 'HF_TOKEN') return Boolean(env.HF_TOKEN);
+  if (entry.requiresSecret === 'DASHSCOPE_API_KEY') return Boolean(env.DASHSCOPE_API_KEY);
   return false;
 }
 

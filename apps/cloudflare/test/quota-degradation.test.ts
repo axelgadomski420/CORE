@@ -170,17 +170,20 @@ describe('daily free budget (rachunek z kap strażnika)', () => {
     const byScenario = Object.fromEntries(budget.totals.map((t) => [t.scenario, t]));
     // Provider ceilings: groq 30 RPM -> 43 200; nvidia 40 RPM ->
     // 57 600; gemini 1000 RPD; openrouter 50 RPD; mistral 30 RPM
-    // -> 43 200. Sum without the floor: 145 050.
-    expect(byScenario['mid']!.requests - 228).toBe(145_050);
+    // -> 43 200; qwen 60 RPM -> 86 400 (przyrost Qwen 2026-12-21;
+    // sufit zapytaniowy strażnika — wiążącym limitem Qwen jest
+    // pula tokenów grantu, liczona w puli llm, nie tutaj).
+    // Sum without the floor: 231 450.
+    expect(byScenario['mid']!.requests - 228).toBe(231_450);
     // Floor at mid (2000 in / 1000 out): (2000*5100 + 1000*33500)
     // / 1e6 = 43.7 neurons per request -> floor(10000/43.7) = 228.
-    expect(byScenario['mid']!.requests).toBe(145_278);
-    expect(byScenario['mid']!.tokens).toBe(145_278 * 3000);
+    expect(byScenario['mid']!.requests).toBe(231_678);
+    expect(byScenario['mid']!.tokens).toBe(231_678 * 3000);
     // Floor at low: 17.48 neurons -> 572; at high: 126 -> 79.
-    expect(byScenario['low']!.requests).toBe(145_622);
-    expect(byScenario['low']!.tokens).toBe(145_622 * 1200);
-    expect(byScenario['high']!.requests).toBe(145_129);
-    expect(byScenario['high']!.tokens).toBe(145_129 * 8000);
+    expect(byScenario['low']!.requests).toBe(232_022);
+    expect(byScenario['low']!.tokens).toBe(232_022 * 1200);
+    expect(byScenario['high']!.requests).toBe(231_529);
+    expect(byScenario['high']!.tokens).toBe(231_529 * 8000);
     // Nothing recorded yet in this DB: the report says so instead
     // of inventing an average.
     expect(budget.measured_avg_input_tokens_per_call).toBeNull();
@@ -327,6 +330,9 @@ describe('workflow wyczerpania — czat', () => {
     expect(result.brain_mode).toBe('rules_only');
     expect(result.quota_degraded).toBe(true);
     expect(result.text).toContain('trybie regułowym');
+    // Sześć prób od democji Qwen 2026-12-22 (0.47.0): łańcuch
+    // czatu liczy sześciu dostawców — slot DashScope zdjęty, bo
+    // modele czatu Qwen nie mają zweryfikowanej puli Free Quota.
     expect(result.attempts).toHaveLength(6);
     expect(result.attempts.every((a) => a.status === 'failed')).toBe(true);
     // Zero paid calls, in events and in the daily rollup alike.

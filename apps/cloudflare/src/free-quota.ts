@@ -64,6 +64,18 @@ export const FREE_QUOTA_LIMITS: Record<string, FreeQuotaLimits> = {
   gemini: { rpm: 15, rpd: 1000, minIntervalMs: 0, dayTz: 'America/Los_Angeles' },
   openrouter: { rpm: 20, rpd: 50, minIntervalMs: 0, dayTz: 'UTC' },
   mistral: { rpm: 30, rpd: null, minIntervalMs: 0, dayTz: 'UTC' },
+  // qwen (Alibaba Model Studio / DashScope): the row SURVIVES
+  // the 0.47.0 demotion (2026-12-22) as a provider-level minute
+  // seatbelt ONLY. The Qwen CHAT route it originally guarded is
+  // gone (no verified Free Quota row for the chat models — see
+  // src/egress.ts QWEN_CHAT_MODELS), and the verified Alibaba
+  // entries of 0.47.0 are executive reserve with no egress
+  // shape, so today this row meters nothing and exists so the
+  // provider stays inside the guard's accounting/status
+  // surface for the future DashScope adapter increment. It is
+  // NOT a usage cap for the reserve entries — a cap without
+  // calls would pretend consumption that does not exist.
+  qwen: { rpm: 60, rpd: null, minIntervalMs: 0, dayTz: 'UTC' },
 };
 
 /** Per-MODEL free caps, keyed `provider/model`, for models whose

@@ -908,7 +908,7 @@ export interface ChatMessage {
 interface ChatDestination {
   providerId: string;
   baseUrl: string;
-  credential: 'GROQ_API_KEY' | 'MISTRAL_API_KEY' | 'GEMINI_API_KEY' | 'OPENROUTER_API_KEY' | 'NVIDIA_API_KEY';
+  credential: 'GROQ_API_KEY' | 'MISTRAL_API_KEY' | 'GEMINI_API_KEY' | 'OPENROUTER_API_KEY' | 'NVIDIA_API_KEY' | 'DASHSCOPE_API_KEY';
   models: readonly string[];
 }
 
@@ -1001,6 +1001,25 @@ export const NVIDIA_CHAT_MODELS: readonly string[] = [
   'perplexity-ai/pplx-decider-v1.3',
 ];
 export const GROQ_STT_MODELS: readonly string[] = ['whisper-large-v3-turbo', 'whisper-large-v3'];
+/** Alibaba Model Studio / DashScope chat models — EMPTY since
+ * the 0.47.0 demotion (2026-12-22). The 2026-12-21 increment
+ * registered qwen3.8-max / qwen3.8-flash here on the strength of
+ * Alibaba's documented new-account grant (1M tokens per model,
+ * Singapore), but the VERIFIED Free Quota read of the owner's
+ * console on 2026-12-22 shows no quota row for any Qwen chat
+ * model („No data found") — there is no row on which
+ * Stop-on-Exhaust could be enabled, so a call could be billed
+ * pay-as-you-go from the first token, and the one live turn
+ * observed (0.44.0) was refused by Alibaba with HTTP 403
+ * anyway. Owner decision 2026-12-22: only verified-free
+ * Alibaba models enter CORE. The chat destination below is
+ * therefore REMOVED (resolveChatDestination('qwen') === null)
+ * and this list stays empty as the executable record of the
+ * demotion; the registry's verified Alibaba entries (embedding,
+ * Wan image, qwen-audio TTS/realtime, fun-asr) are executive
+ * reserve without an egress shape yet. Restoration requires a
+ * re-verified Free Quota row with Stop-on-Exhaust ENABLED. */
+export const QWEN_CHAT_MODELS: readonly string[] = [];
 
 export function resolveChatDestination(env: Env, providerId: string): ChatDestination | null {
   switch (providerId) {
@@ -1039,6 +1058,12 @@ export function resolveChatDestination(env: Env, providerId: string): ChatDestin
         credential: 'NVIDIA_API_KEY',
         models: NVIDIA_CHAT_MODELS,
       };
+    // 'qwen' REMOVED 2026-12-22 (0.47.0): no DashScope chat
+    // destination exists while the Qwen chat models carry no
+    // verified Free Quota row — the switch falls through to
+    // null and the gateway refuses the provider honestly
+    // (egress_destination_denied) instead of calling an
+    // unverified-free route. See QWEN_CHAT_MODELS above.
     default:
       return null;
   }

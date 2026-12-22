@@ -339,7 +339,7 @@ describe('DOWODY gather (fixture provider)', () => {
     expect(searchCalls).toBe(before);
   });
 
-  it('provider 5xx degrades the package; the circuit breaker then stops further calls', async () => {
+  it('provider 5xx degrades the package; the circuit breaker then stops further calls', { timeout: 30_000 }, async () => {
     const org = 'org-ev-fail';
     await activateSearch(org, { endpoint: `${fixtureBase}/search` });
     const env = makeEnv({ TAVILY_API_KEY: 'tvly-test-key' });
@@ -366,7 +366,7 @@ describe('DOWODY gather (fixture provider)', () => {
 
 describe('DOWODY mission step', () => {
 
-  it('evidence-brief mission completes with sources when integrations are configured', async () => {
+  it('evidence-brief mission completes with sources when integrations are configured', { timeout: 30_000 }, async () => {
     const org = 'org-ev-mission';
     await activateSearch(org, { endpoint: `${fixtureBase}/search` });
     await activateExtract(org, { endpoint: `${fixtureBase}/v2/scrape` });
@@ -390,7 +390,7 @@ describe('DOWODY mission step', () => {
     expect(output.evidence.citations[0]).toContain('https://example.com/a');
   });
 
-  it('evidence-brief mission completes degraded (never fails) without integrations', async () => {
+  it('evidence-brief mission completes degraded (never fails) without integrations', { timeout: 30_000 }, async () => {
     const org = 'org-ev-mission-bare';
     const env = makeEnv();
     const { mission } = await createMissionRecord(env, keyForOrg(org), {

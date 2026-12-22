@@ -1007,3 +1007,256 @@ Zasady bez zmian: tylko darmowe trasy (każdy identyfikator
 OpenRouter kończy się na `:free`, wymuszone w egress), zapora
 may_train/unknown bez zmian (OpenRouter = unknown: bez danych
 klientów i osób), hard stop puli Workers AI bez zmian.
+
+## 18. Przyrost Qwen 2026-12-21 (0.44.0-qwen-dashscope): Alibaba Model Studio / DashScope jako dostawca kolektywu
+
+Polecenie właściciela 2026-12-21: „Dodasz qwen do core
+i wyciągnij api". Rodzina podstawowa kolektywu (Qwen) miała
+dotąd wyłącznie trasy z drugiej ręki (podłoga Workers AI,
+Groq, OpenRouter, NVIDIA Trial); ten przyrost dokłada trasę
+FIRST-PARTY: te same wagi prosto od Alibaby, przez
+OpenAI-compatible endpoint Model Studio regionu
+międzynarodowego (Singapur).
+
+### 18.1 Weryfikacja w dokumentacji Alibaba Model Studio (odczyt 2026-12-21)
+
+Źródła prawdy: dokumentacja Model Studio (sekcja API
+reference → Text generation, strona „Alibaba Cloud Model
+Studio compatibility with OpenAI interfaces"), oficjalny
+cennik regionu Singapur, dokumentacja Qwen-ASR oraz
+regulaminy (International Product Terms, Model Studio
+Service Agreement, polityka prywatności i retencji).
+
+- Endpoint compatible-mode:
+  `https://dashscope-intl.aliyuncs.com/compatible-mode/v1`
+  (POST `/chat/completions`, nagłówek `Authorization: Bearer
+  <klucz>`). Konta zakładane po 2026-11-07 mogą dostać domenę
+  dedykowaną workspace
+  (`{WorkspaceId}.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1`);
+  domena `dashscope-intl` pozostaje obsługiwana — CORE trzyma
+  ją jako domyślną, a `DASHSCOPE_BASE_URL` pozwala ją podmienić
+  bez zmiany kodu.
+- Klucze są REGIONALNE: klucz z konsoli singapurskiej działa
+  tylko na endpoincie singapurskim (niezgodność region/plan
+  kończy się błędem 401). Format klucza standardowego:
+  `sk-...` (klucze `sk-sp-...` to osobny produkt Coding Plan —
+  nie ta trasa).
+- Modele bieżące: flagowiec **Qwen3.8 Max** (`qwen3.8-max`;
+  cennik $2,00/$6,00 za 1M tokenów; progi cenowe do 1M tokenów
+  kontekstu) i szczebel **Qwen3.8 Flash** (`qwen3.8-flash`;
+  $0,15/$0,47 za 1M). Starsze identyfikatory (`qwen-max`,
+  `qwen-plus`, `qwen-flash`) wypadły z grantów free dla nowych
+  kont przy zmianie listy z 2026-10-29 — rejestr ich świadomie
+  NIE zawiera.
+- Free tier: nowe konto Model Studio (Singapur) dostaje
+  **1 000 000 tokenów NA MODEL** (wejście + wyjście łącznie),
+  ważne **90 dni** od aktywacji Model Studio, tylko wywołania
+  real-time; grant się nie odnawia. Po wyczerpaniu grantu
+  Alibaba nalicza pay-as-you-go, JEŚLI konto ma metodę
+  płatności — inaczej niż Groq (samo 429). Stąd warunek
+  klasyfikacji free w rejestrze: konto właściciela zostaje
+  BEZ metody płatności, a kapy CORE są drugą warstwą.
+- **Qwen3-ASR-Flash** (`qwen3-asr-flash`): polski (`pl`) jest
+  na oficjalnej liście języków API; cena ok. $0,00009/s
+  (~$0,32/h); darmowa pula próbna w Singapurze. Wagi linii
+  Qwen3-ASR są otwarte (Apache 2.0), ale wariant Flash to
+  usługa API (proprietary) — wpis niesie licencję warunków
+  Model Studio.
+- Polityka treningu: Product Terms §4.48 — Alibaba „will not
+  use your Member Content to develop or improve the models on
+  Model Studio, unless you separately provide your consent";
+  notice prywatności: „will never use your data for model
+  training". Klasa zapory: **no_train** (jak Groq). Zastrzeżenia
+  odnotowane w rejestrze: retencja promptów/odpowiedzi do
+  30 dni domyślnie (retencja ≠ trening; Zero Data Retention
+  to opcja per workspace) oraz to, że modele stron trzecich
+  sprzedawane przez Model Studio mają warunki swoich
+  dostawców — dlatego pod dostawcą `qwen` rejestr zawiera
+  WYŁĄCZNIE własne modele Alibaby.
+
+### 18.2 Kształt okablowania (te same wzorce co reszta kolektywu)
+
+- `src/providers.ts`: sekret `DASHSCOPE_API_KEY` + override
+  `DASHSCOPE_BASE_URL` (korzeń compatible-mode, jak odpowiedniki
+  Groq/OpenRouter).
+- `src/egress.ts`: trasa `qwen` w fortecy — domyślny host
+  `dashscope-intl.aliyuncs.com/compatible-mode`, poświadczenie
+  `DASHSCOPE_API_KEY`, biała lista `QWEN_CHAT_MODELS =
+  [qwen3.8-max, qwen3.8-flash]`; ruch idzie wspólną ścieżką
+  OpenAI-shaped (`callChatCompletion`), żaden inny host nie
+  jest osiągalny pod tym poświadczeniem.
+- `src/model-collective.ts`: dostawca `qwen`, polityka
+  `no_train`, trzy wpisy (Max — chat_quality/mission/verify/
+  code/agent_tools; Flash — chat_fast/chat_quality/mission;
+  ASR-Flash — speech_to_text, REZERWA), ogony tabel ról
+  (Flash przed ostatnią deską chat_fast, Max przedostatni
+  w chat_quality, ASR zamyka speech_to_text; głowy tabel bez
+  zmian — testy je przypinają).
+- `src/core-models.ts`: slot `qwen` w łańcuchu czatu między
+  `nvidia` a `openrouter` — reguła właściciela z 2026-12-15
+  („OpenRouter ostatni") zostaje nietknięta; główny model
+  `qwen3.8-max`, lekki `qwen3.8-flash`; polityki startowe
+  płaszczyzny dopisują oba identyfikatory.
+- `src/free-quota.ts`: wiersz strażnika `qwen` (rpm 60 jako
+  pas minutowy; wiążący limit to pula tokenów).
+- `src/llm-optimizer.ts`: wiersze puli obu modeli z kapem
+  `dailyTokens: 11 000` (≈ 1M / 90 dni) i cenami katalogowymi
+  do wartościowania.
+- Status: wpisy raportują się w `/v1/core/status` jak reszta
+  kolektywu — bez klucza `unconfigured`, z kluczem
+  `unverified_live` (żywa odpowiedź niepotwierdzona do
+  pierwszego prawdziwego wywołania po wdrożeniu).
+
+### 18.3 ASR — świadomie tylko rejestr (TODO)
+
+Qwen3-ASR-Flash NIE dostał adaptera wykonawczego: jego kanał
+(natywny protokół DashScope `multimodal-generation` z treścią
+`input_audio`, ewentualnie compatible-mode o innym kształcie
+niż multipart Groq i JSON Google) nie mieści się w dzisiejszym
+kształcie adapterów STT w `src/voice.ts` / `src/egress.ts`
+bez nowego kodu wykonawczego. Wpis stoi więc jako rezerwa
+i wiedza routingu (ogon tabeli speech_to_text), a transkrypcje
+nadal niosą kanały Whisper. Adapter wykonawczy = osobny
+przyrost (TODO w PROGRESS.md).
+
+### 18.4 Bramka wdrożenia
+
+Przyrost jest **lokalny**: kod + testy + commit, BEZ deployu
+i bez pusha. Sekretu `DASHSCOPE_API_KEY` jeszcze nie ma —
+właściciel zakłada konto Alibaba Cloud International,
+aktywuje Model Studio w regionie Singapur, generuje klucz
+w konsoli Model Studio i wkleja go jako sekret Workera `core`
+w panelu Cloudflare (ta sama droga co klucz Google
+2026-12-21). Dopiero po wklejeniu: ship 0.44.0 i test dymny
+na produkcji (status `unverified_live` → żywa tura czatu
+przez `qwen3.8-max`).
+
+## 19. Przyrost 2026-12-22 (0.47.0-alibaba-zweryfikowane): tylko zweryfikowane darmowe modele Alibaby + democja czatu Qwen
+
+Decyzja właściciela z 2026-12-22 09:46 (czat boczny): „Podłącz do
+CORE tylko zweryfikowane darmowe modele Alibaby". Przyrost jest
+lokalny: bez deployu, bez pusha, bez żywych wywołań do Alibaby
+(weryfikacja live dopiero po deployu, osobną bramką w czacie
+głównym).
+
+### 19.1 Kryterium weryfikacji — dowód, nie deklaracja
+
+Weryfikacja strony Free Quota konsoli Model Studio Intl
+(Singapur) z 2026-12-22 miała dwa odczyty i to DRUGI,
+potwierdzony odczyt jest podstawą tego przyrostu:
+
+- Tylko **14 modeli** ma własny wiersz Free Quota ze
+  **Stop-on-Exhaust ENABLED** — tylko te pule są dowodowo
+  darmowe, bo po ich wyczerpaniu Alibaba przestaje odpowiadać,
+  zamiast rozliczać pay-as-you-go.
+- Modele tekstowe czatu — qwen3-max, qwen-plus, qwen-turbo,
+  qwen3.5-235b oraz obecne w kodzie od 0.44.0 qwen3.8-max
+  i qwen3.8-flash — w zweryfikowanym odczycie **nie mają
+  wiersza** (wyszukiwanie daje „No data found"; nie ma ich też
+  w zakładce wyczerpanych/wygasłych). Bez wiersza nie ma
+  Stop-on-Exhaust, więc wywołanie mogłoby pójść jako płatne od
+  pierwszego tokenu. Pierwszy odczyt, który je pokazywał, jest
+  więc niewiarygodny i nie może być podstawą klasyfikacji free.
+- Z 14 zweryfikowanych modeli raport nazywa wprost sześć
+  identyfikatorów (wpisy w §19.2). Pozostałe identyfikatory
+  rodziny qwen-audio-3.1 nie zostały nazwane wprost — rejestr
+  ich **nie zgaduje**; wejdą dopiero po dokładnym odczycie nazw
+  z konsoli. To jest jawny brak tego przyrostu, nie przeoczenie.
+
+### 19.2 Wpisy dodane (wszystkie: provider `qwen`, sekret DASHSCOPE_API_KEY, polityka no_train, `freeVerifiedAt: 2026-12-22`, REZERWA)
+
+| Wpis | Model | Rola | Dlaczego rezerwa |
+|---|---|---|---|
+| `qwen3.7-text-embedding@qwen` | qwen3.7-text-embedding | `embed` (ogon tabeli) | forteca egress nie ma żadnego wywołania embeddings — zna chat completions, binding Workers AI i kształty głosowe; adapter compatible-mode `/embeddings` to osobny przyrost |
+| `wan2.7-image-pro@qwen` | wan2.7-image-pro | `image_generation` (nowa tabela) | generowanie obrazu Wan idzie natywnym protokołem DashScope multimodal-generation, poza istniejącymi kształtami adapterów |
+| `wan2.7-image@qwen` | wan2.7-image | `image_generation` | jak wyżej |
+| `qwen-audio-3.1-tts-next@qwen` | qwen-audio-3.1-tts-next | `text_to_speech` (ogon tabeli) | synteza DashScope ma inny kształt niż kanały TTS w `src/voice.ts`; polski TTS Alibaby niezweryfikowany (ocena 2026-12-21: brak polskiego) — wpis nie jest obietnicą polskiego głosu |
+| `fun-asr-flash-2026-06-15@qwen` | fun-asr-flash-2026-06-15 | `speech_to_text` (ogon tabeli, za Qwen3-ASR-Flash) | kanał ASR DashScope (input_audio) nie mieści się w adapterach STT (multipart Groq, JSON Google) |
+| `qwen-audio-3.1-realtime-plus@qwen` | qwen-audio-3.1-realtime-plus | `realtime_voice` (nowa rola i tabela) | taksonomia nie miała roli realtime; kanał realtime (sesja WebSocket) to nowy protokół poza fortecą egress |
+
+Nowe rodziny wag w rejestrze: `wan` i `qwen-audio`
+(`familyOfModel` rozwiązuje je także z identyfikatora;
+`fun-asr-*` mapuje się na istniejącą rodzinę `qwen-asr`).
+
+Rezerwa znaczy tu dokładnie to, co przy Qwen3-ASR w 0.44.0
+i wpisach HF w 0.36.0: wpis jest wiedzą routingu ze statusem
+uczciwym (`unconfigured` bez sekretu, `unverified_live`
+z sekretem), **bez trasy wykonawczej i bez kapy puli
+llmOptimizer** — kapa bez wywołań udawałaby zużycie, którego
+nie ma (zasada §19.4). Żaden wpis nie jest nazywany live.
+
+### 19.3 Democja niezweryfikowanych modeli czatu Qwen
+
+`qwen3.8-max@qwen` i `qwen3.8-flash@qwen` (przyrost 2026-12-21)
+zostają w rejestrze jako wpisy historyczne, ale wyłączone
+konstrukcyjnie — wzór `muse-ember@openrouter` z 0.40.0:
+`access: 'paid'` z `disabledReason` nazywającym brak
+zweryfikowanej puli Free Quota z datą 2026-12-22, flaga
+`reserve`, role zachowane jako zapis historycznego przydziału.
+`entryConfigured` zwraca dla nich `false` nawet z obecnym
+sekretem, a status raportuje `disabled`.
+
+Zdjęte z aktywnych tras (CORE ich nie woła w żadnej formie):
+
+- `src/core-models.ts`: slot `'qwen'` usunięty z `ChatProviderId`
+  i `CHAT_CHAIN` (łańcuch: groq → mistral → gemini → workers-ai
+  → nvidia → openrouter; reguła „OpenRouter ostatni" z 2026-12-15
+  nietknięta), `CHAT_MODELS.qwen`, `CHAT_LIGHT_MODELS.qwen`,
+  adaptery HTTP i testowe, wiersze polityk czatu dla obu modeli.
+- `src/egress.ts`: destynacja czatu `'qwen'` usunięta
+  (`resolveChatDestination('qwen') === null` — forteca odrzuca
+  dostawcę uczciwie), `QWEN_CHAT_MODELS` puste jako wykonawczy
+  zapis democji.
+- `src/model-collective.ts`: oba klucze usunięte z tabel
+  `chat_fast` i `chat_quality`.
+- `src/llm-optimizer.ts`: usunięte kapy puli 11 000 tokenów/dobę
+  dla obu modeli (zakładały zweryfikowany grant 1M, którego
+  weryfikacja nie potwierdziła).
+
+Kontekst faktyczny: żywa tura z produkcji 0.44.0 i tak
+dostawała od Alibaby HTTP 403 (status `unverified_live`), więc
+democja nie zdejmuje żadnej działającej trasy — zdejmuje trasę
+niezweryfikowaną i niedziałającą. Groq i reszta drabiny bez
+zmian. Przywrócenie modeli czatu Qwen jest możliwe wyłącznie
+po ponownej weryfikacji: wiersz Free Quota ze Stop-on-Exhaust
+ENABLED w konsoli Model Studio, potem osobny przyrost.
+
+### 19.4 Strażnik puli po przyroście
+
+- Wiersz strażnika `qwen` w `src/free-quota.ts` (60 RPM) zostaje
+  jako pas bezpieczeństwa na poziomie dostawcy i powierzchnia
+  statusu dla przyszłego przyrostu adaptera DashScope; dziś nie
+  mierzy żadnych wywołań (żadna trasa Alibaby nie jest
+  wykonawcza), co komentarz w kodzie mówi wprost. Dzięki temu
+  sumy dziennego budżetu darmowego (`src/free-budget.ts`) nie
+  zmieniają się.
+- Kapy puli llmOptimizer istnieją wyłącznie dla wpisów
+  z wykonawczą trasą; rezerwy z §19.2 kapów nie mają.
+
+### 19.5 Sekret i endpoint po przyroście
+
+Sekret `DASHSCOPE_API_KEY` i zmienna `DASHSCOPE_BASE_URL`
+(endpoint workspace
+`https://ws-uj3e6o69qcdl520m.ap-southeast-1.maas.aliyuncs.com/compatible-mode`)
+zostają na Workerze bez zmian — zasilają status wpisów
+rejestru; żaden kod ich dziś nie używa do wywołania czatu.
+Konta Alibaby nadal NIE wolno podpinać metodą płatności
+(bez niej wyczerpana pula = stop, z nią = pay-as-you-go).
+
+### 19.6 Testy
+
+Nowy blok „Alibaba 0.47.0" w `test/model-collective.test.ts`
+(5 testów): zweryfikowane wpisy obecne z rolami/rodzinami/
+sekretem/no_train/datą weryfikacji i flagą rezerwy; ogony
+i nowe tabele ról; democja (disabled mimo sekretu, brak
+w tabelach, brak w CHAT_CHAIN/CHAT_MODELS/CHAT_LIGHT_MODELS);
+brak wpisów puli dla zdemotowanych i rezerw; brak destynacji
+czatu DashScope w fortecy. Blok Qwen z 0.44.0 przepisany na
+nowy stan. Zaktualizowane: `test/worker.test.ts` (lista
+dostawców statusu bez qwen; łańcuch bez slotu qwen; test
+„demotion 0.47.0" — przy 429 na wszystkich wcześniejszych
+dostawcach HTTP turę przejmuje OpenRouter, a fikstura DashScope
+nie notuje żadnego wywołania), `test/quota-degradation.test.ts`
+(scenariusz pełnego wyczerpania: 6 prób zamiast 7),
+`test/token-economy.test.ts` (rejestr lekkich modeli bez qwen),
+oczekiwania ogonów tabel embed/STT w skanie 0.39.0.

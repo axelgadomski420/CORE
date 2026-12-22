@@ -26,10 +26,11 @@ import {
   settleModelForecast,
   type CollectiveModelEntry,
 } from '../src/model-collective.js';
+import { QWEN_CHAT_MODELS, resolveChatDestination } from '../src/egress.js';
 import { recordModelFailure } from '../src/learning.js';
 import { poolEntry } from '../src/llm-optimizer.js';
 import { WORKERS_AI_MODELS, runModelStep, type ModelEnv } from '../src/models.js';
-import { WORKERS_AI_CHAT_MODEL } from '../src/core-models.js';
+import { CHAT_CHAIN, CHAT_LIGHT_MODELS, CHAT_MODELS, WORKERS_AI_CHAT_MODEL } from '../src/core-models.js';
 import type { Env } from '../src/providers.js';
 
 /**
@@ -173,7 +174,7 @@ describe('CF-26 registry', () => {
 
   it('every entry carries a clean commercial license and every role-table key exists', () => {
     for (const e of MODEL_COLLECTIVE) {
-      expect(['Apache 2.0', 'MIT', 'Modified MIT', 'NVIDIA Open Model License', 'Llama Community License', 'Gemma Terms', 'Google Gemini API Terms (free tier)', 'MiniMax Terms', 'StepFun Terms', 'Poolside Terms', 'Thinking Machines Terms', 'Perplexity Terms', 'BigCode OpenRAIL-M', 'Fastino Terms', 'Meta Muse Terms']).toContain(e.license);
+      expect(['Apache 2.0', 'MIT', 'Modified MIT', 'NVIDIA Open Model License', 'Llama Community License', 'Gemma Terms', 'Google Gemini API Terms (free tier)', 'MiniMax Terms', 'StepFun Terms', 'Poolside Terms', 'Thinking Machines Terms', 'Perplexity Terms', 'BigCode OpenRAIL-M', 'Fastino Terms', 'Meta Muse Terms', 'Alibaba Model Studio Terms']).toContain(e.license);
       if (e.base) expect(e.model.toLowerCase()).not.toContain('llama');
     }
     for (const keys of Object.values(ROLE_TABLE)) {
@@ -681,10 +682,13 @@ describe('Przyrost HF — polskie modele z Hugging Face (właściciel 2026-12-18
       expect(list).not.toContain('pllum-12b-chat@huggingface');
       expect(list).not.toContain('pllum-4b-chat@huggingface');
     }
-    expect(ROLE_TABLE.embed.slice(-3)).toEqual([
+    // Ogon embed od 0.47.0 zamyka zweryfikowana rezerwa Alibaby
+    // (qwen3.7-text-embedding) za biblioteką HF.
+    expect(ROLE_TABLE.embed.slice(-4)).toEqual([
       'mmlw-retrieval-roberta-large@huggingface',
       'mmlw-retrieval-e5-large@huggingface',
       'polish-reranker-bge-v2@huggingface',
+      'qwen3.7-text-embedding@qwen',
     ]);
     expect(ROLE_TABLE.safety[ROLE_TABLE.safety.length - 1]).toBe('bielik-guard-0.1b@huggingface');
   });
@@ -751,13 +755,21 @@ describe('Skan katalogów 2026-12-18 — nowe darmowe modele (0.39.0-skan-modeli
     expect(fast.indexOf('glm-4.7-flash@workers-ai')).toBeGreaterThan(fast.indexOf('gpt-oss-120b@workers-ai'));
     expect(fast.indexOf('gemma-4-26b-a4b@workers-ai')).toBeLessThan(fast.length - 1);
     expect(ROLE_TABLE.embed[1]).toBe('bge-m3@workers-ai');
-    expect(ROLE_TABLE.embed.slice(-3)).toEqual([
+    // Ogon embed od 0.47.0 zamyka zweryfikowana rezerwa Alibaby
+    // (qwen3.7-text-embedding) za biblioteką HF.
+    expect(ROLE_TABLE.embed.slice(-4)).toEqual([
       'mmlw-retrieval-roberta-large@huggingface',
       'mmlw-retrieval-e5-large@huggingface',
       'polish-reranker-bge-v2@huggingface',
+      'qwen3.7-text-embedding@qwen',
     ]);
     const stt = ROLE_TABLE.speech_to_text;
-    expect(stt[stt.length - 1]).toBe('whisper-large-v3-turbo@workers-ai');
+    // Whisper Turbo zamykał tabelę do przyrostu Qwen 2026-12-21;
+    // potem ogon przejęły rezerwy DashScope — Qwen3-ASR-Flash
+    // (0.44.0) i fun-asr-flash (0.47.0) — więc Whisper Turbo
+    // platformy stoi dziś na trzeciej pozycji od końca (blok
+    // „Dostawca Qwen" niżej przypina nowy koniec tabeli).
+    expect(stt[stt.length - 3]).toBe('whisper-large-v3-turbo@workers-ai');
   });
 
   it('GLM-5.3 na Workers AI stoi WYŁĄCZONY jako płatny (require_workers_paid + cennik per-token), z powodem i poza tabelami', () => {
@@ -852,5 +864,122 @@ describe('Korekta kap Groq po cięciu free tieru 14.12.2026 (AI-WYCZERPANIE §2.
       expect(entry?.dailyRequests, model).toBe(100);
       expect(entry?.dailyTokens, model).toBe(200_000);
     }
+  });
+});
+
+describe('Dostawca Qwen — Alibaba Model Studio / DashScope (przyrost 2026-12-21, korekta 0.47.0)', () => {
+  const qwenEntry = (key: string) => MODEL_COLLECTIVE.find((e) => e.key === key)!;
+
+  it('ASR z polskim z 0.44.0 zostaje rezerwą na jednym sekrecie DASHSCOPE_API_KEY', () => {
+    // ASR: rezerwa z rolą speech_to_text — adapter wykonawczy
+    // DashScope to osobny przyrost, wpis niczego nie udaje.
+    const asr = qwenEntry('qwen3-asr-flash@qwen');
+    expect(asr.provider).toBe('qwen');
+    expect(asr.model).toBe('qwen3-asr-flash');
+    expect(asr.requiresSecret).toBe('DASHSCOPE_API_KEY');
+    expect(asr.roles).toEqual(['speech_to_text']);
+    expect(asr.reserve).toBe(true);
+  });
+
+  it('polityka treningu Model Studio to no_train — zapora przepuszcza Qwen także dla klas poufnych', () => {
+    expect(PROVIDER_TRAINING_POLICY.qwen).toBe('no_train');
+    expect(trainingPolicyOf(qwenEntry('qwen3.7-text-embedding@qwen'))).toBe('no_train');
+    expect(firewallBlocks(qwenEntry('qwen3.7-text-embedding@qwen'), 'confidential')).toBe(false);
+    expect(firewallBlocks(qwenEntry('qwen3.7-text-embedding@qwen'), 'people')).toBe(false);
+  });
+
+  it('bez DASHSCOPE_API_KEY zweryfikowane wpisy są unconfigured; z sekretem tylko unverified_live', () => {
+    const bare = {} as Env;
+    const withKey = { DASHSCOPE_API_KEY: 'present-but-must-not-matter' } as unknown as Env;
+    for (const key of ['qwen3.7-text-embedding@qwen', 'qwen3-asr-flash@qwen']) {
+      expect(entryStatus(bare, qwenEntry(key)), key).toBe('unconfigured');
+      expect(entryStatus(withKey, qwenEntry(key)), key).toBe('unverified_live');
+    }
+    const status = modelCollectiveStatus(withKey);
+    expect(status.entries.find((x) => x.key === 'qwen3.7-text-embedding@qwen')!.training_policy).toBe('no_train');
+    expect(status.entries.find((x) => x.key === 'qwen3.7-text-embedding@qwen')!.status).toBe('unverified_live');
+  });
+});
+
+describe('Alibaba 0.47.0 — tylko zweryfikowane darmowe modele (decyzja właściciela 2026-12-22)', () => {
+  const qwenEntry = (key: string) => MODEL_COLLECTIVE.find((e) => e.key === key)!;
+  const VERIFIED: [string, string, string, string][] = [
+    // [klucz wpisu, model, rodzina, rola]
+    ['qwen3.7-text-embedding@qwen', 'qwen3.7-text-embedding', 'qwen3', 'embed'],
+    ['wan2.7-image-pro@qwen', 'wan2.7-image-pro', 'wan', 'image_generation'],
+    ['wan2.7-image@qwen', 'wan2.7-image', 'wan', 'image_generation'],
+    ['qwen-audio-3.1-tts-next@qwen', 'qwen-audio-3.1-tts-next', 'qwen-audio', 'text_to_speech'],
+    ['fun-asr-flash-2026-06-15@qwen', 'fun-asr-flash-2026-06-15', 'qwen-asr', 'speech_to_text'],
+    ['qwen-audio-3.1-realtime-plus@qwen', 'qwen-audio-3.1-realtime-plus', 'qwen-audio', 'realtime_voice'],
+  ];
+
+  it('rejestruje dokładnie nazwane zweryfikowane modele z rolami, sekretem, no_train i datą weryfikacji', () => {
+    for (const [key, model, family, role] of VERIFIED) {
+      const e = qwenEntry(key);
+      expect(e, key).toBeTruthy();
+      expect(e.provider, key).toBe('qwen');
+      expect(e.model, key).toBe(model);
+      expect(e.family, key).toBe(family);
+      expect(e.roles, key).toEqual([role]);
+      expect(e.requiresSecret, key).toBe('DASHSCOPE_API_KEY');
+      expect(e.access, key).toBe('free');
+      expect(e.freeVerifiedAt, key).toBe('2026-12-22');
+      expect(e.license, key).toBe('Alibaba Model Studio Terms');
+      expect(trainingPolicyOf(e), key).toBe('no_train');
+      // Wszystkie zweryfikowane wpisy to REZERWA wykonawcza:
+      // forteca egress nie ma kształtu embeddings ani protokołu
+      // DashScope multimodal — żaden wpis nie udaje trasy live.
+      expect(e.reserve, key).toBe(true);
+    }
+    // Rodziny nowych wpisów rozwiązują się także z identyfikatora.
+    expect(familyOfModel('qwen', 'wan2.7-image')).toBe('wan');
+    expect(familyOfModel('qwen', 'qwen-audio-3.1-tts-next')).toBe('qwen-audio');
+    expect(familyOfModel('qwen', 'fun-asr-flash-2026-06-15')).toBe('qwen-asr');
+  });
+
+  it('tabele ról: zweryfikowane wpisy stoją wyłącznie jako rezerwowe ogony / tabele rezerwowe', () => {
+    expect(ROLE_TABLE.embed[ROLE_TABLE.embed.length - 1]).toBe('qwen3.7-text-embedding@qwen');
+    expect(ROLE_TABLE.speech_to_text[ROLE_TABLE.speech_to_text.length - 1]).toBe('fun-asr-flash-2026-06-15@qwen');
+    expect(ROLE_TABLE.speech_to_text[0]).toBe('whisper-large-v3-turbo@groq');
+    expect(ROLE_TABLE.text_to_speech[ROLE_TABLE.text_to_speech.length - 1]).toBe('qwen-audio-3.1-tts-next@qwen');
+    expect(ROLE_TABLE.image_generation).toEqual(['wan2.7-image-pro@qwen', 'wan2.7-image@qwen']);
+    expect(ROLE_TABLE.realtime_voice).toEqual(['qwen-audio-3.1-realtime-plus@qwen']);
+  });
+
+  it('DEMOCJA: modele czatu Qwen są wyłączone (brak zweryfikowanej puli) i nie ma ich w żadnej aktywnej trasie', () => {
+    const withKey = { DASHSCOPE_API_KEY: 'present-but-must-not-matter' } as unknown as Env;
+    for (const key of ['qwen3.8-max@qwen', 'qwen3.8-flash@qwen']) {
+      const e = qwenEntry(key);
+      expect(e.access, key).toBe('paid');
+      expect(e.disabledReason, key).toContain('Free Quota');
+      expect(e.reserve, key).toBe(true);
+      expect(e.freeVerifiedAt, key).toBeUndefined();
+      // Wyłączenie jest konstrukcyjne: nawet z sekretem wpis
+      // nigdy się nie konfiguruje i raportuje się disabled.
+      expect(entryConfigured(withKey, e), key).toBe(false);
+      expect(entryStatus(withKey, e), key).toBe('disabled');
+      for (const list of Object.values(ROLE_TABLE)) expect(list, key).not.toContain(key);
+    }
+    // Płaszczyzna czatu: dostawcy 'qwen' nie ma w łańcuchu,
+    // a OpenRouter zostaje ostatni (reguła 2026-12-15).
+    expect(CHAT_CHAIN).toEqual(['groq', 'mistral', 'gemini', 'workers-ai', 'nvidia', 'openrouter']);
+    expect(CHAT_CHAIN[CHAT_CHAIN.length - 1]).toBe('openrouter');
+    expect(Object.keys(CHAT_MODELS)).not.toContain('qwen');
+    expect(Object.keys(CHAT_LIGHT_MODELS)).not.toContain('qwen');
+  });
+
+  it('pula llm: zdemotowane modele czatu bez wpisów, rezerwy zweryfikowane bez kapów udających zużycie', () => {
+    for (const model of ['qwen3.8-max', 'qwen3.8-flash']) {
+      expect(poolEntry('qwen', model), model).toBeNull();
+    }
+    for (const [, model] of VERIFIED) {
+      expect(poolEntry('qwen', model), model).toBeNull();
+    }
+  });
+
+  it('forteca egress: destynacji czatu DashScope nie ma — niezweryfikowana trasa jest odrzucana konstrukcyjnie', () => {
+    expect(QWEN_CHAT_MODELS).toEqual([]);
+    const dest = resolveChatDestination({ DASHSCOPE_API_KEY: 'present-but-must-not-matter' } as unknown as Env, 'qwen');
+    expect(dest).toBeNull();
   });
 });

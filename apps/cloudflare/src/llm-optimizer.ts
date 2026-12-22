@@ -143,6 +143,15 @@ export const LLM_POOL: readonly LlmModelEntry[] = [
   // KONTA, wspólna dla wszystkich tras :free tego dostawcy.
   { provider: 'openrouter', model: 'z-ai/glm-5.3:free', billingType: 'free', priceInPer1M: 0, priceOutPer1M: 0, dailyRequests: 50, dailyTokens: null, chatPrimary: true },
   { provider: 'openrouter', model: 'google/gemma-4-31b-it:free', billingType: 'free', priceInPer1M: 0, priceOutPer1M: 0, dailyRequests: 50, dailyTokens: null },
+  // Wiersze puli Qwen REMOVED 2026-12-22 (0.47.0): kapy
+  // 11 000 tokenów/dobę dla qwen3.8-max/flash z przyrostu
+  // 2026-12-21 zakładały zweryfikowany grant free 1M tokenów —
+  // zweryfikowany odczyt Free Quota z 2026-12-22 grantu dla
+  // modeli czatu NIE potwierdził (brak wiersza, „No data found"),
+  // więc trasy są zdemotowane i pula ich nie mierzy. Zweryfi-
+  // kowane wpisy Alibaby z 0.47.0 (embedding, Wan, audio) są
+  // rezerwą wykonawczą bez trasy — z zasady bez kapów puli,
+  // bo kapa bez wywołań udawałaby zużycie, którego nie ma.
   // ---- voice pools (metered, no configured daily cap)
   { provider: 'groq', model: 'whisper-large-v3-turbo', billingType: 'free', priceInPer1M: null, priceOutPer1M: null, dailyRequests: null, dailyTokens: null },
   { provider: 'google', model: 'google-cloud-speech-recognize', billingType: 'free', priceInPer1M: null, priceOutPer1M: null, dailyRequests: null, dailyTokens: null },

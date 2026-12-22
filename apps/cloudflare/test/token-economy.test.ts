@@ -147,6 +147,8 @@ describe('token-economy: lekkie modele czatu są prawdziwymi trasami', () => {
       gemini: GEMINI_CHAT_MODELS,
       nvidia: NVIDIA_CHAT_MODELS,
       openrouter: OPENROUTER_CHAT_MODELS,
+      // Slot 'qwen' zdjęty z łańcucha w 0.47.0 (2026-12-22) —
+      // CHAT_LIGHT_MODELS nie ma już wpisu DashScope.
     };
     for (const [provider, model] of Object.entries(CHAT_LIGHT_MODELS)) {
       expect(registries[provider]).toContain(model);

@@ -69,7 +69,16 @@ interface PolicyRowLike {
  *
  * The chain (owner's CORE master prompt): the caller's preferred
  * provider first, then Groq -> Mistral -> Workers AI ->
- * OpenRouter. Gemini is deliberately NOT in the chain (owner
+ * OpenRouter. (Qwen/DashScope joined on 2026-12-21 by owner
+ * order, in the slot before OpenRouter, and was REMOVED on
+ * 2026-12-22 by the increment 0.47.0: the verified Free Quota
+ * read of the Model Studio console showed NO quota row for the
+ * Qwen chat models — „No data found", no Stop-on-Exhaust — so
+ * their free status is unverified and CORE must not call them
+ * as free routes. The registry keeps them as disabled
+ * historical entries; only the verified-free Alibaba models
+ * of 0.47.0 stand in the collective, all as executive reserve.)
+ * Gemini is deliberately NOT in the chain (owner
  * decision 2026-12-15: the free Gemini tier may not serve EEA
  * users and trains on submitted content, so it is excluded
  * entirely, not merely left unconfigured). OpenRouter was added last by owner decision
@@ -210,6 +219,10 @@ export async function ensureChatPolicies(db: D1Database, orgId: string): Promise
     ['nvidia', 'google/gemma-3-12b-it'],
     ['nvidia', 'minimaxai/minimax-m3.1-flash'],
     ['nvidia', 'z-ai/glm-5.3-flash'],
+    // Wiersze polityk 'qwen' REMOVED 2026-12-22 (0.47.0): slot
+    // czatu DashScope zdjęty z łańcucha (brak zweryfikowanej
+    // puli Free Quota) — polityki dla tras, które nie istnieją,
+    // nie są zasiewane.
     ['openrouter', CHAT_MODELS.openrouter],
     // CF-26 model collective: the reserve family and the Qwen3
     // rungs reachable through the chat plane's providers.

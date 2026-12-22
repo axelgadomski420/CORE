@@ -204,6 +204,19 @@ export interface Env {
    * Meta Muse Ember, LAST in the chat chain — a last resort when
    * every other provider failed or is unconfigured. */
   OPENROUTER_API_KEY?: string;
+  /** Alibaba Model Studio / DashScope (przyrost Qwen 2026-12-21;
+   * korekta 0.47.0, 2026-12-22): klucz API konta Alibaba Cloud
+   * International (region Singapur; na produkcji ustawiona jest
+   * też domena workspace DASHSCOPE_BASE_URL). Sekret zasila
+   * wpisy kolektywu providera 'qwen' (src/model-collective.ts) —
+   * od 0.47.0 WYŁĄCZNIE zweryfikowane darmowe wpisy rezerwowe
+   * (embedding, Wan, qwen-audio, fun-asr): slot czatu DashScope
+   * został zdjęty z łańcucha, bo modele czatu Qwen nie mają
+   * zweryfikowanej puli Free Quota. Klucze DashScope są
+   * regionalne: klucz singapurski działa wyłącznie na
+   * endpoincie singapurskim. Bez sekretu wpisy raportują się
+   * unconfigured. */
+  DASHSCOPE_API_KEY?: string;
   /** NVIDIA NIM free endpoints (owner decision 2026-12-15).
    * TRIAL TERMS: NVIDIA's free hosted endpoints are licensed for
    * internal testing and evaluation only, never production, and
@@ -263,6 +276,15 @@ export interface Env {
   GROQ_BASE_URL?: string;
   MISTRAL_BASE_URL?: string;
   OPENROUTER_BASE_URL?: string;
+  /** DashScope compatible-mode ROOT override (przyrost Qwen
+   * 2026-12-21): the value replaces the whole
+   * 'https://dashscope-intl.aliyuncs.com/compatible-mode' prefix —
+   * the gateway appends '/v1/chat/completions' itself, exactly
+   * like the Groq override carries no '/openai/v1' suffix. A
+   * workspace-dedicated Model Studio domain
+   * ({workspace}.ap-southeast-1.maas.aliyuncs.com/compatible-mode)
+   * also fits this shape. Used by tests for the fixture. */
+  DASHSCOPE_BASE_URL?: string;
   NVIDIA_BASE_URL?: string;
   /** CF-11 per-provider chat timeout in ms, clamped [1000, 60000],
    * default 20000. */
