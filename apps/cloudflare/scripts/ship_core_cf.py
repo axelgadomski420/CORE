@@ -178,9 +178,11 @@ def gh_push(delta, message):
 # (migracja 0048; narzędzie parkuje paczkę, właściciel
 # akceptuje, wykonuje środowisko Muse — Worker bez tokenu)
 # + migracja 0049: kind 'cloudflare_deploy' w CHECK tabeli
-# pending_approvals (przebudowa wzorcem 0015/0027).
-MIGRATIONS_TO_APPLY = ['0048_cloudflare_deploy_packages.sql',
-                       '0049_pending_approvals_cloudflare_deploy_kind.sql']
+# pending_approvals (przebudowa wzorcem 0015/0027). Obie
+# migracje zastosowano przy shipie 0.65.
+# Ship 0.66.0-system-ui: BEZ nowych migracji — przyrost wyłącznie
+# wyrównuje warstwę wykonania powierzchni CORE do Systemu UI AXUI.
+MIGRATIONS_TO_APPLY = []
 
 # Dodatkowe bindingi plain_text dokładane przy deployu tego shipa
 # (id ceny to nie sekret — wzorzec STRIPE_PRICE_* z panelu właściciela).

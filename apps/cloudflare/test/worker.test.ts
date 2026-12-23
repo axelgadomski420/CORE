@@ -6525,7 +6525,7 @@ describe('CF-13 LUMEN (visual identity layer)', () => {
     expect(icon).toContain('M615 0'); // the AX sign (variant B), not the old signal polyline
     expect(icon).toContain('#3d348b'); // CORE indigo tile
     const sw = await (await worker.fetch('http://radar.local/sw.js')).text();
-    expect(sw).toContain('core-shell-v30-nowa-powierzchnia'); // 0.64: cache nowej powierzchni (0.63: v29-komfortowe-przejscia)
+    expect(sw).toContain('core-shell-v31-system-ui'); // 0.66: cache po wyrównaniu powierzchni 0.64 do Systemu UI (0.64: v30-nowa-powierzchnia)
   }, 60_000);
 
   it('0.64: buildSignalShape odszedł razem z Mission Control; ekosystem pokazuje prawdziwe dane sesji, nigdy wymyślonej fali', async () => {
@@ -7605,10 +7605,10 @@ describe('CORE CF-20 (single-cron DREAMS + ULTRA shell)', () => {
     }
   }, 120_000);
 
-  it('the served shell is the 0.64 build (nowa powierzchnia: cache v30, pomoc i RODO jako widoki, motyw Concordia domyślny)', async () => {
+  it('the served shell is the 0.66 build (powierzchnia 0.64 + System UI: cache v31, pomoc i RODO jako widoki, motyw Concordia domyślny)', async () => {
     const worker = await mf.getWorker();
     const sw = await (await worker.fetch('http://radar.local/sw.js')).text();
-    expect(sw).toContain('core-shell-v30-nowa-powierzchnia');
+    expect(sw).toContain('core-shell-v31-system-ui');
     const html = await (await worker.fetch('http://radar.local/')).text();
     expect(html).toContain('id="view-help"');
     expect(html).toContain('id="view-legal"');
@@ -9943,7 +9943,9 @@ describe('CORE CF-31 (PORZĄDKI: nazwy ekosystemu, komunikaty bez logowania, bra
     expect(appJs).not.toContain('API key required');
     // Domyślny start motywu powłoki 0.64: Concordia (ciemny) —
     // decyzja właściciela 2026-12-23 13:44; zapisany wybór wygrywa:
-    // applyLook czyta core.look.v1, a po zalogowaniu lustro /v1/theme.
+    // applyLook zapisuje axui.look.core i czyta core.look.v1 jako
+    // fallback, a po zalogowaniu lustro /v1/theme.
+    expect(appJs).toContain('axui.look.core');
     expect(appJs).toContain('core.look.v1');
     expect(appJs).toContain('applyLook');
   }, 60_000);

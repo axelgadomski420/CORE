@@ -58,7 +58,8 @@ describe('0.64 powłoka: motyw Concordia domyślny, dawne wyglądy zostają', ()
 
   it('wybór wyglądu zapisuje się lokalnie i lustrzanie na koncie (PUT /v1/theme)', () => {
     const js = pub('app.js');
-    expect(js).toContain("const LOOK_KEY = 'core.look.v1'");
+    expect(js).toContain("const LOOK_KEY = 'axui.look.core'");
+    expect(js).toContain("const LEGACY_LOOK_KEY = 'core.look.v1'");
     expect(js).toContain('localStorage.setItem(LOOK_KEY');
     expect(js).toContain("api('/v1/theme', { method: 'PUT'");
     for (const name of ['Concordia', 'Meta Muse Apple — jasny', 'Meta Muse Apple — ciemny', 'Minimalistyczny', 'Gamingowy']) {
@@ -67,7 +68,7 @@ describe('0.64 powłoka: motyw Concordia domyślny, dawne wyglądy zostają', ()
   });
 
   it('service worker ma nową nazwę cache z rodziny core-shell', () => {
-    expect(pub('sw.js')).toContain("core-shell-v30");
+    expect(pub('sw.js')).toContain("core-shell-v31-system-ui");
   });
 });
 
@@ -99,7 +100,8 @@ describe('0.64 pasek kontekstu sprawy (kontrakt ekosystemu)', () => {
     expect(js).toContain('Wróć do rozmowy');
     expect(js).toContain("sessionStorage.setItem(CASE_KEY");
     expect(js).toContain("'sprawa=' + encodeURIComponent(label)");
-    expect(js).toContain('6500');
+    expect(js).toContain('caseBarMs: 8000');
+    expect(js).toContain('setTimeout(hideCaseBar, CASE_BAR_MS)');
     expect(js).toContain('withCase(app.url)');
     expect(js).toContain('withCase(r.url)');
   });
@@ -136,5 +138,57 @@ describe('0.64 dokumenty prawne bez not redakcyjnych i placeholderów', () => {
     expect(priv).toContain('nie powołał inspektora ochrony danych');
     expect(priv).toContain('axui@axui.pl');
     expect(priv).toContain('Polityka prywatności');
+  });
+});
+
+describe('0.66 System UI AXUI: wspólne kontrakty wykonania CORE', () => {
+  it('pasek sprawy i wczytywanie mają jedną liczbę kontraktu: 8 s i 10 s', () => {
+    const js = pub('app.js');
+    expect(js).toContain('const UI_CONTRACT = Object.freeze({ caseBarMs: 8000, loadingTimeoutMs: 10000 })');
+    expect(js).toContain("err.code === 'loading_timeout'");
+    expect(js).toContain('przekroczono limit 10 sekund');
+    expect(js).toContain('Ponów wczytywanie');
+  });
+
+  it('odczyty GET mają limit przez AbortController, a akcje zapisu nie są wczytywaniem widoku', () => {
+    const js = pub('app.js');
+    expect(js).toContain("method === 'GET' ? LOAD_TIMEOUT_MS : 0");
+    expect(js).toContain('new AbortController()');
+    expect(js).toContain('controller.signal');
+    expect(js).toContain('function loadingSkeleton');
+    expect(js).toContain('function loadErrorState');
+    expect(js).toContain('function setButtonBusy');
+  });
+
+  it('rejestr motywów CORE używa puli identyfikatorów i nowego klucza zapisu', () => {
+    const raw = readFileSync(join(here, '..', 'motywy.json'), 'utf8');
+    const registry = JSON.parse(raw) as {
+      app: string;
+      storageKey: string;
+      legacyStorageKeys: string[];
+      defaultLook: string;
+      savedChoiceWins: boolean;
+      selectorLocation: string;
+      looks: Array<{ id: string }>;
+    };
+    expect(registry.app).toBe('core');
+    expect(registry.storageKey).toBe('axui.look.core');
+    expect(registry.legacyStorageKeys).toEqual(['core.look.v1']);
+    expect(registry.defaultLook).toBe('concordia');
+    expect(registry.savedChoiceWins).toBe(true);
+    expect(registry.selectorLocation).toBe('profile');
+    expect(registry.looks.map((look) => look.id)).toEqual([
+      'concordia', 'w3-jasny', 'w3-ciemny', 'minimalistyczny', 'gamingowy',
+    ]);
+  });
+
+  it('tokeny geometrii i cele dotykowe są zgodne z systemem', () => {
+    const css = pub('style.css');
+    expect(css).toContain('--radius: 16px');
+    expect(css).toContain('--radius-window: 20px');
+    expect(css).toContain('--touch-min: 44px');
+    expect(css).toContain('min-height: var(--touch-min)');
+    expect(css).toContain('.skeleton-card');
+    expect(css).toContain('.load-error');
   });
 });

@@ -1,0 +1,30 @@
+CORE 0.66.0-system-ui — fala 1 Jednolitego Systemu UI AXUI: CORE wyrównany do wspólnego systemu wykonania bez przebudowy powierzchni i bez zmiany jej sztuki
+
+Decyzja właściciela z 2026-12-23 15:16: zatwierdzone wdrożenie całego Systemu UI AXUI „po kolei albo naraz”. Ten przyrost wykonuje falę CORE według dokumentu ~/workspace/axui-ui-system/SYSTEM-UI-AXUI.md. Najważniejsze rozróżnienie dokumentu zostaje zachowane w kodzie: „jednolite” znaczy wspólny system WYKONANIA, a nie wspólną szatę graficzną. Powierzchnia CORE 0.64 nie jest budowana od nowa i nie traci żadnego ze swoich pięciu wyglądów ani własnych grafik; porządkowane są wyłącznie kontrakty zachowania, czasy, stany ładowania i błędów, geometria funkcjonalna oraz rejestr motywów.
+
+CO WYRÓWNANO DO SYSTEMU:
+- Pasek kontekstu sprawy ma jedną liczbę kontraktu dla ekosystemu: 8 000 ms. Wcześniejsze lokalne 6 500 ms w CORE znika; parametr `sprawa`, etykieta w sessionStorage, doklejanie kontekstu do przejść i przycisk „Wróć do rozmowy” działają jak w 0.64.
+- Dodano jawny, zamrożony kontrakt `UI_CONTRACT` w public/app.js: `caseBarMs: 8000` oraz `loadingTimeoutMs: 10000`. Wszystkie odczyty GET przechodzą przez AbortController z limitem 10 s. Akcje zapisu nie udają wczytywania widoku i nie dostają tego limitu; zamiast tego główne przyciski akcji mają stan zajętości z etykietą mówiącą, co się dzieje („Loguję…”, „Otwieram…”, „Otwieram płatności…”, „Zapisuję decyzję…”, „Odblokowuję…”, „Zakładam konto…”).
+- Timeout wczytywania ma osobny, ludzki komunikat: „To trwa dłużej niż zwykle — przekroczono limit 10 sekund. Sprawdź połączenie i ponów wczytywanie.” Żaden surowy kod, token ani komunikat maszynowy nie trafia na ekran; istniejący filtr humanMsg/humanError pozostaje obowiązkową warstwą.
+- Komponent ładowania ma wspólne zachowanie: szkielet w kształcie docelowej karty, znak AX CORE, status ARIA i opis czynności. Komponent błędu ma ikonę, słowny nagłówek, ludzki opis i prawdziwą akcję „Ponów wczytywanie”. Kontrakt zastosowano do przejść Ekosystemu, kolejki Potwierdzeń, minut i sesji w Profilu, listy zgód rejestracji oraz wszystkich kart Panelu admina. Błąd startowego odczytu konta pokazuje akcję ponowienia w nagłówku zamiast wiszącej powierzchni.
+- Puste stany Potwierdzeń i sesji używają znaku AX CORE i pełnego zdania o tym, co pojawi się w danym miejscu. Nie dodano żadnych fikcyjnych danych.
+- Panel admina od razu pokazuje szkielety wszystkich siedmiu kart, a błąd pojedynczej karty dostaje akcję ponownego wczytania całego widoku. Backend, uprawnienia ownera, step-up i zakres kart pozostają bez zmian.
+
+REJESTR MOTYWÓW I ZAPIS WYBORU:
+- Nowy plik apps/cloudflare/motywy.json publikuje rejestr CORE zgodny z §3.3 Systemu UI: identyfikatory `concordia`, `w3-jasny`, `w3-ciemny`, `minimalistyczny`, `gamingowy`, domyślną Concordię, lokalizację przełącznika w Profilu i zasadę „zapisany wybór użytkownika wygrywa”.
+- Nowy zapis wyboru wyglądu używa klucza `axui.look.core`. Dotychczasowy `core.look.v1` jest nadal odczytywany jako fallback, więc wdrożenie nie resetuje wyboru żadnego użytkownika. Po zalogowaniu wybór nadal jest lustrzany na koncie przez PUT /v1/theme.
+- Wszystkie pięć wyglądów zostaje: Concordia jako domyślny oraz jasny i ciemny Wygląd 3, Minimalistyczny i Gamingowy jako opcje. Warstwa sztuki CORE — indygowa ciemnia, poświaty, znak AX, hero rozmowy i własne kompozycje widoków — pozostaje bez zmiany kierunku.
+
+TOKENY WYKONANIA W CSS:
+- Promień karty ujednolicono do 16 px, promień okna do 20 px, minimalny cel dotykowy do 44 px, a skalę odstępów zapisano jako tokeny 4/8/12/16/24/32/48 px.
+- Przyciski, małe przyciski, pozycje nawigacji, chip sprawy i wiersze zgód spełniają minimalny cel dotykowy 44 px. Dodano style szkieletów i błędów wczytywania oraz zawijanie stanu błędu na telefonie.
+- Service worker przechodzi na cache `core-shell-v31-system-ui`, aby urządzenia nie trzymały poprzedniej powłoki po shipie.
+
+ZAKRES ŚWIADOMIE BEZ ZMIAN:
+- Backend i API CORE 0.65 bez zmian; brak nowych migracji D1; brak zmian Stripe, Zadarma, SSO, kont, cen i płaszczyzny deployu.
+- Brak przebudowy powierzchni od nowa, brak nowego motywu, brak podmiany grafik i brak „szablonu z podmienionym kolorem”. To jest przyrost wykonania, oceniany pomiarami, a nie nowa szata.
+
+TESTY I BRAMKI:
+- Test kontraktu powierzchni test/nowa-powierzchnia.test.ts rozszerzono o System UI: liczby 8 s/10 s, AbortController tylko dla odczytów GET, szkielety i stany błędów, rejestr motywów, nowy klucz zapisu z fallbackiem, tokeny CSS i cache v31.
+- Bramką shipa pozostaje jeden proces ship_core_cf.py: pełny typecheck TypeScript, pełna suita Vitest, build Wranglera, jeden push Git Data API i deploy bezpośrednim API Cloudflare drogą bez kart. MIGRATIONS_TO_APPLY jest puste, ponieważ ten przyrost nie zmienia schematu bazy.
+- Po deployu wymagana jest weryfikacja serwowanej wersji: /healthz z wersją 0.66.0-system-ui, serwowane app.js/style.css/sw.js z markerami kontraktu, brak surowych komunikatów u gościa i pomiary braku poziomego przelewania na widokach.

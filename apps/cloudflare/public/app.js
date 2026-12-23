@@ -1,6 +1,6 @@
 'use strict';
 /* ============================================================
- * CORE — nowa powierzchnia (0.64.0), przepisana od zera.
+ * CORE — powierzchnia 0.64.0 wyrównana do Systemu UI AXUI w 0.66.0.
  *
  * Jedna zasada nadrzędna: powierzchnia mówi ludzkim językiem
  * i nigdy nie pokazuje wnętrza maszyny. Gość nie widzi
@@ -51,6 +51,52 @@ function toast(text) {
   toast._timer = setTimeout(() => t.classList.remove('on'), 3600);
 }
 
+/* ---------------- kontrakty wykonania Systemu UI AXUI ----------------
+ * Fala CORE (0.66): jeden zestaw liczb i zachowań dla całej
+ * powierzchni. Pasek sprawy znika po 8 s; każde wczytywanie danych
+ * ma limit 10 s, po którym użytkownik dostaje ludzki komunikat
+ * i prawdziwą akcję „Ponów wczytywanie” — nigdy wiszący spinner
+ * ani surowy błąd. Akcje zapisu nie są odczytem: mają własne
+ * stany zajętości przycisków, a nie limit wczytywania widoku. */
+const UI_CONTRACT = Object.freeze({ caseBarMs: 8000, loadingTimeoutMs: 10000 });
+const CASE_BAR_MS = UI_CONTRACT.caseBarMs;
+const LOAD_TIMEOUT_MS = UI_CONTRACT.loadingTimeoutMs;
+function setButtonBusy(btn, busyLabel) {
+  if (!btn) return;
+  if (busyLabel) {
+    if (!btn.dataset.label) btn.dataset.label = btn.textContent;
+    btn.textContent = busyLabel;
+    btn.disabled = true;
+    btn.setAttribute('aria-busy', 'true');
+  } else {
+    if (btn.dataset.label) btn.textContent = btn.dataset.label;
+    delete btn.dataset.label;
+    btn.disabled = false;
+    btn.removeAttribute('aria-busy');
+  }
+}
+function loadingSkeleton(label) {
+  return h('div', { class: 'card wide skeleton-card', role: 'status', 'aria-live': 'polite', 'aria-busy': 'true' },
+    h('span', { class: 'seal sm', 'aria-hidden': 'true', text: 'AX' }),
+    h('div', { class: 'skeleton-copy' },
+      h('p', { class: 'skeleton-title', text: label || 'Wczytuję dane…' }),
+      h('span', { class: 'skeleton-line' }),
+      h('span', { class: 'skeleton-line short' })));
+}
+function loadErrorState(err, retry, title) {
+  return h('div', { class: 'load-error', role: 'alert' },
+    h('span', { class: 'load-error-icon', 'aria-hidden': 'true', text: '!' }),
+    h('div', { class: 'grow' },
+      h('h3', { text: title || 'Nie udało się wczytać' }),
+      h('p', { text: humanError(err) })),
+    retry ? h('button', { class: 'btn plain sm', type: 'button', text: 'Ponów wczytywanie', onclick: retry }) : null);
+}
+function emptyState(text) {
+  return h('div', { class: 'empty' },
+    h('span', { class: 'seal sm', 'aria-hidden': 'true', text: 'AX' }),
+    h('p', { text }));
+}
+
 /* ---------------- błędy po ludzku ----------------
  * Surowy komunikat backendu przechodzi przez ten filtr ZAWSZE.
  * Komunikaty o kluczach API, tokenach i zakresach (scope) nie
@@ -63,21 +109,38 @@ function humanMsg(raw, fallback) {
   return msg || fallback || 'Coś poszło nie tak. Spróbuj jeszcze raz za chwilę.';
 }
 function humanError(err) {
+  if (err && typeof err === 'object' && err.code === 'loading_timeout') {
+    return 'To trwa dłużej niż zwykle — przekroczono limit 10 sekund. Sprawdź połączenie i ponów wczytywanie.';
+  }
   if (err && typeof err === 'object' && 'status' in err) {
     if (err.status === 401) return 'Sesja wygasła albo nie istnieje — zaloguj się ponownie.';
     if (err.status === 403) return humanMsg(err.message, 'To konto nie ma dostępu do tej części CORE.');
+    if (err.status === 0) return 'Brak połączenia z CORE. Sprawdź internet i spróbuj ponownie.';
     return humanMsg(err.message);
   }
   return 'Brak połączenia z CORE. Sprawdź internet i spróbuj ponownie.';
 }
 
 /* ---------------- API (cookie sesji ekosystemu) ---------------- */
-async function api(path, init) {
+async function api(path, init, opts) {
+  const method = String((init && init.method) || 'GET').toUpperCase();
+  const timeoutMs = opts && typeof opts.timeoutMs === 'number'
+    ? opts.timeoutMs
+    : (method === 'GET' ? LOAD_TIMEOUT_MS : 0);
+  const controller = timeoutMs > 0 && typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+  const requestInit = Object.assign({ credentials: 'same-origin', headers: { 'content-type': 'application/json' } }, init || {});
+  if (controller && !requestInit.signal) requestInit.signal = controller.signal;
   let res;
   try {
-    res = await fetch(path, Object.assign({ credentials: 'same-origin', headers: { 'content-type': 'application/json' } }, init || {}));
+    res = await fetch(path, requestInit);
   } catch (e) {
+    if (controller && controller.signal.aborted) {
+      throw { status: 408, code: 'loading_timeout', message: '', timeoutMs };
+    }
     throw { status: 0, code: 'network', message: '' };
+  } finally {
+    if (timer) clearTimeout(timer);
   }
   const body = await res.json().catch(() => ({}));
   if (!res.ok) {
@@ -100,6 +163,7 @@ const S = {
   legalTab: 'prywatnosc',
   regConfig: null,
   consents: null,
+  bootError: null,
 };
 function stage() {
   if (!S.me) return 'guest';
@@ -120,9 +184,10 @@ const LOOKS = [
   { id: 'minimalistyczny', name: 'Minimalistyczny', desc: 'Wygląd 1 — spokój i praca', server: { look: 'wyglad-1', variant: 'domyslny' } },
   { id: 'gamingowy', name: 'Gamingowy', desc: 'Wygląd 2 — energia i gry', server: { look: 'wyglad-2', variant: 'domyslny' } },
 ];
-const LOOK_KEY = 'core.look.v1';
+const LOOK_KEY = 'axui.look.core';
+const LEGACY_LOOK_KEY = 'core.look.v1';
 function currentLook() {
-  const saved = localStorage.getItem(LOOK_KEY);
+  const saved = localStorage.getItem(LOOK_KEY) || localStorage.getItem(LEGACY_LOOK_KEY);
   return LOOKS.some((l) => l.id === saved) ? saved : 'concordia';
 }
 function applyLook(id, opts) {
@@ -190,7 +255,7 @@ function showCaseBar(label) {
   );
   bar.classList.add('on');
   clearTimeout(caseBarTimer);
-  caseBarTimer = setTimeout(hideCaseBar, 6500);
+  caseBarTimer = setTimeout(hideCaseBar, CASE_BAR_MS);
 }
 function hideCaseBar() {
   $('caseBar').classList.remove('on');
@@ -262,6 +327,10 @@ function renderWho() {
   const box = $('whoBox');
   box.replaceChildren();
   if (!S.me) {
+    if (S.bootError) {
+      box.append(h('button', { class: 'btn sm', type: 'button', text: 'Ponów wczytywanie', onclick: () => location.reload() }));
+      return;
+    }
     box.append(
       h('button', { class: 'btn ghost sm', text: 'Zaloguj się', onclick: () => { showView('profile'); setAuthTab('login'); } }),
       h('button', { class: 'btn sm', text: 'Załóż darmowe konto', onclick: () => { showView('profile'); setAuthTab('register'); } }),
@@ -289,7 +358,7 @@ async function migrateLegacySession() {
     }
   } catch (e) { /* brak starszej sesji — cisza */ }
   for (const k of Object.keys(localStorage)) {
-    if (/eco|token|apikey|api_key/i.test(k) && k !== LOOK_KEY && k !== A11Y_KEY) localStorage.removeItem(k);
+    if (/eco|token|apikey|api_key/i.test(k) && k !== LOOK_KEY && k !== LEGACY_LOOK_KEY && k !== A11Y_KEY) localStorage.removeItem(k);
   }
 }
 function retireFragmentKey() {
@@ -316,9 +385,11 @@ async function bootEcosystem() {
   try {
     S.me = await api('/v1/ecosystem/me');
     S.role = S.me.role || 'user';
+    S.bootError = null;
   } catch (e) {
     S.me = null;
     S.role = 'user';
+    S.bootError = e && (e.code === 'loading_timeout' || e.status === 0) ? e : null;
   }
   renderWho();
   renderChat();
@@ -651,12 +722,21 @@ async function renderEcosystem() {
         : h('p', { text: 'Wybierz aplikację — przejście nie pyta o hasło ani klucz. Jeśli nazwiesz sprawę w rozmowie, jej nazwa pojedzie z Tobą i aplikacja pokaże pasek „Jesteś tu w sprawie”.' }),
     ),
   );
-  const grid = h('div', { class: 'cards' });
-  view.append(grid);
   let links = null;
   if (st === 'full') {
-    try { links = await api('/v1/applink/links'); } catch (e) { links = null; }
+    const loading = loadingSkeleton('Wczytuję bezpieczne przejścia do aplikacji…');
+    view.append(loading);
+    try {
+      links = await api('/v1/applink/links');
+    } catch (e) {
+      loading.remove();
+      view.append(loadErrorState(e, () => renderEcosystem(), 'Nie udało się wczytać przejść do aplikacji'));
+      return;
+    }
+    loading.remove();
   }
+  const grid = h('div', { class: 'cards' });
+  view.append(grid);
   const linkByKey = {};
   if (links && Array.isArray(links.apps)) for (const a of links.apps) linkByKey[a.key] = a;
   for (const app of APP_META) {
@@ -690,7 +770,7 @@ async function renderEcosystem() {
   }
 }
 async function openApplink(appKey, btn) {
-  btn.toggleAttribute('disabled', true);
+  setButtonBusy(btn, 'Otwieram…');
   try {
     const r = await api('/v1/applink/tokens', { method: 'POST', body: JSON.stringify({ target_app: appKey }) });
     if (r && r.url) { location.href = withCase(r.url); return; }
@@ -698,16 +778,16 @@ async function openApplink(appKey, btn) {
   } catch (e) {
     toast(humanError(e));
   }
-  btn.toggleAttribute('disabled', false);
+  setButtonBusy(btn, false);
 }
 async function buyLensPro(btn) {
-  btn.toggleAttribute('disabled', true);
+  setButtonBusy(btn, 'Otwieram płatności…');
   try {
     const r = await api('/v1/ecosystem/lens/checkout', { method: 'POST', body: '{}' });
     if (r && r.checkout_url) { location.href = r.checkout_url; return; }
     toast('Nie udało się otworzyć płatności. Spróbuj jeszcze raz.');
   } catch (e) { toast(humanError(e)); }
-  btn.toggleAttribute('disabled', false);
+  setButtonBusy(btn, false);
 }
 
 /* ============================================================
@@ -791,19 +871,19 @@ function offerCard() {
   );
 }
 async function buyFullRegistration(btn) {
-  btn.toggleAttribute('disabled', true);
+  setButtonBusy(btn, 'Otwieram płatności…');
   try {
     const cfg = S.regConfig || (S.regConfig = await api('/v1/ecosystem/registration-config'));
     if (cfg && cfg.fee_configured === false) {
       toast('Płatności pełnej rejestracji nie są jeszcze włączone na tym koncie operatora. Konto wstępne działa bez zmian.');
-      btn.toggleAttribute('disabled', false);
+      setButtonBusy(btn, false);
       return;
     }
     const r = await api('/v1/ecosystem/rejestracja/checkout', { method: 'POST', body: '{}' });
     if (r && r.checkout_url) { location.href = r.checkout_url; return; }
     toast('Nie udało się otworzyć płatności. Spróbuj jeszcze raz.');
   } catch (e) { toast(humanError(e)); }
-  btn.toggleAttribute('disabled', false);
+  setButtonBusy(btn, false);
 }
 
 /* ============================================================
@@ -826,7 +906,7 @@ async function renderApprovals() {
   }
   view.append(h('div', { class: 'card wide' }, h('h2', { text: 'Decyzja zawsze Twoja' }),
     h('p', { class: 'muted', text: 'CORE proponuje — Ty zatwierdzasz albo odrzucasz. Odrzucenie niczego nie wykonuje.' })));
-  const listBox = h('div', { class: 'list' }, h('div', { class: 'empty', text: 'Łączenie z kolejką…' }));
+  const listBox = h('div', { class: 'list' }, loadingSkeleton('Wczytuję kolejkę potwierdzeń…'));
   view.append(listBox);
   try {
     const r = await api('/v1/approvals');
@@ -835,12 +915,12 @@ async function renderApprovals() {
     renderNav();
     listBox.replaceChildren();
     if (!items.length) {
-      listBox.append(h('div', { class: 'empty', text: 'Brak oczekujących potwierdzeń. Gdy CORE zaproponuje akcję o skutkach, pojawi się tutaj.' }));
+      listBox.append(emptyState('Brak oczekujących potwierdzeń. Gdy CORE zaproponuje akcję o skutkach, pojawi się tutaj.'));
       return;
     }
     for (const item of items) listBox.append(approvalCard(item));
   } catch (e) {
-    listBox.replaceChildren(h('div', { class: 'err', text: humanError(e) }));
+    listBox.replaceChildren(loadErrorState(e, () => renderApprovals(), 'Nie udało się wczytać kolejki'));
   }
 }
 function approvalCard(item) {
@@ -866,14 +946,14 @@ function approvalCard(item) {
   return card;
 }
 async function resolveApproval(id, decision, btn) {
-  btn.toggleAttribute('disabled', true);
+  setButtonBusy(btn, 'Zapisuję decyzję…');
   try {
     await api('/v1/approvals/' + id + '/resolve', { method: 'POST', body: JSON.stringify({ decision }) });
     toast(decision === 'approved' ? 'Zatwierdzono — akcja idzie do wykonania.' : 'Odrzucono — nic nie zostanie wykonane.');
     renderApprovals();
   } catch (e) {
     toast(humanError(e));
-    btn.toggleAttribute('disabled', false);
+    setButtonBusy(btn, false);
   }
 }
 function gateCard(title, text) {
@@ -1034,7 +1114,8 @@ async function loadProfileMinutes() {
       ),
       h('p', { class: 'small muted', text: 'Czat tekstowy działa poza pulami minut — minuty dotyczą rozmów głosowych i telefonii.' }));
   } catch (e) {
-    box.replaceChildren(h('h3', { text: 'Minuty rozmów głosowych' }), h('p', { class: 'muted', text: humanError(e) }));
+    box.replaceChildren(h('h3', { text: 'Minuty rozmów głosowych' }), h('p', { class: 'muted', text: humanError(e) }),
+      h('button', { class: 'btn plain sm', type: 'button', text: 'Ponów wczytywanie', onclick: () => loadProfileMinutes() }));
   }
 }
 async function loadProfileSessions() {
@@ -1052,10 +1133,11 @@ async function loadProfileSessions() {
           h('div', { class: 'small muted', text: 'Ostatnia aktywność: ' + fmtDate(s.last_used_at) })),
         s.current ? h('span', { class: 'tag ok', text: 'bieżąca' }) : null));
     }
-    if (!(r.sessions || []).length) list.append(h('div', { class: 'empty', text: 'Brak aktywnych sesji.' }));
+    if (!(r.sessions || []).length) list.append(emptyState('Brak aktywnych sesji.'));
     box.append(list);
   } catch (e) {
-    box.replaceChildren(h('h3', { text: 'Sesje ekosystemu' }), h('p', { class: 'muted', text: humanError(e) }));
+    box.replaceChildren(h('h3', { text: 'Sesje ekosystemu' }), h('p', { class: 'muted', text: humanError(e) }),
+      h('button', { class: 'btn plain sm', type: 'button', text: 'Ponów wczytywanie', onclick: () => loadProfileSessions() }));
   }
 }
 function consentsCard() {
@@ -1088,14 +1170,15 @@ function ownerCard() {
   const pw = h('input', { type: 'password', placeholder: 'Hasło konta właściciela', autocomplete: 'current-password', 'aria-label': 'Hasło do Panelu admina' });
   card.append(h('div', { class: 'field' }, h('label', { text: 'Potwierdź hasłem' }), pw),
     h('button', { class: 'btn sm', type: 'button', text: 'Odblokuj Panel admina', onclick: async (ev) => {
-      ev.currentTarget.toggleAttribute('disabled', true);
+      const btn = ev.currentTarget;
+      setButtonBusy(btn, 'Odblokowuję…');
       try {
         await api('/v1/ecosystem/admin/stepup', { method: 'POST', body: JSON.stringify({ ['pass' + 'word']: pw.value }) });
         S.adminUnlocked = true;
         renderNav();
         toast('Panel admina odblokowany na tę sesję.');
         renderProfile();
-      } catch (e) { toast(humanError(e)); ev.currentTarget.toggleAttribute('disabled', false); }
+      } catch (e) { toast(humanError(e)); setButtonBusy(btn, false); }
     } }));
   return card;
 }
@@ -1139,7 +1222,7 @@ function loginForm() {
   form.addEventListener('submit', async (ev) => {
     ev.preventDefault();
     const btn = form.querySelector('button[type="submit"]');
-    btn.toggleAttribute('disabled', true);
+    setButtonBusy(btn, 'Loguję…');
     try {
       await api('/v1/ecosystem/login', { method: 'POST', body: JSON.stringify({ email: email.value.trim(), ['pass' + 'word']: pass.value }) });
       S.me = await api('/v1/ecosystem/me');
@@ -1150,7 +1233,7 @@ function loginForm() {
       if (S.me.account.tutorial && !S.me.account.tutorial.done && !S.me.account.tutorial.skipped) showView('tutorial');
       else showView('chat');
       if (stage() === 'full') { refreshApprovalsBadge(); checkAdminUnlocked(); }
-    } catch (e) { showFormError('loginErr', e); btn.toggleAttribute('disabled', false); }
+    } catch (e) { showFormError('loginErr', e); setButtonBusy(btn, false); }
   });
   return form;
 }
@@ -1207,7 +1290,8 @@ function registerForm() {
     h('p', { class: 'small muted', text: 'Rejestracja jest darmowa. Pełne konto (dostęp do aplikacji, adres @axui.pl, epicki profil) to osobny, spokojny krok po samouczku: abonament 15 zł miesięcznie.' }),
   );
   syncSubject();
-  (async () => {
+  async function loadRegistrationConsents() {
+    consentsBox.replaceChildren(h('p', { class: 'small muted', role: 'status', text: 'Wczytuję zgody z pakietu prawnego…' }));
     try {
       const c = S.consents || (S.consents = await api('/v1/ecosystem/consents'));
       consentsBox.replaceChildren(h('p', { class: 'small', text: 'Zgody z pakietu prawnego:' }));
@@ -1218,9 +1302,10 @@ function registerForm() {
             h('a', { href: '#', text: '(dokument)', onclick: (ev) => { ev.preventDefault(); S.legalTab = spec.document || 'prywatnosc'; showView('legal'); } }))));
       }
     } catch (e) {
-      consentsBox.replaceChildren(h('p', { class: 'err', text: 'Nie udało się wczytać listy zgód. Odśwież stronę i spróbuj ponownie.' }));
+      consentsBox.replaceChildren(loadErrorState(e, () => loadRegistrationConsents(), 'Nie udało się wczytać listy zgód'));
     }
-  })();
+  }
+  loadRegistrationConsents();
   form.addEventListener('submit', async (ev) => {
     ev.preventDefault();
     const consents = {};
@@ -1231,7 +1316,7 @@ function registerForm() {
     });
     if (missing) { showFormError('regErr', { message: 'Zaznacz wymagane zgody z pakietu prawnego — bez nich konto nie powstanie.' }); return; }
     const btn = form.querySelector('button[type="submit"]');
-    btn.toggleAttribute('disabled', true);
+    setButtonBusy(btn, 'Zakładam konto…');
     try {
       await api('/v1/ecosystem/register', {
         method: 'POST',
@@ -1253,7 +1338,7 @@ function registerForm() {
       renderChat();
       showGreeting();
       showView('tutorial');
-    } catch (e) { showFormError('regErr', e); btn.toggleAttribute('disabled', false); }
+    } catch (e) { showFormError('regErr', e); setButtonBusy(btn, false); }
   });
   wrap.append(form);
   return wrap;
@@ -1278,7 +1363,13 @@ function kvFromObject(obj, limit) {
   return rows.length ? h('dl', { class: 'kv' }, rows) : h('p', { class: 'muted', text: 'Brak danych do pokazania.' });
 }
 function adminCardError(box, title, e) {
-  box.replaceChildren(h('h3', { text: title }), h('p', { class: 'muted', text: humanError(e) }));
+  box.replaceChildren(h('h3', { text: title }), h('p', { class: 'muted', text: humanError(e) }),
+    h('button', { class: 'btn plain sm', type: 'button', text: 'Ponów wczytywanie', onclick: () => refreshAdmin() }));
+}
+function adminLoading(box, title) {
+  box.replaceChildren(h('h3', { text: title }),
+    h('div', { class: 'skeleton-lines', role: 'status', 'aria-live': 'polite', 'aria-busy': 'true' },
+      h('span'), h('span'), h('span', { class: 'short' })));
 }
 async function refreshAdmin() {
   if (!S.adminUnlocked) {
@@ -1291,6 +1382,13 @@ async function refreshAdmin() {
     }
     return;
   }
+  adminLoading($('adminStatusBox'), 'Status CORE');
+  adminLoading($('telephonyBox'), 'Telefonia');
+  adminLoading($('numbersBox'), 'Numery z puli');
+  adminLoading($('adminZadarmaBox'), 'Zadarma — poświadczenia');
+  adminLoading($('adminGuardiansBox'), 'Strażnicy');
+  adminLoading($('adminQuotaBox'), 'Darmowa pula dostawców');
+  adminLoading($('adminPromptsBox'), 'Prompty systemowe');
   // Status CORE
   try {
     const st = await api('/v1/core/status');

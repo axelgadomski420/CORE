@@ -49,11 +49,13 @@ export const CLOUDFLARE_WORKER_DEPLOY_TOOL = 'cloudflare_worker_deploy';
  * the registry contracts and in every approval detail: CORE
  * decides and approves, Muse's environment executes with the
  * owner's vault credentials. CORE holds no Cloudflare token.
- * (Credential of record on Muse's side, per the owner
- * 2026-12-23: the Global API Key connection
- * custom.cloudflare-global — full account scope. The earlier
- * cloudflare-core/core2/core3 tokens proved zone-scoped only
- * and are NOT authoritative.) */
+ * (Credential of record on Muse's side:
+ * custom.cloudflare-token — the owner's token of 2026-12-22
+ * that the whole no-card deploy procedure stands on. The
+ * cloudflare-core/core2/core3 tokens proved zone-scoped only;
+ * custom.cloudflare-global turned out NOT to hold a Global
+ * API Key (error 6103) and the custom.cloudflare-tokens road
+ * is closed (error 1001) — none of them is authoritative.) */
 export const DEPLOY_EXECUTION_MODE = 'core_decides_claude_executes';
 
 /** The deploy plane is an OPERATOR facility: only the

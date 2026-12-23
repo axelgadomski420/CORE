@@ -22,10 +22,13 @@ jednokierunkowy, a właściciel niczego więcej nie wkleja
 Transport: wyłącznie cf_deploy (bezpośrednie API Cloudflare,
 zastępnik połączenia custom.cloudflare-token z sejfu) — droga
 bez kart, ZERO wywołań /opt/hatch/bin/cloudflare.
-Poświadczeniem właściciela o pełnym zakresie kontowym jest
-Global API Key (połączenie custom.cloudflare-global, podany
-2026-12-23); wcześniejsze tokeny cloudflare-core/core2/core3
-miały zakres tylko strefowy i nie są obowiązujące.
+Obowiązujące poświadczenie deployu to custom.cloudflare-token
+(token właściciela z 2026-12-22, na którym stoi cała procedura
+deployu bez kart). Pozostałe warianty NIE działają jako
+poświadczenie kontowe: cloudflare-core/core2/core3 mają zakres
+tylko strefowy, custom.cloudflare-global nie zawiera Global
+API Key (błąd 6103), a droga custom.cloudflare-tokens jest
+zamknięta (błąd 1001).
 
 Użycie:
   execute_approved_deploys.py [--dry-run]
