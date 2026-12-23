@@ -1,0 +1,56 @@
+CORE 0.56.0-znak-axui — ZNAK AX (WARIANT B) W POWŁOCE CORE, W KOLORZE PODMIOTU INDYGO
+
+Polecenie właściciela z 2026-12-23 01:05 („Wez wszedzie daj to logo
+pasujace kolorem do koloru aplikacji... bo za duzo pustych a mam"):
+znak AX trafia wszędzie, gdzie w aplikacjach rodziny było puste
+miejsce po logo, w wersji pokolorowanej na kolor danego podmiotu.
+Ten przyrost domyka CORE — jedyną aplikację, której patch znaku nie
+objął w głównym przebiegu, bo drzewo CORE miało wtedy niezacommitowaną
+pracę przyrostu 0.55.0. Blokada ustała: 0.55.0-jasny-start jest na
+produkcji i w historii (head 90ce806), a ten ship wykonuje gotowy
+patch z ~/workspace/axui-znak-kolory/core-patch/PATCH.md krok w krok.
+
+Zakres (dokładnie wg PATCH.md; jeden kształt znaku — geometria
+wariantu B z pakietu logo-axui-2026-12-18 bez zmian, zmienia się
+tylko kolor):
+
+- public/icon.svg podmieniona: kafelek indygo CORE #3d348b (kolor
+  podmiotu z rejestru brandowego) + biały znak AX (dwie ścieżki
+  znaku mono, początek „M615 0"). Ikona zasila favicon, logo
+  nagłówka (<img class="logo">), manifest i ikony powiadomień SW.
+  Wychodzi dawna ikona sygnału (polyline na #0b0e13 z akcentem
+  #a5a0ff); sam akcent #a5a0ff zostaje w UI aplikacji i w rejestrze
+  tożsamości bez zmian — rejestr tożsamości NIETKNIĘTY.
+- Nowe pliki w public/: favicon-32.png, favicon-48.png,
+  apple-touch-icon.png (180), icon-192.png, icon-512.png.
+- scripts/build-public.mjs: pliki .png osadzane jako base64
+  (eksporty PUBLIC_FAVICON_32_PNG_B64, PUBLIC_FAVICON_48_PNG_B64,
+  PUBLIC_APPLE_TOUCH_ICON_PNG_B64, PUBLIC_ICON_192_PNG_B64,
+  PUBLIC_ICON_512_PNG_B64) — utf8 niszczył binaria, ta sama lekcja
+  co w generatorze assetów HALO. src/public-assets.ts
+  przeregenerowane (12 plików).
+- src/index.ts: trasy GET /favicon-32.png, /favicon-48.png,
+  /apple-touch-icon.png, /icon-192.png, /icon-512.png obok trasy
+  /icon.svg (dekodowanie base64, content-type image/png, cache
+  dobowy).
+- public/index.html: linki PNG 32/48 i apple-touch-icon obok
+  dotychczasowego <link rel="icon" href="/icon.svg">.
+- public/manifest.json: dopisane ikony PNG 192/512 do tablicy icons.
+- public/sw.js: CACHE core-shell-v23-aether → core-shell-v24-znak.
+- wrangler.toml: APP_VERSION 0.56.0-znak-axui.
+
+Testy zaktualizowane tam, gdzie kodowały STARY znak (linia
+sygnatury), wg PATCH.md:
+- worker.test.ts (~6512): expect(icon).toContain('polyline')
+  → oczekiwanie ścieżki znaku AX ('M615 0') i indygo '#3d348b'.
+- worker.test.ts (~8403, „the served shell IS the registry"):
+  expect(icon).toContain('#a5a0ff') → '#3d348b' (rejestr tożsamości
+  bez zmian; indygo to accent rejestru CORE — linia sygnatury
+  zostaje w UI, wychodzi tylko z faviconu).
+- worker.test.ts (dwie asercje): core-shell-v23-aether
+  → core-shell-v24-znak.
+
+Bez migracji D1 (MIGRATIONS_TO_APPLY = []), bez zmian API, bez
+zmian rejestru tożsamości. Ship drogą bez kart jednym procesem
+ship_core_cf.py (bezpośrednie API Cloudflare + push Git Data API),
+zgodnie z DEPLOY-BEZ-KART.

@@ -144,6 +144,7 @@ def gh_push(delta, message):
 # Ship 0.53.0-glowa-gpt-oss: brak nowych migracji (sama zmiana routingu głowy).
 # Ship 0.54.0-dokumenty: migracja 0042 (tabela generated_documents).
 # Ship 0.55.0-jasny-start: brak nowych migracji (sama zmiana domyślności motywu w app.js).
+# Ship 0.56.0-znak-axui: brak nowych migracji (znak AX w powłoce: icon.svg + ikony PNG).
 MIGRATIONS_TO_APPLY = []
 
 

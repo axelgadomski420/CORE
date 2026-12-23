@@ -171,6 +171,11 @@ import { voiceProvider } from './voice.js';
 import { TYPED_SPEECH_BACKCHANNELS, TYPED_SPEECH_REPAIRS, TypedSpeechError, expandTypedSpeech } from './typed-speech.js';
 import {
   PUBLIC_APP_JS,
+  PUBLIC_APPLE_TOUCH_ICON_PNG_B64,
+  PUBLIC_FAVICON_32_PNG_B64,
+  PUBLIC_FAVICON_48_PNG_B64,
+  PUBLIC_ICON_192_PNG_B64,
+  PUBLIC_ICON_512_PNG_B64,
   PUBLIC_ICON_SVG,
   PUBLIC_INDEX_HTML,
   PUBLIC_LEGAL_JS,
@@ -452,6 +457,23 @@ async function handleFetch(req: Request, env: Env, ctx?: ExecutionContext): Prom
     }
     if (method === 'GET' && path === '/icon.svg') {
       return new Response(PUBLIC_ICON_SVG, { headers: { 'content-type': 'image/svg+xml; charset=utf-8' } });
+    }
+    // 0.56 znak-axui: the AX sign as PNG icons (favicon 32/48,
+    // apple-touch 180, PWA 192/512) — embedded base64 in
+    // public-assets.ts, decoded here; the SVG above stays the
+    // primary icon, these cover the raster-only surfaces.
+    const pngIcons: Record<string, string> = {
+      '/favicon-32.png': PUBLIC_FAVICON_32_PNG_B64,
+      '/favicon-48.png': PUBLIC_FAVICON_48_PNG_B64,
+      '/apple-touch-icon.png': PUBLIC_APPLE_TOUCH_ICON_PNG_B64,
+      '/icon-192.png': PUBLIC_ICON_192_PNG_B64,
+      '/icon-512.png': PUBLIC_ICON_512_PNG_B64,
+    };
+    if (method === 'GET' && pngIcons[path]) {
+      const bin = atob(pngIcons[path]);
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      return new Response(bytes, { headers: { 'content-type': 'image/png', 'cache-control': 'public, max-age=86400' } });
     }
     // CF-22: the ecosystem's public front door (AppLink landing,
     // docs/ECOSYSTEM_IDENTITY.md §7). Server-rendered from

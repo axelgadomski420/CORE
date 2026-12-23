@@ -6509,9 +6509,10 @@ describe('CF-13 LUMEN (visual identity layer)', () => {
     expect(css).toContain('prefers-contrast');
     expect(css).toContain('body.hc');
     const icon = await (await worker.fetch('http://radar.local/icon.svg')).text();
-    expect(icon).toContain('polyline');
+    expect(icon).toContain('M615 0'); // the AX sign (variant B), not the old signal polyline
+    expect(icon).toContain('#3d348b'); // CORE indigo tile
     const sw = await (await worker.fetch('http://radar.local/sw.js')).text();
-    expect(sw).toContain('core-shell-v23-aether'); // AETHER bumped the shell cache for the 0.32 frontend build
+    expect(sw).toContain('core-shell-v24-znak'); // 0.56 bumped the shell cache for the AX sign build
   }, 60_000);
 
   it('buildSignalShape: seeded Mission Control data draws a real deterministic line; no data stays flat', async () => {
@@ -7638,7 +7639,7 @@ describe('CORE CF-20 (single-cron DREAMS + ULTRA shell)', () => {
   it('the served shell is the CF-20 ULTRA build (cache name + help view present)', async () => {
     const worker = await mf.getWorker();
     const sw = await (await worker.fetch('http://radar.local/sw.js')).text();
-    expect(sw).toContain('core-shell-v23-aether');
+    expect(sw).toContain('core-shell-v24-znak');
     const html = await (await worker.fetch('http://radar.local/')).text();
     expect(html).toContain('id="view-help"');
     expect(html).toContain('data-view="help"');
@@ -8400,7 +8401,7 @@ describe('CORE CF-22 (FINALNE UI v2: rejestr LUMEN X, AppLink na żywo, WOW, try
     expect(css).toContain('--acc-ink: #241d5e');
     expect(css).not.toContain('#39d0c4');
     expect(css).not.toContain('#7df0e4');
-    expect(icon).toContain('#a5a0ff');
+    expect(icon).toContain('#3d348b'); // 0.56: the AX sign tile is registry indigo; #a5a0ff stays the UI accent (css above)
     // CF-22 surfaces ship in the shell.
     expect(html).toContain('id="view-ecosystem"');
     expect(html).toContain('class="greet-anim"');
