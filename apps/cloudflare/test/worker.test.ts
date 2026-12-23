@@ -6492,14 +6492,16 @@ describe('CF-13 LUMEN (visual identity layer)', () => {
     const home = await worker.fetch('http://radar.local/');
     const html = await home.text();
     // The signal line lives in the Command Centre header card and
-    // in Mission Control; seals sit in approvals and DREAMS; the
-    // high-contrast toggle lives in Settings.
+    // in Mission Control; seals sit in approvals and DREAMS. The
+    // high-contrast toggle lived in Settings until 0.61 removed the
+    // settings view (owner rule: no settings screen) — contrast now
+    // flips via the conversation chip (setContrast in app.js).
     expect(html).toContain('sigChat');
     expect(html).toContain('sigMission');
     expect(html).toContain('sigChatState');
     expect(html).toContain('apprSeal');
     expect(html).toContain('dreamSeal');
-    expect(html).toContain('hcChk');
+    expect(html).not.toContain('hcChk');
     const css = await (await worker.fetch('http://radar.local/style.css')).text();
     expect(css).toContain('--glow');
     expect(css).toContain('tabular-nums');
@@ -6512,7 +6514,7 @@ describe('CF-13 LUMEN (visual identity layer)', () => {
     expect(icon).toContain('M615 0'); // the AX sign (variant B), not the old signal polyline
     expect(icon).toContain('#3d348b'); // CORE indigo tile
     const sw = await (await worker.fetch('http://radar.local/sw.js')).text();
-    expect(sw).toContain('core-shell-v25-epicka'); // 0.60 bumped the shell cache for the epic-registration build (0.56: v24-znak)
+    expect(sw).toContain('core-shell-v26-porzadki'); // 0.61 bumped the shell cache for the no-settings cleanup build (0.60: v25-epicka)
   }, 60_000);
 
   it('buildSignalShape: seeded Mission Control data draws a real deterministic line; no data stays flat', async () => {
@@ -7639,7 +7641,7 @@ describe('CORE CF-20 (single-cron DREAMS + ULTRA shell)', () => {
   it('the served shell is the CF-20 ULTRA build (cache name + help view present)', async () => {
     const worker = await mf.getWorker();
     const sw = await (await worker.fetch('http://radar.local/sw.js')).text();
-    expect(sw).toContain('core-shell-v25-epicka');
+    expect(sw).toContain('core-shell-v26-porzadki');
     const html = await (await worker.fetch('http://radar.local/')).text();
     expect(html).toContain('id="view-help"');
     expect(html).toContain('data-view="help"');
@@ -7694,8 +7696,10 @@ describe('CORE CF-20 (single-cron DREAMS + ULTRA shell)', () => {
     expect(legalJs).toContain('Klauzula');
     // UI_SYSTEM v1.0 alignment: light variant + theme choice, the
     // one thing of the day, the shared .lumen-seal, ultimate-vt-*
-    // transitions, the §4 number-light scale.
-    expect(html).toContain('id="themeSel"');
+    // transitions, the §4 number-light scale. (0.61: the theme
+    // choice moved from the removed Settings view's themeSel to
+    // the profile's lookSel.)
+    expect(html).toContain('id="lookSel"');
     expect(html).toContain('id="dayThing"');
     expect(html).toContain('lumen-seal');
     expect(css).toContain('html[data-theme="light"]');
@@ -9731,4 +9735,72 @@ describe('ARCYDZIEŁO 0.34 — intent app handlers (kontrakty aplikacji) + missi
     });
     expect(foreign.status).toBe(404);
   });
+});
+
+
+// --------------------------------------------------------------- CF-31 porządki po audycie live (0.61)
+// Audyt na żywo 2026-12-23 + zasady właściciela: (a) widok
+// „Ekosystem" i teksty dla odwiedzających bez starych nazw —
+// LUMLIST to dziś LENS, a zaparkowane STORE nie występuje
+// w prezentacji (pięć aktywnych aplikacji + Concordia);
+// (b) widoki bez logowania nie pokazują surowych komunikatów API
+// (401 = „wymaga zalogowania" + zachęta do logowania/darmowego
+// konta wg modelu: ID i samouczek za darmo, pełne konto 15 zł
+// miesięcznie — decyzja właściciela 2026-12-23 03:36);
+// (c) BRAK ekranu ustawień (zasada 2026-12-16): widok „Ustawienia"
+// znika z powłoki, karty operacyjne telefonii/numerów lądują
+// w Panelu admina, a przełącznik wyglądu zostaje w PROFILU
+// (start: Wygląd 3 jasny; zapisany wybór wygrywa).
+describe('CORE CF-31 (PORZĄDKI: nazwy ekosystemu, komunikaty bez logowania, brak ekranu ustawień)', () => {
+  it('served shell: no LUMLIST/STORE presentation, LENS and Concordia named', async () => {
+    const worker = await mf.getWorker();
+    const html = await (await worker.fetch('http://radar.local/')).text();
+    expect(html).not.toContain('LUMLIST');
+    expect(html).not.toContain('STORE');
+    expect(html).toContain('LENS (przeglądarka i poczta)');
+    expect(html).toContain('SALDO · HALO · LENS · LEGAL · CONCORDIA');
+    const appJs = await (await worker.fetch('http://radar.local/app.js')).text();
+    expect(appJs).not.toContain('LUMLIST');
+    expect(appJs).toContain('CORE · SALDO · HALO · LENS · LEGAL · CONCORDIA');
+  }, 60_000);
+
+  it('served shell: no settings view; telephony/numbers cards live in the admin view; look switcher lives in the profile', async () => {
+    const worker = await mf.getWorker();
+    const html = await (await worker.fetch('http://radar.local/')).text();
+    expect(html).not.toContain('id="view-settings"');
+    expect(html).not.toContain('data-view="settings"');
+    expect(html).not.toContain('id="apiKey"');
+    expect(html).not.toContain('id="themeLookSel"');
+    // Karty operacyjne nie zniknęły — są za bramką admina:
+    expect(html).toContain('id="telephonyBox"');
+    expect(html).toContain('id="numbersBox"');
+    expect(html.indexOf('id="numbersBox"')).toBeGreaterThan(html.indexOf('id="view-admin"'));
+    expect(html.indexOf('id="numbersBox"')).toBeLessThan(html.indexOf('id="view-help"'));
+    // Przełącznik wyglądu w profilu: 4 opcje wg modelu właściciela.
+    expect(html).toContain('id="lookSel"');
+    expect(html).toContain('value="w3-jasny"');
+    expect(html).toContain('value="w3-ciemny"');
+    expect(html).toContain('value="minimalistyczny"');
+    expect(html).toContain('value="gamingowy-ciemny"');
+    const appJs = await (await worker.fetch('http://radar.local/app.js')).text();
+    expect(appJs).not.toContain("showView('settings')");
+    expect(appJs).toContain('syncLookSel');
+    expect(appJs).toContain('currentLookChoice');
+  }, 60_000);
+
+  it('served app.js: unauthenticated surfaces speak human Polish, never raw API auth text', async () => {
+    const worker = await mf.getWorker();
+    const appJs = await (await worker.fetch('http://radar.local/app.js')).text();
+    // Zachęta zgodna z modelem rejestracji (darmowe ID + samouczek, pełne konto 15 zł):
+    expect(appJs).toContain('Te dane zobaczysz po zalogowaniu');
+    expect(appJs).toContain('Załóż darmowe konto');
+    expect(appJs).toContain('pełne konto z dostępem do aplikacji włączysz po samouczku za 15 zł');
+    // Sanitizacja 401 w errText:
+    expect(appJs).toContain("status === 401");
+    expect(appJs).toContain('wymaga zalogowania');
+    // Dok głosowy bez logowania: ludzki komunikat zamiast surowego błędu sesji:
+    expect(appJs).toContain('rozmowa głosowa działa po zalogowaniu');
+    // Domyślny start motywu powłoki: jasny (Wygląd 3 jasny), zapisany wybór wygrywa:
+    expect(appJs).toContain("localStorage.getItem('core_theme') || 'light'");
+  }, 60_000);
 });

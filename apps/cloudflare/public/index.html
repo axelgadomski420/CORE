@@ -79,7 +79,7 @@
   <!-- ============================================ Dzień dobry: powitanie (CF-21) -->
   <section class="view" id="view-welcome">
     <h2 class="view-title">Dzień dobry</h2>
-    <p class="day-thing">CORE to mózg ekosystemu: na nim stoi cała rodzina: SALDO (finanse i księgowość), HALO (sekretarka głosowa), LUMLIST (przeglądarka i poczta), LEGAL (prawnik od kruczków w umowach) i STORE (sklep). Jedno konto działa we wszystkich aplikacjach — zakładasz je raz, tutaj.</p>
+    <p class="day-thing">CORE to mózg ekosystemu: na nim stoi cała rodzina: SALDO (finanse i księgowość), HALO (sekretarka głosowa), LENS (przeglądarka i poczta), LEGAL (asystent od umów) i CONCORDIA (gra strategiczna). Jedno konto działa we wszystkich aplikacjach — zakładasz je raz, tutaj.</p>
     <div class="card">
       <b>Zacznijmy od konta ekosystemu</b>
       <p class="meta">Rejestracja pyta tylko o to, co potrzebne do umów. Po NIP-ie sami pobierzemy nazwę i adres z rejestru GUS — nie musisz przepisywać tego, co rejestr już wie.</p>
@@ -87,14 +87,14 @@
         <button class="act" id="btnGoRegister">Załóż konto</button>
         <button class="ghost" id="btnGoLogin">Mam już konto — loguję się</button>
       </div>
-      <p class="meta" style="margin-top:10px">Właściciel aplikacji wchodzi jak dotąd: osobistym linkiem startowym albo kluczem w Ustawieniach (widok „Więcej").</p>
+      <p class="meta" style="margin-top:10px">Właściciel aplikacji wchodzi jak dotąd: osobistym linkiem startowym, który sam wpisuje klucz dostępu.</p>
     </div>
   </section>
 
   <!-- ============================================ Rejestracja ekosystemu (CF-21) -->
   <section class="view" id="view-register">
     <h2 class="view-title">Załóż konto ekosystemu</h2>
-    <p class="day-thing">Te dane podajesz raz — dla CORE, SALDO, HALO, LUMLIST, LEGAL i STORE naraz. Rejestracja jest <b>darmowa</b>: od razu dostajesz swój numer ID i samouczek. Pełne konto (adres @axui.pl i dostęp do aplikacji) włączysz po samouczku jednym krokiem za 15 zł — jednorazowo, bez subskrypcji i bez pośpiechu.</p>
+    <p class="day-thing">Te dane podajesz raz — dla CORE, SALDO, HALO, LENS i LEGAL naraz. Rejestracja jest <b>darmowa</b>: od razu dostajesz swój numer ID i samouczek. Pełne konto (adres @axui.pl i dostęp do aplikacji) włączysz po samouczku jednym krokiem za 15 zł — jednorazowo, bez subskrypcji i bez pośpiechu.</p>
     <!-- CF-30: kreator w trzech krokach; linia postępu rysuje się
          jak sygnatura (ten sam język ruchu co strona znaku AXUI).
          Kroki można cofać i wracać — żaden krok niczego nie wysyła,
@@ -220,6 +220,18 @@
       <div class="accent-row" id="profileAccents"></div>
       <p class="meta" id="profileMsg"></p>
     </div>
+    <div class="card" id="profileLookBox">
+      <b>Wygląd aplikacji</b>
+      <p class="meta">CORE zaczyna od Wyglądu 3 „Meta Muse Apple" w jasnym wariancie. Twój zapisany wybór wygrywa przy każdym kolejnym wejściu i obowiązuje w całej rodzinie AXUI.</p>
+      <label class="kv"><span>Wygląd</span><select id="lookSel">
+        <option value="w3-jasny">Wygląd 3 — Meta Muse Apple, jasny (domyślny)</option>
+        <option value="w3-ciemny">Wygląd 3 — Meta Muse Apple, ciemny</option>
+        <option value="minimalistyczny">Minimalistyczny</option>
+        <option value="gamingowy-ciemny">Gamingowy, ciemny</option>
+      </select></label>
+      <p class="meta" id="lookMsg"></p>
+      <p class="meta">Drobniejsze rzeczy — większy druk, mniej ruchu, wyższy kontrast, spokojniejszy albo żywszy wariant — załatwisz rozmową: napisz w czacie „zmień mi motyw", a CORE podpyta, co Ci nie pasuje, i zastosuje zmianę na żywo. Ekranu ustawień nie ma i nie będzie — od tego jest rozmowa.</p>
+    </div>
     <div class="card" id="profileTownBox">
       <b>Warstwa miasteczkowa</b>
       <p class="meta">Aplikacje, które rozpoznają to konto i ten sam numer ID:</p>
@@ -238,7 +250,7 @@
     <h2 class="view-title">Pełne konto AXUI</h2>
     <p class="day-thing">Oto, co włącza pełna rejestracja — tylko prawdziwe funkcje, bez haczyków:</p>
     <div class="card offer-list">
-      <div class="offer-item"><b>Dostęp do aplikacji ekosystemu</b><span>Jednym kontem wchodzisz do SALDO (finanse i księgowość), HALO (sekretarka głosowa), LENS (przeglądarka i poczta) i LEGAL (asystent od umów) — przejścia AppLink działają bez ponownego logowania. STORE dołączy, gdy wystartuje. Plany płatne poszczególnych aplikacji (np. PRO) są osobnymi produktami — tu ich nie ma i nic samo się nie dopisze.</span></div>
+      <div class="offer-item"><b>Dostęp do aplikacji ekosystemu</b><span>Jednym kontem wchodzisz do SALDO (finanse i księgowość), HALO (sekretarka głosowa), LENS (przeglądarka i poczta) i LEGAL (asystent od umów) — przejścia AppLink działają bez ponownego logowania. Plany płatne poszczególnych aplikacji (np. PRO) są osobnymi produktami — tu ich nie ma i nic samo się nie dopisze.</span></div>
       <div class="offer-item"><b>Twój adres @axui.pl</b><span>Powstaje z Twojego imienia i nazwiska w chwili aktywacji — adres tożsamości w całym ekosystemie, przydzielony raz i Twój na zawsze.</span></div>
       <div class="offer-item"><b>Pełny epicki profil</b><span>Warstwa publiczna pod adresem core.axui.pl/p/TwójNumer, znak w wybranym kolorze, warstwa miasteczkowa i prywatna. Twój numer konta jest też numerem Twojej postaci w Concordii.</span></div>
       <div class="offer-item"><b>Koniec etapu wstępnego</b><span>Czat CORE i funkcje przypisane do konta działają bez bramki konta wstępnego.</span></div>
@@ -255,7 +267,7 @@
   <!-- ============================================ Logowanie kontem ekosystemu (CF-21) -->
   <section class="view" id="view-login">
     <h2 class="view-title">Logowanie</h2>
-    <p class="day-thing">To samo konto działa w całej rodzinie: CORE, SALDO, HALO, LUMLIST, LEGAL i STORE.</p>
+    <p class="day-thing">To samo konto działa w całej rodzinie: CORE, SALDO, HALO, LENS i LEGAL.</p>
     <div class="card">
       <label>Adres e-mail</label>
       <input id="loginEmail" class="grow" type="email" autocomplete="email" placeholder="Twój e-mail z rejestracji">
@@ -296,7 +308,7 @@
         <text class="g-sub" x="450" y="110">sekretarka</text>
       </svg>
       <p>Od teraz jednym kontem wchodzisz do całego ekosystemu: <b>CORE</b> — mózg, który Cię zna i uczy się co godzinę; <b>SALDO</b> — finanse i księgowość; <b>HALO</b> — sekretarka głosowa. Najpierw pokażę Ci CORE krok po kroku, po ludzku.</p>
-      <p class="meta">SALDO · HALO · LUMLIST · LEGAL · STORE — jedno konto, jeden ekosystem.</p>
+      <p class="meta">SALDO · HALO · LENS · LEGAL · CONCORDIA — jedno konto, jeden ekosystem.</p>
     </div>
     <button class="act big" id="btnGreetStart">Zacznij poznawać CORE</button>
     <button class="ghost big" id="btnGreetLater">Później — idę od razu do aplikacji</button>
@@ -428,7 +440,7 @@
       <div class="row" style="margin-top:8px"><button class="ghost" id="btnGoProfile">Mój profil</button><button class="ghost" id="btnLogout">Wyloguj się</button></div>
     </div>
     <div class="more-list" id="navExtra">
-      <button data-view="ecosystem">Ekosystem <span>SALDO · HALO · LUMLIST · LEGAL · STORE — jedno konto, przejścia AppLink</span></button>
+      <button data-view="ecosystem">Ekosystem <span>SALDO · HALO · LENS · LEGAL · CONCORDIA — jedno konto, przejścia AppLink</span></button>
       <button data-view="tutorial">Samouczek <span>„Na dzień dobry" — krok po kroku</span></button>
       <button data-view="mission">Mission Control <span>zadania krok po kroku</span></button>
       <button data-view="approvals">Potwierdzenia <span>co czeka na Twoją decyzję</span></button>
@@ -437,7 +449,6 @@
       <button data-view="documents">Dokumenty <span>wzory SALDO i LEGAL w jednym miejscu — tworzysz rozmową</span></button>
       <button data-view="memory">Pamięć i logi <span>co CORE pamięta</span></button>
       <button data-view="dreams">Sny i brief <span>nocne porządki i poranny brief</span></button>
-      <button data-view="settings">Ustawienia <span>wygląd i numery telefonów</span></button>
       <button data-view="admin" id="menuAdminBtn" hidden>Panel admina <span>tylko dla administratora</span></button>
       <button data-view="help">Pomoc <span>jak działa CORE</span></button>
       <button data-view="legal">RODO i prawo <span>dokumenty i zgody</span></button>
@@ -501,7 +512,7 @@
     <div class="card">
       <div class="row"><b>Akcje wymagające potwierdzenia</b><button class="ghost" id="btnApprRefresh">Odśwież</button></div>
       <p class="meta">Zatwierdzenie wywołania integracji wykonuje je dopiero po Twojej decyzji; kroki misji przechodzą bramkę GUARDIAN (CF-7). Odrzucenie niczego nie wykonuje.</p>
-      <p class="meta"><b>Numer telefonu — jak działać:</b> 1) wybierasz numer (przy zakupie testu albo w Ustawieniach), 2) zatwierdzasz zakup tutaj — to wydatek, więc zawsze czeka na Twoje „Zatwierdź" i mieści się w budżecie, 3) numer działa: rozmowy prowadzi CORE, a minuty biorą się z pul agenta odnawianych co miesiąc (zużycie: Licznik). Pełen mini poradnik: Pomoc → „Numer telefonu — jak działać".</p>
+      <p class="meta"><b>Numer telefonu — jak działać:</b> 1) wybierasz numer (przy zakupie testu albo w Panelu admina), 2) zatwierdzasz zakup tutaj — to wydatek, więc zawsze czeka na Twoje „Zatwierdź" i mieści się w budżecie, 3) numer działa: rozmowy prowadzi CORE, a minuty biorą się z pul agenta odnawianych co miesiąc (zużycie: Licznik). Pełen mini poradnik: Pomoc → „Numer telefonu — jak działać".</p>
       <div id="apprList" class="meta">—</div>
       <div class="seal lumen-seal" id="apprSeal" hidden></div>
     </div>
@@ -619,71 +630,6 @@
     </div>
   </section>
 
-  <!-- ============================================ Ustawienia -->
-  <section class="view" id="view-settings">
-    <h2 class="view-title">Ustawienia</h2>
-    <div class="card">
-      <label>Twój klucz dostępu — zapisany tylko w tej przeglądarce</label>
-      <input id="apiKey" class="grow" type="password" placeholder="rdr_xxxxxxxx.…">
-      <div class="row" style="margin-top:10px"><button class="act" id="btnSaveKey">Zapisz klucz</button><span class="meta" id="keyMsg"></span></div>
-      <p class="meta">Najprościej: otwieraj CORE swoim osobistym linkiem startowym — klucz wpisuje się sam i nie musisz nic robić w tym polu. Pole zostaje na wypadek wymiany klucza. Głos serwerowy działa tylko, gdy Worker ma klucz Groq; bez niego CORE używa głosu przeglądarki.</p>
-    </div>
-    <div class="card">
-      <b>Wyświetlanie — LUMEN</b>
-      <label class="kv"><span>Motyw aplikacji</span><select id="themeSel"><option value="dark">Ciemny (grafit i światło)</option><option value="light">Jasny (papier i światło)</option></select></label>
-      <label class="inline"><input type="checkbox" id="hcChk"> Wysoki kontrast: pogrubione linie i kontury zamiast poświaty</label>
-      <p class="meta">Żywa linia sygnału w Centrum Komend i Mission Control jest rysowana z prawdziwych danych Mission Control (aktywność piramidy, findings, trafność FORECAST) — bez danych pozostaje płaska i przygaszona. Pulsowanie linii i przejścia widoków respektują systemowe ustawienie „ogranicz ruch" (prefers-reduced-motion): wtedy linia jest statyczna, a widoki zmieniają się bez animacji.</p>
-    </div>
-
-    <div class="card">
-      <b>Motyw — Nakładka Jednego UI</b>
-      <p class="meta">Ten sam motyw obowiązuje w całej rodzinie aplikacji i mieszka w Twoim profilu CORE — nie tylko w tej przeglądarce. Możesz go też zmienić rozmową: w pasku intencji wpisz „zmień mi motyw", a CORE podpyta, co Ci nie pasuje, i zastosuje zmianę na żywo. Cofnij działa tak samo.</p>
-      <label class="kv"><span>Wygląd (rodzina AXUI)</span><select id="themeLookSel">
-        <option value="wyglad-3">Wygląd 3 — Meta Muse Apple (główny, domyślny)</option>
-        <option value="wyglad-1">Wygląd 1 — spokój i praca</option>
-        <option value="wyglad-2">Wygląd 2 — energia i gry</option>
-      </select></label>
-      <label class="kv"><span>Wariant motywu</span><select id="themeVariantSel">
-        <option value="domyslny">Domyślny (grafit i indygo CORE)</option>
-        <option value="ciemniejszy">Ciemniejszy</option>
-        <option value="jasniejszy">Jaśniejszy (papier)</option>
-        <option value="spokojniejszy">Spokojniejszy</option>
-        <option value="zywszy">Żywszy</option>
-        <option value="wiekszy-druk">Większy druk</option>
-        <option value="wysoki-kontrast">Wysoki kontrast</option>
-        <option value="mniej-ruchu">Mniej ruchu</option>
-      </select></label>
-      <label class="inline"><input type="checkbox" id="themeFontChk"> Duży druk (profile dostępności)</label>
-      <label class="inline"><input type="checkbox" id="themeMotionChk"> Mniej ruchu — bez animacji (statyka)</label>
-      <label class="inline"><input type="checkbox" id="themeMotionModeChk"> Tryb ruchu — jedna sprawa, cele dotykowe min. 72 px, głos jako droga główna</label>
-      <p class="meta" id="themeMsg"></p>
-    </div>
-    <div class="card">
-      <h2>Połączenia telefoniczne</h2>
-      <div id="telephonyBox" class="meta">—</div>
-    </div>
-    <div class="card">
-      <h2>Numery telefonów — automatyczny zakup (Zadarma)</h2>
-      <div id="numbersBox" class="meta">—</div>
-      <div class="row" style="margin-top:8px">
-        <button class="act" id="btnBuyMain">Kup numer główny CORE</button>
-        <button class="ghost" id="btnSyncNumbers">Synchronizuj z Zadarma</button>
-        <button class="ghost" id="btnRenewScan">Skanuj odnowienia</button>
-      </div>
-      <div class="row" style="margin-top:8px">
-        <label class="meta"><input type="checkbox" id="numRequireApproval"> zakup wymaga mojej akceptacji</label>
-        <label class="meta"><input type="checkbox" id="numAutoProvision"> numer dla każdego nowego użytkownika</label>
-        <label class="meta"><input type="checkbox" id="numAutoRenew"> automatyczne odnawianie</label>
-      </div>
-      <div class="row" style="margin-top:8px">
-        <input id="numBudget" type="number" min="0" step="1" placeholder="Limit budżetu mies. (zł, puste = brak)" style="max-width:230px">
-        <input id="numSip" type="text" placeholder="SIP ID / adres mostka (routing numerów)" class="grow">
-        <button class="ghost" id="btnSaveNumSettings">Zapisz ustawienia numerów</button>
-      </div>
-      <div class="meta" id="numbersNote">Zakup numeru to wydatek: przy włączonej akceptacji zamówienie czeka w „Potwierdzeniach" i rusza dopiero po Twoim „Zatwierdź". Bez kluczy API Zadarma (sekrety Workera) panel pokazuje stan unconfigured i niczego nie kupuje.</div>
-    </div>
-  </section>
-
   <!-- ============================================ Panel admina (CF-16) -->
   <section class="view" id="view-admin">
     <h2 class="view-title">Panel admina</h2>
@@ -748,6 +694,34 @@
         <span class="meta" id="reliabilityMsg"></span>
       </div>
     </div>
+    <div class="card">
+      <b>Telefonia i numery — administracja</b>
+      <p class="meta">Karty operacyjne właściciela: stan telefonii i automatyczny zakup numerów Zadarma. Przeniesione z dawnego widoku „Ustawienia" (usuniętego decyzją właściciela: brak ekranu ustawień — resztę załatwia rozmowa z CORE). Zakupy numerów nadal przechodzą przez Potwierdzenia i budżet organizacji.</p>
+    </div>
+    <div class="card">
+      <h2>Połączenia telefoniczne</h2>
+      <div id="telephonyBox" class="meta">—</div>
+    </div>
+    <div class="card">
+      <h2>Numery telefonów — automatyczny zakup (Zadarma)</h2>
+      <div id="numbersBox" class="meta">—</div>
+      <div class="row" style="margin-top:8px">
+        <button class="act" id="btnBuyMain">Kup numer główny CORE</button>
+        <button class="ghost" id="btnSyncNumbers">Synchronizuj z Zadarma</button>
+        <button class="ghost" id="btnRenewScan">Skanuj odnowienia</button>
+      </div>
+      <div class="row" style="margin-top:8px">
+        <label class="meta"><input type="checkbox" id="numRequireApproval"> zakup wymaga mojej akceptacji</label>
+        <label class="meta"><input type="checkbox" id="numAutoProvision"> numer dla każdego nowego użytkownika</label>
+        <label class="meta"><input type="checkbox" id="numAutoRenew"> automatyczne odnawianie</label>
+      </div>
+      <div class="row" style="margin-top:8px">
+        <input id="numBudget" type="number" min="0" step="1" placeholder="Limit budżetu mies. (zł, puste = brak)" style="max-width:230px">
+        <input id="numSip" type="text" placeholder="SIP ID / adres mostka (routing numerów)" class="grow">
+        <button class="ghost" id="btnSaveNumSettings">Zapisz ustawienia numerów</button>
+      </div>
+      <div class="meta" id="numbersNote">Zakup numeru to wydatek: przy włączonej akceptacji zamówienie czeka w „Potwierdzeniach" i rusza dopiero po Twoim „Zatwierdź". Bez kluczy API Zadarma (sekrety Workera) panel pokazuje stan unconfigured i niczego nie kupuje.</div>
+    </div>
   </section>
 
   <!-- ============================================ Pomoc (CF-20) -->
@@ -759,7 +733,7 @@
     </div>
     <div class="card">
       <h2>Start: nic nie wpisujesz</h2>
-      <p class="meta">Otwierasz swój <b>osobisty link startowy</b> do CORE i od razu rozmawiasz — link sam wpisuje Twój klucz dostępu, a adres po otwarciu czyści się automatycznie. Nie ma formularza logowania i nie ma nic do przepisywania. To pole w <b>Ustawieniach</b> jest tylko na wypadek wymiany klucza.</p>
+      <p class="meta">Otwierasz swój <b>osobisty link startowy</b> do CORE i od razu rozmawiasz — link sam wpisuje Twój klucz dostępu, a adres po otwarciu czyści się automatycznie. Nie ma formularza logowania i nie ma nic do przepisywania. Konto ekosystemu logujesz e-mailem i hasłem w widoku <b>Logowanie</b>.</p>
     </div>
     <div class="card">
       <h2>Połączenie i pisanie w trakcie rozmowy</h2>
@@ -783,13 +757,13 @@
     </div>
     <div class="card">
       <h2>Numer telefonu — jak działać (mini poradnik)</h2>
-      <p class="meta"><b>Krok 1: wybierasz numer.</b> Przy zakupie wersji testowej numer zgłasza się sam do workflow numerów; osobno kupisz go też w <b>Ustawieniach</b> (karta numerów). Numer jest przypisany do Twojej organizacji na opłacony okres.</p>
+      <p class="meta"><b>Krok 1: wybierasz numer.</b> Przy zakupie wersji testowej numer zgłasza się sam do workflow numerów; osobno kupisz go też w <b>Panelu admina</b> (karta numerów). Numer jest przypisany do Twojej organizacji na opłacony okres.</p>
       <p class="meta"><b>Krok 2: zatwierdzasz zakup.</b> Zakup numeru to wydatek, więc zamówienie czeka w <b>Potwierdzeniach</b> na Twoje „Zatwierdź" i musi zmieścić się w ustawionym budżecie miesięcznym. Nic nie kupuje się samo i po cichu.</p>
       <p class="meta"><b>Krok 3: numer działa.</b> Rozmowy prowadzi <b>CORE — to on jest głównym do rozmów</b>. (W aplikacji HALO odbiera sekretarka i przekazuje sprawy do CORE.) Minuty biorą się z pul agenta: 60 minut stacjonarnych + 60 komórkowych na agenta, i <b>odnawiają się co miesiąc</b>. Zużycie i stan pul sprawdzisz w <b>Liczniku</b>. Wersję testową możesz przedłużyć doładowaniem numeru (+7 dni za 5 zł brutto) w Liczniku.</p>
     </div>
     <div class="card">
       <h2>Numery i pamięć</h2>
-      <p class="meta">Numery telefonów kupuje automatyzacja Zadarma z widoku <b>Ustawienia</b> (karta numerów): zakup to wydatek, więc przy włączonej akceptacji najpierw trafia do Potwierdzeń. CORE uczy się cały czas: co godzinę przegląda sieć i aktualizuje profile ludzi, w nocy DREAMS konsoliduje (widok <b>Sny i brief</b>), a pamięć i podsumowania sesji znajdziesz w <b>Pamięć i logi</b>. Dane nie wychodzą poza zarejestrowane integracje i zatwierdzone modele — pamięć i dane o ludziach nigdy nie są wysyłane na zewnątrz. Wszystkie dokumenty prawne (polityka prywatności, polityka cookies, regulamin, klauzula AI) i zarządzanie zgodami znajdziesz w jednym miejscu: widok <b>RODO i prawo</b>.</p>
+      <p class="meta">Numery telefonów kupuje automatyzacja Zadarma z <b>Panelu admina</b> (karta numerów): zakup to wydatek, więc przy włączonej akceptacji najpierw trafia do Potwierdzeń. CORE uczy się cały czas: co godzinę przegląda sieć i aktualizuje profile ludzi, w nocy DREAMS konsoliduje (widok <b>Sny i brief</b>), a pamięć i podsumowania sesji znajdziesz w <b>Pamięć i logi</b>. Dane nie wychodzą poza zarejestrowane integracje i zatwierdzone modele — pamięć i dane o ludziach nigdy nie są wysyłane na zewnątrz. Wszystkie dokumenty prawne (polityka prywatności, polityka cookies, regulamin, klauzula AI) i zarządzanie zgodami znajdziesz w jednym miejscu: widok <b>RODO i prawo</b>.</p>
     </div>
     <div class="card">
       <h2>Ekosystem, AppLink i tryb wideo</h2>

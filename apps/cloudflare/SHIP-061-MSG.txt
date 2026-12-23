@@ -1,0 +1,70 @@
+CORE 0.61.0-porzadki-bez-ustawien — paczka poprawek po przeglądzie aplikacji na żywo (audyt live 2026-12-23) i rozstrzygnięcia właściciela
+
+Punkt 2 — widok „Ekosystem" i teksty dla odwiedzających bez starych nazw:
+LUMLIST zamienione na obowiązujące LENS, a zaparkowane STORE usunięte
+z prezentacji (decyzja właściciela „Store zostaw narazie" 2026-12-22).
+Prezentacja pokazuje pięć aktywnych aplikacji (CORE, SALDO, HALO, LENS,
+LEGAL) oraz Concordię — zgodnie ze stanem faktycznym, bez dopisywania
+funkcji. Miejsca: powłoka (tekst startowy, rejestracja, logowanie,
+powitanie, przycisk Ekosystem w menu „Więcej"), karta konta ekosystemu
+w app.js, kroki samouczka (krok „LENS i LEGAL" bez dopisku LUMLIST;
+osobny krok „STORE i Concordia" zastąpiony krokiem o samej Concordii).
+Wewnętrzny rejestr tożsamości (klucz LUMLIST w identity.ts) i etykieta
+koloru grafitowego w palecie znaku profilu zostają — to nie prezentacja
+aplikacji. Rejestr AppLink (CORE/SALDO/HALO) bez zmian.
+
+Punkt 3 — CORE bez logowania mówi po ludzku:
+surowe angielskie komunikaty techniczne znikają z powierzchni dla
+niezalogowanych. errText sanityzuje 401 do „wymaga zalogowania" (koniec
+wycieku „unauthorized — API key required (Authorization: Bearer <key>)"
+w Mission Control i wszędzie, gdzie errText był renderowany). Widoki
+otwierane bez klucza (Mission Control, Ekosystem, Potwierdzenia,
+Licznik, Integracje, Dokumenty, Test, Presety, Pamięć) pokazują
+zachętę zgodną z modelem rejestracji: zaloguj się albo załóż darmowe
+konto — numer ID i samouczek od razu, pełne konto z dostępem do
+aplikacji po samouczku za 15 zł miesięcznie (przyciski: Logowanie /
+Rejestracja). Sformułowanie „miesięcznie" wg najnowszej decyzji
+właściciela 2026-12-23 03:36 (zamiana wcześniejszego „jednorazowo"
+na abonament); sama konwersja żywej ceny Stripe z 0.60 (jeszcze
+jednorazowa) na subskrypcję to osobny przyrost — ten przyrost cen
+nie zmienia, poprawia tylko własne, nowe teksty zachęty. Dok głosowy po „Mów do CORE" bez logowania mówi wprost,
+że rozmowa głosowa działa po zalogowaniu, zamiast surowego błędu
+sesji. Komunikaty „sprawdź klucz API" i żargon zakresów (brain:memory)
+usunięte z tych powierzchni; powierzchnie administracyjne za bramką
+admina zostają diagnostyczne.
+
+Punkt 4 — BRAK ekranu ustawień (zasada właściciela 2026-12-16):
+widok „Ustawienia" usunięty z nawigacji i powłoki w całości.
+Rozliczenie pozycji, które w nim mieszkały:
+- Wygląd rodziny (Nakładka Jednego UI) — NIE znika: przełącznik
+  wyglądu mieszka teraz w PROFILU (doprecyzowanie właściciela
+  2026-12-23 03:22): start Wygląd 3 jasny; opcje: Wygląd 3 ciemny,
+  minimalistyczny, gamingowy ciemny; zapisany wybór wygrywa.
+  Przełącznik pisze do tych samych rejestrów (profil CORE PUT
+  /v1/theme + localStorage core_theme), bez nowego magazynu stanu.
+- Warianty motywu, duży druk, mniej ruchu, tryb ruchu, wysoki
+  kontrast — droga czatowa istniała i zostaje jedyną: intencja
+  core.theme.change („zmień mi motyw") pisze do tego samego rekordu
+  user_theme_prefs; kontrast ma dodatkowo chip w rozmowie
+  (przepięty z usuniętego checkboxa na setContrast/localStorage).
+- Numery telefonów i Połączenia telefoniczne (karty operacyjne
+  Zadarma: zakup numeru głównego, synchronizacja, skan odnawień,
+  akceptacja/automatyczny przydział/odnawianie, budżet, SIP ID) —
+  przeniesione do Panelu admina za istniejącą bramką administratora
+  (diagnostyka i konfiguracja organizacji, nie ustawienia
+  użytkownika). Zakupy nadal przechodzą przez Potwierdzenia i budżet.
+- Klucz dostępu (ręczne pole klucza) — USUNIĘTE bez zastępstwa
+  w UI: to świadoma luka do raportu. Wejścia, które zostają:
+  osobisty link startowy (sam wpisuje klucz) i logowanie kontem
+  ekosystemu (e-mail + hasło). Ręczna wymiana klucza wklejeniem
+  w pole formularza nie ma już drogi w aplikacji.
+Teksty pomocy i podpowiedzi przepięte z „Ustawień" na Panel admina /
+link startowy / Logowanie; intencje doku głosowego: „numery" →
+Panel admina, „ustawienia" wypada z mapy (rozmowa z CORE),
+„wygląd"/„profil" → Profil. Cache powłoki: core-shell-v26-porzadki.
+
+Testy: nowy blok CF-31 (nazwy w serwowanej powłoce, brak widoku
+ustawień + karty w adminie + przełącznik wyglądu w profilu,
+komunikaty bez logowania i domyślny jasny start motywu) + zaktuali-
+zowane piny cache SW. Bez migracji, bez zmian cen, STORE nietknięte
+poza usunięciem z prezentacji.

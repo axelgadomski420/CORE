@@ -24,9 +24,38 @@ function esc(s) {
   });
 }
 function errText(body, status) {
+  // 0.61: odpowiedź 401 NIGDY nie wycieka do UI w surowej postaci —
+  // komunikat API („unauthorized — API key required (Authorization:
+  // Bearer <key>)") nazywa nagłówki i klucze, a dla odwiedzającego
+  // jest bezużyteczny. Po ludzku: wymaga zalogowania.
+  if (status === 401) return 'wymaga zalogowania';
   if (body && body.error) return body.error.code + ' — ' + body.error.message;
   return 'HTTP ' + status;
 }
+
+// 0.61: stan dla widoków otwieranych bez logowania (Mission Control,
+// Ekosystem, Potwierdzenia, Licznik itd.). Zamiast surowego błędu
+// API — zachęta zgodna z modelem rejestracji właściciela: darmowe
+// konto daje numer ID i samouczek, pełne konto (dostęp do aplikacji)
+// włącza się po samouczku za 15 zł jednorazowo.
+function loginEncouragement() {
+  return '<div class="empty">Te dane zobaczysz po zalogowaniu.<br>Nie masz konta? Załóż je za darmo — od razu dostaniesz swój numer ID i samouczek, a pełne konto z dostępem do aplikacji włączysz po samouczku za 15 zł miesięcznie.' +
+    '<div class="row" style="margin-top:10px"><button class="act goto-login" type="button">Zaloguj się</button><button class="ghost goto-register" type="button">Załóż darmowe konto</button></div></div>';
+}
+function noDataHtml() {
+  if (!key()) return loginEncouragement();
+  return '<span class="empty">Brak danych — CORE nie przyjął zapytania. Spróbuj ponownie za chwilę.</span>';
+}
+function noDataText() {
+  if (!key()) return 'Po zalogowaniu zobaczysz swoje dane. Nie masz konta? Załóż je za darmo w widoku „Więcej" — pełne konto włączysz po samouczku za 15 zł miesięcznie.';
+  return 'Brak danych — CORE nie przyjął zapytania. Spróbuj ponownie za chwilę.';
+}
+document.addEventListener('click', function (e) {
+  var t = e.target;
+  if (!t || !t.closest) return;
+  if (t.closest('.goto-login')) showView('login');
+  else if (t.closest('.goto-register')) showView('register');
+});
 
 // ------------------------------------------------------------ views
 function showView(name) {
@@ -651,7 +680,7 @@ function renderConstellation(mission, findings) {
 }
 function refreshMission() {
   api('/v1/mission-control').then(function (r) {
-    if (r.status !== 200) { $('missionGrid').innerHTML = '<div class="card"><span class="empty">Brak danych — ' + esc(errText(r.body, r.status)) + '</span></div>'; return; }
+    if (r.status !== 200) { $('missionGrid').innerHTML = '<div class="card">' + (key() ? '<span class="empty">Brak danych — ' + esc(errText(r.body, r.status)) + '</span>' : loginEncouragement()) + '</div>'; return; }
     var d = r.body;
     $('missionMeta').textContent = 'wygenerowano: ' + d.generated_at;
     setSignalShape(buildSignalShape(d));
@@ -715,7 +744,7 @@ function fmtDetail(d) {
 }
 function refreshApprovals() {
   api('/v1/approvals').then(function (r) {
-    if (r.status !== 200) { $('apprList').innerHTML = '<span class="empty">Brak danych — ' + esc(errText(r.body, r.status)) + '</span>'; return; }
+    if (r.status !== 200) { $('apprList').innerHTML = key() ? '<span class="empty">Brak danych — ' + esc(errText(r.body, r.status)) + '</span>' : loginEncouragement(); return; }
     var items = r.body.items || [];
     refreshApprovalPill();
     if (items.length === 0) { $('apprList').innerHTML = '<span class="empty">Brak akcji oczekujących na potwierdzenie.</span>'; return; }
@@ -756,7 +785,7 @@ function poolBar(prefix, p) {
 }
 function refreshCounter() {
   api('/v1/core/balance').then(function (r) {
-    if (r.status !== 200) { $('landDetail').textContent = 'Brak danych — sprawdź klucz API.'; return; }
+    if (r.status !== 200) { $('landDetail').textContent = noDataText(); return; }
     poolBar('land', r.body.pools.landline);
     poolBar('mob', r.body.pools.mobile);
     $('agentsCount').textContent = r.body.agents_active;
@@ -828,7 +857,7 @@ $('btnBuyPack').addEventListener('click', function () {
 // never defaulted on.
 function refreshTest() {
   api('/v1/core/test').then(function (r) {
-    if (r.status !== 200) { $('testStatus').innerHTML = '<span class="empty">Brak danych — sprawdź klucz API.</span>'; return; }
+    if (r.status !== 200) { $('testStatus').innerHTML = noDataHtml(); return; }
     var t = r.body;
     var html = '';
     if (t.active && t.plan) {
@@ -920,7 +949,7 @@ function showNumberWow(number) {
 // ------------------------------------------------------------ presets (CF-12)
 function refreshPresets() {
   api('/v1/core/presets').then(function (r) {
-    if (r.status !== 200) { $('presetList').innerHTML = '<span class="empty">Brak danych — sprawdź klucz API.</span>'; return; }
+    if (r.status !== 200) { $('presetList').innerHTML = noDataHtml(); return; }
     var items = r.body.items || [];
     if (!items.length) { $('presetList').innerHTML = '<span class="empty">Brak presetów.</span>'; return; }
     var html = '';
@@ -969,7 +998,7 @@ $('btnPresetRefresh').addEventListener('click', refreshPresets);
 function refreshIntegrations() {
   refreshPresets();
   api('/v1/core/integrations').then(function (r) {
-    if (r.status !== 200) { $('intList').innerHTML = '<span class="empty">Brak danych — sprawdź klucz API.</span>'; return; }
+    if (r.status !== 200) { $('intList').innerHTML = noDataHtml(); return; }
     var items = r.body.items || [];
     // Applications: the distinct app_keys of the registry + '*' —
     // the PWA's context selector mirrors exactly this.
@@ -1011,7 +1040,7 @@ function refreshDocuments() {
   var box = $('docSources');
   if (!box) return;
   api('/v1/core/documents').then(function (r) {
-    if (r.status !== 200) { box.innerHTML = '<span class="empty">Brak danych — sprawdź klucz API.</span>'; return; }
+    if (r.status !== 200) { box.innerHTML = noDataHtml(); return; }
     var sources = (r.body && r.body.sources) || [];
     if (!sources.length) { box.innerHTML = '<span class="empty">Brak rejestrów dokumentów.</span>'; return; }
     // Szkice wygenerowane rozmową (status 'generated'): osobna
@@ -1094,7 +1123,7 @@ function refreshMemory() {
   var subject = $('subjectSel').value;
   var path = '/v1/brain/memory?limit=50' + (subject ? '&subject_key=' + encodeURIComponent(subject) : '');
   api(path).then(function (r) {
-    if (r.status !== 200) { $('memList').innerHTML = '<span class="empty">Brak danych — klucz potrzebuje zakresu brain:memory:read.</span>'; return; }
+    if (r.status !== 200) { $('memList').innerHTML = key() ? '<span class="empty">Brak danych — ' + esc(errText(r.body, r.status)) + '</span>' : loginEncouragement(); return; }
     var items = (r.body.data && r.body.data.items) || [];
     renderMemoryInto($('memList'), items);
     // Populate the subject selector from real subject_keys.
@@ -1577,8 +1606,8 @@ $('btnZadarmaClear').addEventListener('click', function () {
 // CF-20 zero-typing sign-in: the owner's start link carries the
 // API key in the URL FRAGMENT (#key=rdr_...). A fragment is never
 // sent to the server and never lands in query logs; we adopt it
-// into the same localStorage slot the Settings field uses, then
-// scrub the address bar so the key does not linger on screen.
+// into the localStorage slot, then scrub the address bar so the
+// key does not linger on screen.
 (function adoptFragmentKey() {
   try {
     var m = /(?:^#|&)key=([^&]+)/.exec(location.hash || '');
@@ -1587,21 +1616,17 @@ $('btnZadarmaClear').addEventListener('click', function () {
       if (candidate.indexOf('rdr_') === 0) localStorage.setItem('core_api_key', candidate);
       history.replaceState(null, '', location.pathname + location.search);
     }
-  } catch (e) { /* storage/history unavailable — the Settings field still works */ }
+  } catch (e) { /* storage/history unavailable — pozostaje logowanie kontem ekosystemu */ }
 })();
-$('btnSaveKey').addEventListener('click', function () {
-  localStorage.setItem('core_api_key', $('apiKey').value.trim());
-  $('keyMsg').textContent = 'Zapisano.';
-  refreshMinutesPill();
-  refreshApprovalPill();
-  refreshAdminVisibility();
-  refreshTelephony();
-});
-$('apiKey').value = key();
-$('hcChk').addEventListener('change', function () {
-  try { localStorage.setItem('core_hc', $('hcChk').checked ? '1' : '0'); } catch (e) { /* storage unavailable */ }
+// 0.61: pole klucza i przełącznik kontrastu zniknęły razem z widokiem
+// „Ustawienia" (brak ekranu ustawień — zasada właściciela 2026-12-16).
+// Klucz wchodzi osobistym linkiem startowym (powyżej) albo logowaniem
+// kontem ekosystemu; kontrast przełącza chip w rozmowie (setContrast)
+// i rozmowa z CORE.
+function setContrast(hc) {
+  try { localStorage.setItem('core_hc', hc ? '1' : '0'); } catch (e) { /* storage unavailable */ }
   applyContrast();
-});
+}
 if ('serviceWorker' in navigator) {
   navigator.serviceWorker.register('/sw.js').catch(function () {});
 }
@@ -1636,7 +1661,7 @@ function dockParseCommand(raw) {
   if (call) return { intent: 'call', target: call[1].trim() };
   var show = text.match(/^(pokaż|pokaz|otwórz|otworz|przejdź do|przejdz do)\s+(.+)$/);
   if (show) {
-    var views = { 'misje': 'mission', 'misję': 'mission', 'zatwierdzenia': 'approvals', 'akceptacje': 'approvals', 'panel': 'admin', 'panel admina': 'admin', 'pamięć': 'memory', 'pamiec': 'memory', 'integracje': 'integrations', 'numery': 'settings', 'ustawienia': 'settings', 'sny': 'dreams', 'czat': 'chat', 'rozmowę': 'chat', 'rozmowe': 'chat' };
+    var views = { 'misje': 'mission', 'misję': 'mission', 'zatwierdzenia': 'approvals', 'akceptacje': 'approvals', 'panel': 'admin', 'panel admina': 'admin', 'pamięć': 'memory', 'pamiec': 'memory', 'integracje': 'integrations', 'numery': 'admin', 'sny': 'dreams', 'czat': 'chat', 'rozmowę': 'chat', 'rozmowe': 'chat', 'profil': 'profile', 'wygląd': 'profile', 'wyglad': 'profile' };
     if (views[show[2].trim()]) return { intent: 'show_view', view: views[show[2].trim()] };
   }
   if (/^ile (mam|zostało|zostalo|jest)\s+(minut|agentów|agentow)/.test(text)) return { intent: 'balance' };
@@ -1648,7 +1673,9 @@ function dockEnsureSession() {
   if (state.sessionId) return Promise.resolve(true);
   return api('/v1/core/sessions', { method: 'POST', body: JSON.stringify({ mode: 'voice' }) }).then(function (r) {
     if (r.status === 201) { state.sessionId = r.body.id; $('btnEnd').disabled = false; return true; }
-    dockLine('Nie udało się rozpocząć sesji: ' + errText(r.body, r.status));
+    dockLine(!key()
+      ? 'Nie udało się rozpocząć sesji: rozmowa głosowa działa po zalogowaniu. Zaloguj się albo załóż darmowe konto — przyciski masz w widoku „Więcej".'
+      : 'Nie udało się rozpocząć sesji — spróbuj ponownie za chwilę.');
     return false;
   });
 }
@@ -1662,11 +1689,11 @@ function dockHandleTranscript(transcript) {
   if (cmd.intent === 'call') {
     api('/v1/core/telephony').then(function (r) {
       if (r.status === 200 && r.body.status !== 'telephony_unconfigured') {
-        dockSay('Integracja telefoniczna istnieje, ale wywoływanie połączeń z doku nie jest jeszcze podłączone. Pokazuję ustawienia numerów.');
+        dockSay('Integracja telefoniczna istnieje, ale wywoływanie połączeń z doku nie jest jeszcze podłączone. Pokazuję panel z numerami telefonów.');
       } else {
-        dockSay('Nie mogę jeszcze dzwonić: mostek telefoniczny nie jest podłączony. Numery Zadarma kupuje i odnawia CORE automatycznie — rozmowy to kolejny etap. Pokazuję ustawienia.');
+        dockSay('Nie mogę jeszcze dzwonić: mostek telefoniczny nie jest podłączony. Numery Zadarma kupuje i odnawia CORE automatycznie — rozmowy to kolejny etap. Pokazuję panel z numerami.');
       }
-      showView('settings');
+      showView('admin');
     });
     return;
   }
@@ -1793,8 +1820,9 @@ document.querySelectorAll('#chipRow .chip').forEach(function (b) {
   b.addEventListener('click', function () {
     var kind = b.getAttribute('data-chip');
     if (kind === 'contrast') {
-      $('hcChk').checked = !$('hcChk').checked;
-      $('hcChk').dispatchEvent(new Event('change'));
+      var hcNow = false;
+      try { hcNow = localStorage.getItem('core_hc') === '1'; } catch (e) { /* storage unavailable */ }
+      setContrast(!hcNow);
       return;
     }
     var phrases = { balance: 'ile mam minut', approvals: 'co czeka na akceptację', learn: 'czego się nauczyłeś', learnlist: 'pokaż, czego się nauczyłeś', gate: 'co czeka na moją decyzję?', summary: 'podsumuj sesję' };
@@ -2099,7 +2127,7 @@ function renderAccountCard() {
   var card = $('accountCard');
   if (!card || !ecoAccount) return;
   card.hidden = false;
-  var links = 'CORE · SALDO · HALO · LUMLIST · LEGAL · STORE';
+  var links = 'CORE · SALDO · HALO · LENS · LEGAL · CONCORDIA';
   $('accountInfo').textContent = ecoAccount.display_name + ' · ' + ecoAccount.email + (ecoAccount.public_id ? ' · ID AXUI: #' + ecoAccount.public_id : '') + ' · organizacja ' + String(ecoAccount.organization_id || '').slice(0, 13) + '… · aplikacje: ' + links + ' (active)';
 }
 
@@ -2399,6 +2427,7 @@ function renderProfile() {
   $('profileStage').textContent = isPreliminary()
     ? 'Konto wstępne (darmowe): numer ID, samouczek i wprowadzenie.'
     : 'Pełne konto AXUI.';
+  syncLookSel();
   $('profilePrelimBox').hidden = !isPreliminary();
   // Warstwa publiczna
   var link = $('profilePublicLink');
@@ -2503,8 +2532,8 @@ var TUT_STEPS = [
   { title: 'Akceptacje — decyzja zawsze Twoja', body: 'Każda akcja o skutkach — wywołanie integracji, zakup, zmiana — najpierw czeka w „Potwierdzeniach" na Twoje „Zatwierdź". Odrzucenie niczego nie wykonuje. To nie przeszkadzajka, tylko zasada domu: CORE proponuje, Ty decydujesz.', view: 'approvals' },
   { title: 'SALDO — finanse i księgowość', body: 'SALDO pilnuje finansów: faktury, terminy, podatki i dokumenty, które same się pilnują. To osobna aplikacja na tym samym koncie — wchodzisz bez nowego logowania. SALDO ma własne plany PRO (to osobny produkt z własnym cennikiem); pełna rejestracja konta ich nie zawiera i niczego sama nie dopisuje.', view: 'ecosystem' },
   { title: 'HALO — sekretarka głosowa', body: 'HALO to Twoja sekretarka: odbiera, umawia, przypomina i mówi Twoim imieniem do dzwoniących. Żyje na tym samym koncie i tym samym numerze ID — gdy centrala telefoniczna ruszy, HALO dostanie Twój numer z puli i zacznie odbierać naprawdę.', view: 'ecosystem' },
-  { title: 'LENS i LEGAL', body: 'LENS (LUMLIST) to przeglądarka i poczta z mózgiem CORE: wyszukiwanie z cytatami, czytelnik i skrzynka, która zamienia maile w karty decyzji. LEGAL to asystent od umów — wyłapuje kruczki i ryzykowne klauzule oraz pilnuje terminów prawnych. Pamiętaj: LEGAL jest asystentem, nie adwokatem. Obie aplikacje rozpoznają Twoje konto; LENS ma własny poziom PRO jako osobny produkt.', view: 'ecosystem' },
-  { title: 'STORE i Concordia', body: 'STORE to sklep ekosystemu — dziś jest zaparkowany i budzi się, gdy będzie miał co sprzedawać; mówimy to wprost zamiast pokazywać pustą półkę. Concordia to gra strategiczna, w której Twój numer konta jest numerem Twojej postaci: era trwa 100 prawdziwych dni, bez przyspieszaczy i płacenia za przewagę.', view: 'ecosystem' },
+  { title: 'LENS i LEGAL', body: 'LENS to przeglądarka i poczta z mózgiem CORE: wyszukiwanie z cytatami, czytelnik i skrzynka, która zamienia maile w karty decyzji. LEGAL to asystent od umów — wyłapuje kruczki i ryzykowne klauzule oraz pilnuje terminów prawnych. Pamiętaj: LEGAL jest asystentem, nie adwokatem. Obie aplikacje rozpoznają Twoje konto; LENS ma własny poziom PRO jako osobny produkt.', view: 'ecosystem' },
+  { title: 'Concordia', body: 'Concordia to gra strategiczna ekosystemu, w której Twój numer konta jest numerem Twojej postaci: era trwa 100 prawdziwych dni, bez przyspieszaczy i płacenia za przewagę.', view: 'ecosystem' },
   { title: '„RODO i prawo" — wszystko w jednym miejscu', body: 'Każda aplikacja AXUI ma jedną zakładkę „RODO i prawo": polityka prywatności, polityka cookies, regulamin i klauzula AI, a przy niej Twoje zgody. Bez szukania po stopkach i bez prawniczego żargonu tam, gdzie da się po ludzku.', view: 'legal' },
   { title: '„Więcej" — cała maszyneria', body: 'Pod przyciskiem „Więcej" mieszka reszta: Mission Control, licznik minut, integracje, pamięć i pomoc. Na co dzień nie musisz tam zaglądać — od tego jest rozmowa. Kombajn jest w środku, spokój na zewnątrz.', view: 'more' },
   { title: 'Pełne konto — Twój wybór, bez presji', body: 'Samouczek masz za sobą. Konto wstępne zostaje z Tobą bezterminowo: numer ID, profil wstępny i ten samouczek masz za darmo, ile chcesz. Pełna rejestracja (15 zł jednorazowo, bez subskrypcji) dokłada: dostęp do aplikacji, adres @axui.pl i pełny epicki profil. Zobacz ofertę, kiedy chcesz — nic nie wygasa i nic nie nalicza się samo.', view: 'offer' },
@@ -2568,8 +2597,13 @@ function refreshEcosystem() {
     var statusEl = $('ecoStatus');
     var appsEl = $('ecoApps');
     if (r.status !== 200) {
-      statusEl.textContent = 'Brak danych — ' + errText(r.body, r.status);
-      appsEl.innerHTML = '';
+      if (!key()) {
+        statusEl.textContent = 'Powiązania konta zobaczysz po zalogowaniu.';
+        appsEl.innerHTML = loginEncouragement();
+      } else {
+        statusEl.textContent = 'Brak danych — ' + errText(r.body, r.status);
+        appsEl.innerHTML = '';
+      }
       return;
     }
     var d = r.body;
@@ -2822,8 +2856,9 @@ intentRefreshBadge();
 
 // ---------------------------------------------------------- UI-UNIF: silnik motywu Nakładki Jednego UI
 // Motyw mieszka w profilu CORE (GET/PUT /v1/theme, src/theme.ts), nie w
-// localStorage: te same tokeny obowiązują w całej rodzinie. Przełączniki
-// w Ustawieniach i intencja „zmień mi motyw" piszą do jednego rekordu.
+// localStorage: te same tokeny obowiązują w całej rodzinie. Przełącznik
+// wyglądu w profilu (0.61, po usunięciu widoku „Ustawienia") i intencja
+// „zmień mi motyw" piszą do jednego rekordu.
 function applyThemeDto(dto) {
   if (!dto || !dto.css_vars) return;
   var root = document.documentElement;
@@ -2841,6 +2876,7 @@ function applyThemeDto(dto) {
   if ($('themeMotionChk')) $('themeMotionChk').checked = p.motion === 'reduced';
   if ($('themeMotionModeChk')) $('themeMotionModeChk').checked = p.motion_mode === true;
   if ($('hcChk')) $('hcChk').checked = attrs.contrast === 'high';
+  syncLookSel();
 }
 function loadTheme() {
   if (!key()) return;
@@ -2862,6 +2898,42 @@ if ($('themeFontChk')) $('themeFontChk').addEventListener('change', function () 
 if ($('themeMotionChk')) $('themeMotionChk').addEventListener('change', function () { putTheme({ motion: $('themeMotionChk').checked ? 'reduced' : 'full' }); });
 if ($('themeMotionModeChk')) $('themeMotionModeChk').addEventListener('change', function () { putTheme({ motion_mode: $('themeMotionModeChk').checked }); });
 loadTheme();
+
+// ---------------------------------------------------------- 0.61: przełącznik wyglądu w PROFILU
+// Widok „Ustawienia" zniknął (zasada właściciela: brak ekranu
+// ustawień), ale wybór wyglądu zostaje — w profilu, poza ustawieniami
+// (doprecyzowanie właściciela 2026-12-23 03:22). Model: start =
+// Wygląd 3 jasny; opcje = Wygląd 3 ciemny, minimalistyczny,
+// gamingowy ciemny; zapisany wybór użytkownika wygrywa. Przełącznik
+// pisze do tych samych dwóch rejestrów, co wcześniej: wyglądu
+// rodziny (profil CORE, PUT /v1/theme) i jasności powłoki
+// (localStorage core_theme) — bez nowego magazynu stanu.
+function currentLookChoice() {
+  var look = document.documentElement.getAttribute('data-look') || 'wyglad-3';
+  var theme = 'light';
+  try { theme = localStorage.getItem('core_theme') || 'light'; } catch (e) { /* storage unavailable */ }
+  if (look === 'wyglad-1') return 'minimalistyczny';
+  if (look === 'wyglad-2') return 'gamingowy-ciemny';
+  return theme === 'dark' ? 'w3-ciemny' : 'w3-jasny';
+}
+function syncLookSel() {
+  var s = $('lookSel');
+  if (s) s.value = currentLookChoice();
+}
+if ($('lookSel')) $('lookSel').addEventListener('change', function () {
+  var map = {
+    'w3-jasny': ['wyglad-3', 'light'],
+    'w3-ciemny': ['wyglad-3', 'dark'],
+    'minimalistyczny': ['wyglad-1', 'light'],
+    'gamingowy-ciemny': ['wyglad-2', 'dark']
+  };
+  var m = map[$('lookSel').value];
+  if (!m) return;
+  try { localStorage.setItem('core_theme', m[1]); } catch (e) { /* storage unavailable */ }
+  applyTheme();
+  putTheme({ look: m[0] });
+  if ($('lookMsg')) $('lookMsg').textContent = 'Zastosowano na żywo. Zapisany wybór zostaje — CORE zacznie od niego przy kolejnym wejściu.';
+});
 
 
 // ---------------------------------------------------------- AETHER (2026-12-16)
