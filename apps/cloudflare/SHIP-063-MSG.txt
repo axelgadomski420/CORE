@@ -1,0 +1,78 @@
+CORE 0.63.0-komfortowe-przejscia — FAZA 0 KOMFORTOWYCH PRZEJŚĆ AXUI (CF-33): JEDNA SESJA EKOSYSTEMU NA COOKIE .axui.pl
+
+Decyzja właściciela 2026-12-23 04:03: „Nie ma być żadnego klucza,
+mają być komfortowe przejścia między aplikacjami." Projekt:
+~/workspace/SSO-PRZEJSCIA-projekt.md (audyt auth całego ekosystemu
++ projekt jednej sesji). Ten przyrost to FAZA 0 — fundament w CORE;
+fazy 1–5 (CONCORDIA, HALO, LEGAL, LENS, SALDO) dokładają po swojej
+stronie wyłącznie odczyt introspekcji i własne sesje robocze.
+
+SESJA EKOSYSTEMU JAKO COOKIE (projekt §3.2):
+- Po zalogowaniu i rejestracji kontem ekosystemu Worker ustawia
+  Set-Cookie: axui_session=<token eco_…>; Domain=.axui.pl; Path=/;
+  Max-Age=2592000; HttpOnly; Secure; SameSite=Lax. Mechanizm sesji
+  bez zmian (losowy token, w bazie tylko hash SHA-256, 30 dni,
+  unieważnianie kasowaniem wiersza) — zmienia się wyłącznie nośnik:
+  z localStorage + Bearer na httpOnly cookie wspólne dla subdomen.
+- requireApiKey i bramka /v1/ecosystem/* przyjmują token sesji
+  z Bearer (droga maszynowa i przejściowa) ALBO z cookie (droga
+  użytkownika). Klucze rdr_ z cookie nigdy nie są czytane.
+- Serwerowy limit bezczynności sesji: 7 dni od last_used_at
+  (resolveSession kasuje wygasły z bezczynności wiersz) — projekt
+  §3.2/§3.6, współdzielone urządzenie nie trzyma konta miesiącami.
+- Strażnik CSRF: mutacje /v1/* uwierzytelnione cookie wymagają
+  Origin z rodziny *.axui.pl (403 cross_origin_refused); żądania
+  z Bearer są zwolnione — to świadome poświadczenie maszynowe.
+
+INTROSPEKCJA (projekt §3.3):
+- GET /v1/ecosystem/session/verify — cienka nakładka na
+  resolveSession: { account_id, public_id, email, display_name,
+  stage, entitlements, role, expires_at }, 401 bez ważnej sesji.
+  Żadnych haseł, hashy ani danych ponad roszczenia tożsamości.
+
+WYLOGOWANIE GLOBALNE (projekt §3.5):
+- POST /v1/ecosystem/logout kasuje wiersz sesji i cookie na
+  .axui.pl. GET /v1/ecosystem/sessions — lista żywych sesji konta
+  (utworzona / ostatnio aktywna / bieżąca) do profilu CORE.
+  POST /v1/ecosystem/logout-all — „Wyloguj wszędzie": kasuje
+  wszystkie sesje konta i cookie.
+
+ROLA OWNER + STEP-UP (projekt §3.6/§3.8; migracja 0047):
+- ecosystem_accounts.role ('user'/'owner') + ecosystem_sessions.
+  admin_unlocked_at. Rola owner = kolumna ALBO e-mail zgodny
+  z ADMIN_EMAIL (istniejące konto właściciela ma rolę od razu).
+  Konta ekosystemu nadal NIGDY nie mają scope'u 'admin' klucza.
+- POST /v1/ecosystem/admin/stepup: rola owner + ponowne podanie
+  HASŁA konta (PBKDF2) odblokowuje Panel admina w ramach bieżącej
+  sesji. hasAdminAccess (src/stripe.ts) = klucz operatorski admin
+  ALBO sesja owner po step-upie; requireAdmin i pole admin
+  w /v1/core/status jadą na hasAdminAccess. Klucz rdr_ o scope
+  admin działa na API jak dotąd (droga operatorska/awaryjna),
+  ale znika z przeglądarki.
+
+KLUCZE rdr_ POZA POWIERZCHNIĄ UŻYTKOWNIKA (projekt §3.7):
+- Powłoka CORE nie trzyma już żadnego tokenu: login/rejestracja
+  nie zapisują session_token do localStorage; api() nie dokleja
+  Bearer; boot pyta /v1/ecosystem/me o stan sesji z cookie.
+- Łącze #key=rdr_… NIE loguje już: retireFragmentKey tylko czyści
+  pasek adresu i zostawia jednorazową informację w widoku
+  logowania. Klucz rdr_ znaleziony w localStorage po starym
+  nośniku jest kasowany; ważny token eco_ z localStorage boot
+  wymienia jednorazowo na cookie przez POST
+  /v1/ecosystem/session/adopt (most migracyjny — zalogowani
+  użytkownicy nie tracą sesji przy zmianie nośnika).
+- Profil: karta „Sesje ekosystemu" (lista + „Wyloguj wszędzie")
+  i karta właściciela (jedno pole hasła → Panel admina) zamiast
+  jakichkolwiek pól klucza.
+
+DROBNA NAPRAWA Z AUDYTU: domyślny adres HALO w applink.ts to
+teraz https://halo.axui.pl (był halo.axelgadomski.workers.dev).
+
+MIGRACJA: 0047_ecosystem_session.sql (role + admin_unlocked_at),
+przypięta w ship_core_cf.py. Testy: nowy blok CF-33 w
+test/worker.test.ts (8 testów: cookie po rejestracji/logowaniu,
+verify, logout/logout-all, adopt, limit bezczynności, step-up
+i bramka admina, strażnik Origin, domyślny URL HALO) + licznik
+migracji 46→47 i aktualizacje asercji powłoki (cache v29,
+retireFragmentKey). APP_VERSION 0.63.0-komfortowe-przejscia,
+cache powłoki core-shell-v29-komfortowe-przejscia.

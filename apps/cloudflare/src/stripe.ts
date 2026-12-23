@@ -83,8 +83,22 @@ export function isAdminKey(env: Env, key: ApiKeyContext): boolean {
   return key.scopes.includes('admin') || key.scopes.includes('*');
 }
 
+/**
+ * CF-33: full admin access for a request context — either the
+ * operator's admin-scoped key (isAdminKey; machine/emergency path,
+ * unchanged) or an ecosystem SESSION of the owner account that
+ * completed the password step-up for this session (projekt SSO
+ * §3.8). The session path never borrows the key's 'admin' scope:
+ * role + step-up are separate, server-checked attributes
+ * (src/accounts.ts: accountRole, stepUpAdmin).
+ */
+export function hasAdminAccess(env: Env, key: ApiKeyContext): boolean {
+  if (isAdminKey(env, key)) return true;
+  return key.ecosystem?.role === 'owner' && key.ecosystem.adminUnlocked === true;
+}
+
 export function requireAdmin(env: Env, key: ApiKeyContext): void {
-  if (!isAdminKey(env, key)) {
+  if (!hasAdminAccess(env, key)) {
     throw new HttpError(403, 'admin_required', 'This endpoint is available only to the administrator. (Tylko dla administratora.)');
   }
 }

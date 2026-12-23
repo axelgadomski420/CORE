@@ -243,6 +243,20 @@
       <div id="profilePrivate"></div>
       <div class="row" style="margin-top:10px"><button class="ghost" id="btnProfileChat">Porozmawiaj z CORE</button><button class="ghost" id="btnProfileTutorial2">Samouczek jeszcze raz</button></div>
     </div>
+    <div class="card" id="profileSessionsBox">
+      <b>Sesje ekosystemu</b>
+      <p class="meta">Jedna sesja działa w całym ekosystemie — we wszystkich aplikacjach AXUI naraz, bez ponownych logowań. Sesja nieużywana przez 7 dni wygasa sama. Gdy zgubisz urządzenie albo logowałeś się na cudzym sprzęcie, wyloguj się wszędzie jednym przyciskiem.</p>
+      <div id="profileSessions"></div>
+      <div class="row" style="margin-top:10px"><button class="ghost" id="btnLogoutAll">Wyloguj wszędzie</button></div>
+      <p class="meta" id="sessionsMsg"></p>
+    </div>
+    <div class="card" id="profileOwnerBox" hidden>
+      <b>Panel właściciela</b>
+      <p class="meta">To jest konto właściciela ekosystemu. Panel admina otworzysz potwierdzeniem hasła konta — raz w ramach tej sesji. Żadnych kluczy: hasło konta jest jedynym potwierdzeniem, jak w banku przy ważnej operacji.</p>
+      <label class="kv"><span>Hasło konta</span><input type="password" id="stepupPassword" autocomplete="current-password" placeholder="hasło do konta ekosystemu"></label>
+      <div class="row" style="margin-top:10px"><button class="act" id="btnStepup">Otwórz Panel admina</button></div>
+      <p class="meta" id="stepupMsg"></p>
+    </div>
   </section>
 
   <!-- ============================================ CF-30 Oferta pełnego konta (po samouczku) -->
@@ -268,6 +282,7 @@
   <section class="view" id="view-login">
     <h2 class="view-title">Logowanie</h2>
     <p class="day-thing">To samo konto działa w całej rodzinie: CORE, SALDO, HALO, LENS i LEGAL.</p>
+    <p class="meta" id="keyLinkNote" hidden>Osobiste łącze z kluczem nie jest już drogą logowania — ekosystem przeszedł na jedną sesję konta. Zaloguj się e-mailem i hasłem poniżej; potem przechodzisz między aplikacjami bez ponownych logowań i bez żadnych kluczy.</p>
     <div class="card">
       <label>Adres e-mail</label>
       <input id="loginEmail" class="grow" type="email" autocomplete="email" placeholder="Twój e-mail z rejestracji">

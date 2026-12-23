@@ -1,19 +1,25 @@
 'use strict';
 /* CORE PWA cockpit (CF-9), visual identity LUMEN (CF-13). Plain script, no build step: the Worker
  * serves this file at /app.js. Everything here talks to the real
- * /v1 API of the same application; the API key lives only in this
- * browser's localStorage. Voice in/out is the browser's Web Speech
- * (pl-PL) and is labelled as such; server transcription exists only
- * when the Worker has a Groq key (see /v1/core/status). */
+ * /v1 API of the same application. CF-33 (FAZA 0 komfortowych
+ * przejść): sesja ekosystemu jedzie httpOnly cookie `axui_session`
+ * na .axui.pl — powłoka NIE trzyma żadnego tokenu ani klucza
+ * (localStorage z sesją to historia sprzed fazy 0; boot ją
+ * jednorazowo migruje i kasuje). Klucze rdr_ zostają wyłącznie
+ * poświadczeniem maszynowym po stronie serwera. Voice in/out is
+ * the browser's Web Speech (pl-PL) and is labelled as such;
+ * server transcription exists only when the Worker has a Groq
+ * key (see /v1/core/status). */
 var $ = function (id) { return document.getElementById(id); };
 var state = { sessionId: null, busy: false, wakeLock: null, recognition: null, isAdmin: false };
 
-function key() { return localStorage.getItem('core_api_key') || ''; }
 function api(path, init) {
   init = init || {};
   var headers = { 'content-type': 'application/json' };
-  if (key()) headers['authorization'] = 'Bearer ' + key();
   init.headers = headers;
+  // Bez nagłówka Authorization: fetch tej samej witryny wysyła
+  // cookie sesji ekosystemu samo. Bearer zostaje drogą maszynową
+  // (skrypty, integracje), nie drogą przeglądarki.
   return fetch(path, init).then(function (res) {
     return res.json().catch(function () { return {}; }).then(function (body) { return { status: res.status, body: body }; });
   });
@@ -43,11 +49,13 @@ function loginEncouragement() {
     '<div class="row" style="margin-top:10px"><button class="act goto-login" type="button">Zaloguj się</button><button class="ghost goto-register" type="button">Załóż darmowe konto</button></div></div>';
 }
 function noDataHtml() {
-  if (!key()) return loginEncouragement();
+  // CF-33: stan zalogowania niesie konto z /v1/ecosystem/me
+  // (cookie), nie żaden token po stronie powłoki.
+  if (!ecoAccount) return loginEncouragement();
   return '<span class="empty">Brak danych — CORE nie przyjął zapytania. Spróbuj ponownie za chwilę.</span>';
 }
 function noDataText() {
-  if (!key()) return 'Po zalogowaniu zobaczysz swoje dane. Nie masz konta? Załóż je za darmo w widoku „Więcej" — pełne konto włączysz po samouczku za 15 zł miesięcznie.';
+  if (!ecoAccount) return 'Po zalogowaniu zobaczysz swoje dane. Nie masz konta? Załóż je za darmo w widoku „Więcej" — pełne konto włączysz po samouczku za 15 zł miesięcznie.';
   return 'Brak danych — CORE nie przyjął zapytania. Spróbuj ponownie za chwilę.';
 }
 document.addEventListener('click', function (e) {
@@ -64,6 +72,7 @@ function showView(name) {
   // the menu row is not rendered and the view itself bounces to
   // the menu (the server also rejects /v1/admin/* for them).
   if (name === 'admin' && !state.isAdmin) name = 'more';
+  if (name === 'login') showKeyLinkNote();
   var apply = function () {
     document.querySelectorAll('nav button, #navExtra button').forEach(function (b) { b.classList.toggle('on', b.getAttribute('data-view') === name); });
     document.querySelectorAll('.view').forEach(function (v) { v.classList.toggle('on', v.id === 'view-' + name); });
@@ -1603,26 +1612,35 @@ $('btnZadarmaClear').addEventListener('click', function () {
 });
 
 // ------------------------------------------------------------ settings & boot
-// CF-20 zero-typing sign-in: the owner's start link carries the
-// API key in the URL FRAGMENT (#key=rdr_...). A fragment is never
-// sent to the server and never lands in query logs; we adopt it
-// into the localStorage slot, then scrub the address bar so the
-// key does not linger on screen.
-(function adoptFragmentKey() {
+// CF-33: łącze startowe z kluczem (#key=rdr_...) jest WYCOFANE
+// z powierzchni użytkownika (decyzja właściciela 2026-12-23
+// 04:03: żadnego klucza — komfortowe przejścia na jednej sesji
+// ekosystemu). Fragmentu NIGDY nie przyjmujemy jako logowania:
+// czyścimy pasek adresu i zostawiamy jednorazową informację
+// w widoku logowania. Klucze rdr_ działają dalej wyłącznie jako
+// poświadczenie maszynowe po stronie serwera (integracje,
+// skrypty operatorskie) — nie w przeglądarce.
+(function retireFragmentKey() {
   try {
     var m = /(?:^#|&)key=([^&]+)/.exec(location.hash || '');
     if (m) {
-      var candidate = decodeURIComponent(m[1]);
-      if (candidate.indexOf('rdr_') === 0) localStorage.setItem('core_api_key', candidate);
       history.replaceState(null, '', location.pathname + location.search);
+      sessionStorage.setItem('core_key_link_retired', '1');
     }
   } catch (e) { /* storage/history unavailable — pozostaje logowanie kontem ekosystemu */ }
 })();
+function showKeyLinkNote() {
+  try {
+    if (sessionStorage.getItem('core_key_link_retired') !== '1') return;
+    sessionStorage.removeItem('core_key_link_retired');
+    var note = $('keyLinkNote');
+    if (note) note.hidden = false;
+  } catch (e) { /* brak sessionStorage — informacja jest jednorazowa z natury */ }
+}
 // 0.61: pole klucza i przełącznik kontrastu zniknęły razem z widokiem
 // „Ustawienia" (brak ekranu ustawień — zasada właściciela 2026-12-16).
-// Klucz wchodzi osobistym linkiem startowym (powyżej) albo logowaniem
-// kontem ekosystemu; kontrast przełącza chip w rozmowie (setContrast)
-// i rozmowa z CORE.
+// Logowanie wyłącznie kontem ekosystemu (cookie po fazie 0);
+// kontrast przełącza chip w rozmowie (setContrast) i rozmowa z CORE.
 function setContrast(hc) {
   try { localStorage.setItem('core_hc', hc ? '1' : '0'); } catch (e) { /* storage unavailable */ }
   applyContrast();
@@ -2084,9 +2102,11 @@ if ($('btnRegressionRun')) $('btnRegressionRun').addEventListener('click', funct
 // + zgody z pakietu prawnego, (2) samouczek krok po kroku, (3)
 // dopiero aplikacja. Ten sam workflow CORE dostarcza wszystkim
 // aplikacjom rodziny; HALO dokłada po samouku własną bramkę numeru
-// Zadarma (poza zakresem CORE). Wejście kluczem właściciela działa
-// jak dotąd i omija ten przepływ.
+// Zadarma (poza zakresem CORE). CF-33: wejście kluczem właściciela
+// NIE istnieje już w przeglądarce — właściciel loguje się tym
+// samym kontem (rola owner) i otwiera Panel admina step-upem.
 var ecoAccount = null;
+var ecoRole = 'user';
 var ecoMailAddress = null;
 // CF-32: adres zawieszony po zakończeniu abonamentu pełnej
 // rejestracji (z /me) — profil pokazuje uczciwy komunikat.
@@ -2095,7 +2115,7 @@ var ecoAppLinks = [];
 var ecoPhone = null;
 var regConfig = null;
 
-function isEcoSession() { return key().indexOf('eco_') === 0; }
+function isEcoSession() { return !!ecoAccount; }
 function isPreliminary() { return !!ecoAccount && ecoAccount.registration_stage === 'free'; }
 
 function loadRegConfig() {
@@ -2104,19 +2124,48 @@ function loadRegConfig() {
   }).catch(function () { /* profil użyje palety zapasowej */ });
 }
 
+// CF-33: jednorazowa migracja nośnika sesji. Przed fazą 0 token
+// sesji żył w localStorage ('core_api_key'): ważny token eco_
+// wymieniamy na cookie przez /v1/ecosystem/session/adopt,
+// a cokolwiek innego (klucz rdr_) kasujemy bez przyjmowania —
+// droga klucza w przeglądarce jest zamknięta. localStorage
+// czyścimy ZAWSZE, także gdy serwer odmówi (wygasła sesja nie
+// ma po co wracać do magazynu powłoki).
+function migrateLegacySession(done) {
+  var legacy = null;
+  try { legacy = localStorage.getItem('core_api_key'); } catch (e) { /* brak storage */ }
+  if (!legacy) { done(); return; }
+  try { localStorage.removeItem('core_api_key'); } catch (e) { /* jw. */ }
+  if (legacy.indexOf('eco_') !== 0) {
+    try { sessionStorage.setItem('core_key_link_retired', '1'); } catch (e) { /* jw. */ }
+    done();
+    return;
+  }
+  fetch('/v1/ecosystem/session/adopt', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'authorization': 'Bearer ' + legacy },
+    body: '{}',
+  }).then(function () { done(); }, function () { done(); });
+}
+
 function bootEcosystem() {
   loadConsentCatalogue();
   loadRegConfig();
-  if (!key()) { showView('welcome'); return; }
-  if (!isEcoSession()) return; // klucz właściciela — bez zmian
+  // CF-33: sesję niesie cookie — boot po prostu pyta serwer,
+  // czy konto jest zalogowane (po ewentualnej migracji tokenu
+  // z localStorage). Brak sesji = widok powitalny, jak dla gościa.
+  migrateLegacySession(function () {
   api('/v1/ecosystem/me').then(function (r) {
-    if (r.status !== 200) { showView('login'); return; }
+    if (r.status !== 200) { showView('welcome'); return; }
     ecoAccount = r.body.account;
+    ecoRole = r.body.role || 'user';
     ecoMailAddress = r.body.mail_address || null;
     ecoMailSuspended = r.body.mail_suspended === true;
     ecoAppLinks = r.body.app_links || [];
     ecoPhone = r.body.phone || null;
     renderAccountCard();
+    refreshAdminVisibility();
+    onSessionLive();
     var t = ecoAccount.tutorial || {};
     // CF-30: powrót z płatności Stripe (?platnosc=ok) — webhook
     // aktywuje konto chwilę po powrocie; gdy konto jest już pełne,
@@ -2131,6 +2180,7 @@ function bootEcosystem() {
     if (!t.done && !t.skipped) { tutStep = t.step || 0; showView('tutorial'); }
     else if (isPreliminary()) showView('profile');
   }).catch(function () { /* zostaje widok rozmowy */ });
+  });
 }
 
 function renderAccountCard() {
@@ -2262,8 +2312,12 @@ function showGreeting() {
 $('btnGreetStart').addEventListener('click', function () { showView('tutorial'); });
 $('btnGreetLater').addEventListener('click', function () { showView('chat'); });
 function ecoSessionAdopt(body) {
-  localStorage.setItem('core_api_key', body.session_token);
+  // CF-33: sesja jest już w cookie (serwer ustawił je przy
+  // logowaniu/rejestracji) — powłoka niczego nie zapisuje.
+  // Token z odpowiedzi celowo NIE ląduje w localStorage.
   ecoAccount = body.account;
+  ecoRole = body.role || 'user';
+  onSessionLive();
   ecoMailAddress = body.mail_address || null;
   ecoAppLinks = body.app_links || [];
   renderAccountCard();
@@ -2330,11 +2384,71 @@ $('btnLogin').addEventListener('click', function () {
 });
 $('btnLogout').addEventListener('click', function () {
   api('/v1/ecosystem/logout', { method: 'POST', body: '{}' }).catch(function () {}).then(function () {
-    localStorage.removeItem('core_api_key');
+    try { localStorage.removeItem('core_api_key'); } catch (e) { /* czyszczenie po starym nośniku sesji */ }
     ecoAccount = null;
+    ecoRole = 'user';
+    state.isAdmin = false;
+    var adminBtn = $('menuAdminBtn');
+    if (adminBtn) adminBtn.hidden = true;
     $('accountCard').hidden = true;
     showView('welcome');
   });
+});
+
+// ------------------------------------------------------------ CF-33: sesje ekosystemu + step-up właściciela (profil)
+// Lista żywych sesji konta z serwera (projekt SSO §3.5): kiedy
+// powstały i kiedy ostatnio działały. „Wyloguj wszędzie" kasuje
+// wszystkie — także tę bieżącą — i wraca do widoku powitalnego.
+function refreshProfileSessions() {
+  var box = $('profileSessions');
+  if (!box || !ecoAccount) return;
+  api('/v1/ecosystem/sessions').then(function (r) {
+    if (r.status !== 200 || !r.body.sessions) { box.innerHTML = '<p class="meta">Nie udało się wczytać listy sesji.</p>'; return; }
+    if (!r.body.sessions.length) { box.innerHTML = '<p class="meta">Brak żywych sesji.</p>'; return; }
+    box.innerHTML = r.body.sessions.map(function (s) {
+      var created = new Date(s.created_at);
+      var used = s.last_used_at ? new Date(s.last_used_at) : created;
+      var fmt = function (d) { return isNaN(d.getTime()) ? '—' : d.toLocaleString('pl-PL', { day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' }); };
+      return '<div class="profile-app"><b>' + (s.current ? 'Ta sesja (bieżąca)' : 'Inna sesja') + '</b><span>od ' + fmt(created) + ' · ostatnio aktywna ' + fmt(used) + '</span></div>';
+    }).join('');
+  }).catch(function () { box.innerHTML = '<p class="meta">Nie udało się wczytać listy sesji.</p>'; });
+}
+$('btnLogoutAll').addEventListener('click', function () {
+  $('sessionsMsg').textContent = 'Wylogowuję wszędzie…';
+  api('/v1/ecosystem/logout-all', { method: 'POST', body: '{}' }).then(function (r) {
+    if (r.status !== 200) { $('sessionsMsg').textContent = 'Nie udało się: ' + errText(r.body, r.status); return; }
+    ecoAccount = null;
+    ecoRole = 'user';
+    state.isAdmin = false;
+    var adminBtn = $('menuAdminBtn');
+    if (adminBtn) adminBtn.hidden = true;
+    $('accountCard').hidden = true;
+    showView('welcome');
+  }).catch(function () { $('sessionsMsg').textContent = 'Brak połączenia z serwerem.'; });
+});
+// Step-up właściciela: jedno pole hasła konta otwiera Panel
+// admina w ramach bieżącej sesji (bez kluczy — decyzja
+// właściciela 2026-12-23 04:03). Serwer sprawdza rolę owner
+// i hasło (PBKDF2); powłoka po sukcesie tylko odświeża
+// widoczność panelu i do niego przechodzi.
+$('btnStepup').addEventListener('click', function () {
+  var password = $('stepupPassword').value;
+  if (!password) { $('stepupMsg').textContent = 'Wpisz hasło swojego konta.'; return; }
+  $('stepupMsg').textContent = 'Sprawdzam…';
+  api('/v1/ecosystem/admin/stepup', { method: 'POST', body: JSON.stringify({ password: password }) }).then(function (r) {
+    $('stepupPassword').value = '';
+    if (r.status === 200) {
+      $('stepupMsg').textContent = 'Panel admina otwarty na tę sesję.';
+      refreshAdminVisibility();
+      showView('admin');
+    } else if (r.status === 401) {
+      $('stepupMsg').textContent = 'Hasło się nie zgadza — Panel admina zostaje zamknięty.';
+    } else if (r.status === 403) {
+      $('stepupMsg').textContent = 'To konto nie jest kontem właściciela ekosystemu.';
+    } else {
+      $('stepupMsg').textContent = 'Nie udało się: ' + errText(r.body, r.status);
+    }
+  }).catch(function () { $('stepupMsg').textContent = 'Brak połączenia z serwerem.'; });
 });
 $('btnGoRegister').addEventListener('click', function () { showView('register'); });
 $('btnGoRegister2').addEventListener('click', function () { showView('register'); });
@@ -2439,6 +2553,10 @@ function renderProfile() {
     : 'Pełne konto AXUI.';
   syncLookSel();
   $('profilePrelimBox').hidden = !isPreliminary();
+  // CF-33: karta właściciela tylko dla roli owner (z serwera);
+  // lista sesji odświeża się przy każdym wejściu w profil.
+  $('profileOwnerBox').hidden = ecoRole !== 'owner';
+  refreshProfileSessions();
   // Warstwa publiczna
   var link = $('profilePublicLink');
   var publicUrl = ecoAccount.public_id ? 'https://core.axui.pl/p/' + ecoAccount.public_id : '#';
@@ -3314,8 +3432,11 @@ if (typeof renderConstellation === 'function') {
     }).catch(function () { aether.failed = true; aether.ready = false; aetherGpu = null; });
   } catch (e) { aether.failed = true; }
 })();
-// Boot: deck + ceremonia startu dla zalogowanej sesji.
-if (key()) {
+// Boot: deck + ceremonia startu dla zalogowanej sesji. CF-33:
+// wołane dopiero, gdy sesja potwierdzi się serwerowo (boot /me
+// albo logowanie/rejestracja) — powłoka nie ma lokalnego tokenu,
+// po którym mogłaby zgadnąć zalogowanie.
+function onSessionLive() {
   refreshAetherDeck();
   aetherMaybeStart();
   setTimeout(refreshAetherDeck, 1600);

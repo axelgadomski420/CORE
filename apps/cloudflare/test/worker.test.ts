@@ -3584,7 +3584,7 @@ describe('CF audit (whole edition)', () => {
       const freshDb = await fresh.getD1Database('DB');
       const migrationsDir = join(appDir, 'migrations');
       const files = readdirSync(migrationsDir).filter((f) => f.endsWith('.sql')).sort();
-      expect(files.length).toBe(46); // CF-15 added 0015, CF-16 added 0016, CF-10 added 0017-0019, CF-17 added 0020, CF-18 added 0021, CF-19 added 0022, CF-20 added 0023 (stripe_events), CF-21 added 0024 (ecosystem), CF-23 added 0025 (test plan), CF-22 added 0026 (applink tokens), CF-24 added 0027 (strategies + forecasts + context cache), CF-25 added 0028 (intent_requests), CF-26 added 0029 (model_forecasts), UI-UNIF added 0030 (user_theme_prefs), CF-27 added 0031 (failsafe: circuit_breakers, brain_mode_events, app_outbox, chat_response_cache), PIRAMIDA added 0032 (error_guardians), POTWÓR added 0033 (free_quota windows+state), ARCYDZIEŁO added 0034 (intent_app_handlers), DOWODY added 0035 (evidence presets tavily/firecrawl + evidence-brief template), POCZTA-AXUI added 0036 (ecosystem_mail_addresses), CF-14 etap 1 added 0037 (telephony calls/events/cases/pins + IVR settings), PROFIL ROZMÓWCY etap A added 0038 (telephony_cases.person_id + indeksy resolvera profilu), SILNIK SCENARIUSZY added 0039 (core_scenarios + core_scenario_signals + core_scenario_runs), E1 REJESTR NARZĘDZI added 0040 (tools + tool_rejections + tool_invocations), SKOK 1 REJESTR BRAKÓW added 0041 (capability_gaps), DOKUMENTY 0.53.0 added 0042 (generated_documents — szkice z generowania rozmową), CF-28 added 0043 (ecosystem_accounts.public_id — numer ID użytkownika), CF-29 added 0044 (app_entitlements — uprawnienia aplikacji ekosystemu, LENS PRO), CF-30 added 0045 (epic profile: profile_accent + profile_show_name), CF-32 added 0046 (registration subscription: stripe_subscription_id/customer_id/registration_period_end + mail suspended_at + stripe_subscription_events)
+      expect(files.length).toBe(47); // CF-15 added 0015, CF-16 added 0016, CF-10 added 0017-0019, CF-17 added 0020, CF-18 added 0021, CF-19 added 0022, CF-20 added 0023 (stripe_events), CF-21 added 0024 (ecosystem), CF-23 added 0025 (test plan), CF-22 added 0026 (applink tokens), CF-24 added 0027 (strategies + forecasts + context cache), CF-25 added 0028 (intent_requests), CF-26 added 0029 (model_forecasts), UI-UNIF added 0030 (user_theme_prefs), CF-27 added 0031 (failsafe: circuit_breakers, brain_mode_events, app_outbox, chat_response_cache), PIRAMIDA added 0032 (error_guardians), POTWÓR added 0033 (free_quota windows+state), ARCYDZIEŁO added 0034 (intent_app_handlers), DOWODY added 0035 (evidence presets tavily/firecrawl + evidence-brief template), POCZTA-AXUI added 0036 (ecosystem_mail_addresses), CF-14 etap 1 added 0037 (telephony calls/events/cases/pins + IVR settings), PROFIL ROZMÓWCY etap A added 0038 (telephony_cases.person_id + indeksy resolvera profilu), SILNIK SCENARIUSZY added 0039 (core_scenarios + core_scenario_signals + core_scenario_runs), E1 REJESTR NARZĘDZI added 0040 (tools + tool_rejections + tool_invocations), SKOK 1 REJESTR BRAKÓW added 0041 (capability_gaps), DOKUMENTY 0.53.0 added 0042 (generated_documents — szkice z generowania rozmową), CF-28 added 0043 (ecosystem_accounts.public_id — numer ID użytkownika), CF-29 added 0044 (app_entitlements — uprawnienia aplikacji ekosystemu, LENS PRO), CF-30 added 0045 (epic profile: profile_accent + profile_show_name), CF-32 added 0046 (registration subscription: stripe_subscription_id/customer_id/registration_period_end + mail suspended_at + stripe_subscription_events), CF-33 added 0047 (ecosystem session: accounts.role + sessions.admin_unlocked_at)
       for (const file of files) {
         for (const statement of splitSqlStatements(readFileSync(join(migrationsDir, file), 'utf8'))) {
           await freshDb.prepare(statement).run();
@@ -6514,7 +6514,7 @@ describe('CF-13 LUMEN (visual identity layer)', () => {
     expect(icon).toContain('M615 0'); // the AX sign (variant B), not the old signal polyline
     expect(icon).toContain('#3d348b'); // CORE indigo tile
     const sw = await (await worker.fetch('http://radar.local/sw.js')).text();
-    expect(sw).toContain('core-shell-v28-rejestracja-abonament'); // 0.62 bumped the shell cache for the subscription-registration build (0.61.1: v27-start-w3, 0.61: v26-porzadki)
+    expect(sw).toContain('core-shell-v29-komfortowe-przejscia'); // 0.62 bumped the shell cache for the subscription-registration build (0.61.1: v27-start-w3, 0.61: v26-porzadki)
   }, 60_000);
 
   it('buildSignalShape: seeded Mission Control data draws a real deterministic line; no data stays flat', async () => {
@@ -7641,16 +7641,19 @@ describe('CORE CF-20 (single-cron DREAMS + ULTRA shell)', () => {
   it('the served shell is the CF-20 ULTRA build (cache name + help view present)', async () => {
     const worker = await mf.getWorker();
     const sw = await (await worker.fetch('http://radar.local/sw.js')).text();
-    expect(sw).toContain('core-shell-v28-rejestracja-abonament');
+    expect(sw).toContain('core-shell-v29-komfortowe-przejscia');
     const html = await (await worker.fetch('http://radar.local/')).text();
     expect(html).toContain('id="view-help"');
     expect(html).toContain('data-view="help"');
     const css = await (await worker.fetch('http://radar.local/style.css')).text();
     expect(css).toContain('ULTRA UBER PRO');
-    // CF-20 zero-typing: the start link's #key fragment is adopted
-    // and scrubbed, and the numbers settings save on change.
+    // CF-20 zero-typing history; CF-33 (FAZA 0): the #key start
+    // link is RETIRED as a login path — the fragment is scrubbed
+    // and never adopted (retireFragmentKey), and the numbers
+    // settings save on change.
     const appJs = await (await worker.fetch('http://radar.local/app.js')).text();
-    expect(appJs).toContain('adoptFragmentKey');
+    expect(appJs).toContain('retireFragmentKey');
+    expect(appJs).not.toContain('adoptFragmentKey');
     expect(appJs).toContain('history.replaceState');
     expect(appJs).toContain('saveNumSettings');
     expect(css).toContain('font: 16px/1.55');
@@ -9020,7 +9023,7 @@ describe('CORE CF-22 (FINALNE UI v2: rejestr LUMEN X, AppLink na żywo, WOW, try
     const withSecret = { DB: db, APPLINK_SECRET: 'unit-test-applink-secret-0123456789abcdef' } as unknown as Env;
     const issued = await issueApplinkToken(withSecret, { accountId: null, organizationId: 'org-a', targetApp: 'halo', requestOrigin: 'http://radar.local', actorType: 'api_key' });
     expect(issued.token.startsWith('ap1.')).toBe(true);
-    expect(issued.url).toContain('https://halo.axelgadomski.workers.dev/?applink_token=');
+    expect(issued.url).toContain('https://halo.axui.pl/?applink_token=');
     const exchanged = await exchangeApplinkToken(withSecret, issued.token);
     expect(exchanged.organization_id).toBe('org-a');
     expect(exchanged.target_app).toBe('halo');
@@ -10002,5 +10005,202 @@ describe('CORE CF-31 (PORZĄDKI: nazwy ekosystemu, komunikaty bez logowania, bra
     // motywu (odwiedzający bez klucza) — applyTheme ustawia domyślne
     // data-look, a zapisany wybór z profilu nadpisuje je po wczytaniu:
     expect(appJs).toContain("setAttribute('data-look', 'wyglad-3')");
+  }, 60_000);
+});
+
+// --------------------------------------------------------------- CF-33 session cookie
+// FAZA 0 komfortowych przejść (projekt SSO-PRZEJSCIA): sesja
+// ekosystemu jako httpOnly cookie `axui_session` na .axui.pl,
+// introspekcja /v1/ecosystem/session/verify, lista sesji
+// i „Wyloguj wszędzie", limit bezczynności 7 dni, rola owner
+// + step-up hasłem do Panelu admina, strażnik Origin dla mutacji
+// z cookie oraz domyślny adres HALO halo.axui.pl w AppLink.
+describe('CF-33 ecosystem session cookie (FAZA 0)', () => {
+  const CONSENTS33 = { regulamin: true, prywatnosc: true, klauzula_ai: true, marketing: false };
+  const apiRaw = async (
+    path: string,
+    init: { method?: string; cookie?: string; bearer?: string; origin?: string; body?: string } = {},
+  ): Promise<{ status: number; body: Record<string, unknown>; headers: Headers }> => {
+    const headers: Record<string, string> = { 'content-type': 'application/json' };
+    if (init.cookie) headers['cookie'] = `axui_session=${init.cookie}`;
+    if (init.bearer) headers['authorization'] = `Bearer ${init.bearer}`;
+    if (init.origin) headers['origin'] = init.origin;
+    const res = await mf.dispatchFetch(`http://radar.local${path}`, { method: init.method ?? 'GET', headers, body: init.body });
+    const body = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+    return { status: res.status, body, headers: res.headers };
+  };
+  const register33 = (email: string, password: string) =>
+    apiRaw('/v1/ecosystem/register', {
+      method: 'POST',
+      body: JSON.stringify({ subject_type: 'jdg', display_name: 'Test CF33', email, password, consents: CONSENTS33 }),
+    });
+  const cookieOf = (headers: Headers): string | null => {
+    const sc = headers.get('set-cookie') ?? '';
+    const m = /axui_session=([^;]+)/.exec(sc);
+    return m ? m[1]! : null;
+  };
+
+  it('register and login set the .axui.pl session cookie; the cookie alone authenticates /me', async () => {
+    const reg = await register33('cf33-user@example.pl', 'silne-haslo-cf33');
+    expect(reg.status).toBe(201);
+    const setCookie = reg.headers.get('set-cookie') ?? '';
+    expect(setCookie).toContain('axui_session=eco_');
+    expect(setCookie).toContain('Domain=.axui.pl');
+    expect(setCookie).toContain('HttpOnly');
+    expect(setCookie).toContain('Secure');
+    expect(setCookie).toContain('SameSite=Lax');
+    expect(setCookie).toContain('Path=/');
+    expect(setCookie).toContain('Max-Age=2592000');
+    const cookie = cookieOf(reg.headers);
+    expect(cookie?.startsWith('eco_')).toBe(true);
+    const me = await apiRaw('/v1/ecosystem/me', { cookie: cookie! });
+    expect(me.status).toBe(200);
+    expect(me.body['role']).toBe('user');
+    expect((me.body['account'] as { email: string }).email).toBe('cf33-user@example.pl');
+    const login = await apiRaw('/v1/ecosystem/login', {
+      method: 'POST',
+      body: JSON.stringify({ email: 'cf33-user@example.pl', password: 'silne-haslo-cf33' }),
+    });
+    expect(login.status).toBe(200);
+    expect(cookieOf(login.headers)?.startsWith('eco_')).toBe(true);
+  }, 60_000);
+
+  it('verify: introspection returns identity claims for the cookie session, 401 without one', async () => {
+    const login = await apiRaw('/v1/ecosystem/login', {
+      method: 'POST',
+      body: JSON.stringify({ email: 'cf33-user@example.pl', password: 'silne-haslo-cf33' }),
+    });
+    const cookie = cookieOf(login.headers)!;
+    const verify = await apiRaw('/v1/ecosystem/session/verify', { cookie });
+    expect(verify.status).toBe(200);
+    expect(typeof verify.body['account_id']).toBe('string');
+    expect(typeof verify.body['public_id']).toBe('number');
+    expect(verify.body['email']).toBe('cf33-user@example.pl');
+    expect(verify.body['stage']).toBe('free');
+    expect(verify.body['role']).toBe('user');
+    expect(Array.isArray(verify.body['entitlements'])).toBe(true);
+    expect(typeof verify.body['expires_at']).toBe('string');
+    const anon = await apiRaw('/v1/ecosystem/session/verify', {});
+    expect(anon.status).toBe(401);
+    const forged = await apiRaw('/v1/ecosystem/session/verify', { cookie: 'eco_nieistniejacy-token' });
+    expect(forged.status).toBe(401);
+  }, 60_000);
+
+  it('logout revokes the session row and clears the cookie; logout-all kills every session', async () => {
+    const login = await apiRaw('/v1/ecosystem/login', {
+      method: 'POST',
+      body: JSON.stringify({ email: 'cf33-user@example.pl', password: 'silne-haslo-cf33' }),
+    });
+    const cookie = cookieOf(login.headers)!;
+    const out = await apiRaw('/v1/ecosystem/logout', { method: 'POST', cookie, body: '{}' });
+    expect(out.status).toBe(200);
+    expect(out.headers.get('set-cookie') ?? '').toContain('Max-Age=0');
+    const meAfter = await apiRaw('/v1/ecosystem/me', { cookie });
+    expect(meAfter.status).toBe(401);
+
+    const l1 = await apiRaw('/v1/ecosystem/login', { method: 'POST', body: JSON.stringify({ email: 'cf33-user@example.pl', password: 'silne-haslo-cf33' }) });
+    const l2 = await apiRaw('/v1/ecosystem/login', { method: 'POST', body: JSON.stringify({ email: 'cf33-user@example.pl', password: 'silne-haslo-cf33' }) });
+    const c1 = cookieOf(l1.headers)!;
+    const c2 = cookieOf(l2.headers)!;
+    const list = await apiRaw('/v1/ecosystem/sessions', { cookie: c2 });
+    expect(list.status).toBe(200);
+    const sessions = list.body['sessions'] as { id: string; current: boolean }[];
+    expect(sessions.length).toBeGreaterThanOrEqual(2);
+    expect(sessions.filter((s) => s.current).length).toBe(1);
+    const all = await apiRaw('/v1/ecosystem/logout-all', { method: 'POST', cookie: c2, body: '{}' });
+    expect(all.status).toBe(200);
+    expect((await apiRaw('/v1/ecosystem/me', { cookie: c1 })).status).toBe(401);
+    expect((await apiRaw('/v1/ecosystem/me', { cookie: c2 })).status).toBe(401);
+  }, 60_000);
+
+  it('adopt: a legacy Bearer session token is exchanged for the cookie (one-way migration bridge)', async () => {
+    const reg = await register33('cf33-adopt@example.pl', 'silne-haslo-cf33');
+    const token = String(reg.body['session_token']);
+    const adopt = await apiRaw('/v1/ecosystem/session/adopt', { method: 'POST', bearer: token, body: '{}' });
+    expect(adopt.status).toBe(200);
+    expect(cookieOf(adopt.headers)).toBe(token);
+    const me = await apiRaw('/v1/ecosystem/me', { cookie: token });
+    expect(me.status).toBe(200);
+    const bad = await apiRaw('/v1/ecosystem/session/adopt', { method: 'POST', bearer: 'eco_zmyslony-token', body: '{}' });
+    expect(bad.status).toBe(401);
+  }, 60_000);
+
+  it('idle limit: a session unused for over 7 days is refused and its row deleted', async () => {
+    const login = await apiRaw('/v1/ecosystem/login', {
+      method: 'POST',
+      body: JSON.stringify({ email: 'cf33-adopt@example.pl', password: 'silne-haslo-cf33' }),
+    });
+    const cookie = cookieOf(login.headers)!;
+    const eightDaysAgo = new Date(Date.now() - 8 * 24 * 60 * 60_000).toISOString();
+    await db.prepare('UPDATE ecosystem_sessions SET last_used_at = ? WHERE account_id = (SELECT id FROM ecosystem_accounts WHERE email = ?)').bind(eightDaysAgo, 'cf33-adopt@example.pl').run();
+    const countSessions = async () =>
+      (await db.prepare('SELECT COUNT(*) AS n FROM ecosystem_sessions WHERE account_id = (SELECT id FROM ecosystem_accounts WHERE email = ?)').bind('cf33-adopt@example.pl').first<{ n: number }>())?.n ?? -1;
+    const beforeCount = await countSessions();
+    const me = await apiRaw('/v1/ecosystem/me', { cookie });
+    expect(me.status).toBe(401);
+    // Kasowana jest wyłącznie sesja przedstawiona żądaniem —
+    // pozostałe (tu: rejestracyjna z testu adopt) zostają.
+    expect(await countSessions()).toBe(beforeCount - 1);
+  }, 60_000);
+
+  it('owner step-up: admin routes refuse before step-up, accept after the account password', async () => {
+    const reg = await register33('admin@example.test', 'silne-haslo-cf33');
+    expect(reg.status).toBe(201);
+    // Pełny etap włącza kontekst klucza osobistego (aktywacja po
+    // webhooku Stripe ma własne testy CF-30/CF-32 — tu chodzi
+    // wyłącznie o bramkę admina, więc etap ustawiamy wprost).
+    await db.prepare("UPDATE ecosystem_accounts SET registration_stage = 'full' WHERE email = 'admin@example.test'").run();
+    const login = await apiRaw('/v1/ecosystem/login', {
+      method: 'POST',
+      body: JSON.stringify({ email: 'admin@example.test', password: 'silne-haslo-cf33' }),
+    });
+    const cookie = cookieOf(login.headers)!;
+    const me = await apiRaw('/v1/ecosystem/me', { cookie });
+    expect(me.body['role']).toBe('owner');
+    const before = await apiRaw('/v1/admin/free-quota', { cookie });
+    expect(before.status).toBe(403);
+    const wrong = await apiRaw('/v1/ecosystem/admin/stepup', { method: 'POST', cookie, body: JSON.stringify({ password: 'zle-haslo-cf33' }) });
+    expect(wrong.status).toBe(401);
+    const stillClosed = await apiRaw('/v1/admin/free-quota', { cookie });
+    expect(stillClosed.status).toBe(403);
+    const step = await apiRaw('/v1/ecosystem/admin/stepup', { method: 'POST', cookie, body: JSON.stringify({ password: 'silne-haslo-cf33' }) });
+    expect(step.status).toBe(200);
+    const after = await apiRaw('/v1/admin/free-quota', { cookie });
+    expect(after.status).toBe(200);
+    const status = await apiRaw('/v1/core/status', { cookie });
+    expect(status.status).toBe(200);
+    expect((status.body['data'] as { admin?: boolean } | undefined)?.admin ?? (status.body as { admin?: boolean }).admin).toBe(true);
+    // Zwykłe konto właściciela nie udaje: step-up odmawia roli.
+    const userLogin = await apiRaw('/v1/ecosystem/login', { method: 'POST', body: JSON.stringify({ email: 'cf33-user@example.pl', password: 'silne-haslo-cf33' }) });
+    const userStep = await apiRaw('/v1/ecosystem/admin/stepup', { method: 'POST', cookie: cookieOf(userLogin.headers)!, body: JSON.stringify({ password: 'silne-haslo-cf33' }) });
+    expect(userStep.status).toBe(403);
+  }, 60_000);
+
+  it('Origin guard: cookie-authenticated mutations from a foreign origin are refused, Bearer is exempt', async () => {
+    const login = await apiRaw('/v1/ecosystem/login', {
+      method: 'POST',
+      body: JSON.stringify({ email: 'cf33-user@example.pl', password: 'silne-haslo-cf33' }),
+    });
+    const cookie = cookieOf(login.headers)!;
+    const foreign = await apiRaw('/v1/ecosystem/tutorial', { method: 'PUT', cookie, origin: 'https://evil.example', body: JSON.stringify({ step: 1 }) });
+    expect(foreign.status).toBe(403);
+    expect((foreign.body['error'] as { code: string }).code).toBe('cross_origin_refused');
+    const own = await apiRaw('/v1/ecosystem/tutorial', { method: 'PUT', cookie, origin: 'https://core.axui.pl', body: JSON.stringify({ step: 1 }) });
+    expect(own.status).toBe(200);
+    const token = String(login.body['session_token']);
+    const bearerForeign = await apiRaw('/v1/ecosystem/tutorial', { method: 'PUT', bearer: token, origin: 'https://evil.example', body: JSON.stringify({ step: 1 }) });
+    expect(bearerForeign.status).toBe(200);
+  }, 60_000);
+
+  it('applink links: the default HALO base URL is halo.axui.pl (not the workers.dev alias)', async () => {
+    const login = await apiRaw('/v1/ecosystem/login', {
+      method: 'POST',
+      body: JSON.stringify({ email: 'admin@example.test', password: 'silne-haslo-cf33' }),
+    });
+    const token = String(login.body['session_token']);
+    const links = await api('/v1/applink/links', token);
+    expect(links.status).toBe(200);
+    const apps = links.body['apps'] as { key: string; base_url: string | null }[];
+    expect(apps.find((a) => a.key === 'halo')?.base_url).toBe('https://halo.axui.pl');
   }, 60_000);
 });

@@ -1,5 +1,6 @@
 import { HttpError, type ApiKeyContext } from './auth.js';
 import { appendAudit, newId, nowIso } from './db.js';
+import { sessionTokenFromRequest } from './session-cookie.js';
 import type { Env } from './providers.js';
 import { sha256Hex, timingSafeEqualHex } from './util.js';
 import { validateNip } from './gus.js';
@@ -157,6 +158,12 @@ export interface EcosystemAccountRow {
   representative: string | null;
   organization_id: string;
   personal_key_id: string | null;
+  /** CF-33 (migracja 0047): jawna rola konta — 'user' albo
+   * 'owner'. Rola właściciela wynika z tej kolumny ALBO
+   * z deklaracji ADMIN_EMAIL (accountRole niżej); konta
+   * ekosystemu nadal NIGDY nie mają scope'u 'admin' w sensie
+   * klucza API — rola to osobny atrybut, sprawdzany serwerowo. */
+  role: string;
   /** CF-28: numer ID użytkownika ekosystemu (migracja 0043) —
    * losowy z puli 100–999999, wieczny, spalany po zamknięciu
    * konta; NULL tylko dla wierszy sprzed backfillu. */
@@ -503,41 +510,163 @@ export async function loginAccount(env: Env, email: string, password: string): P
   return { account, sessionToken };
 }
 
-export async function resolveSessionAccount(env: Env, token: string): Promise<EcosystemAccountRow | null> {
+/** CF-33: serwerowy limit bezczynności sesji ekosystemu —
+ * 7 dni od ostatniego użycia (projekt SSO §3.2/§3.6: współdzielone
+ * urządzenie nie trzyma konta otwartego miesiącami tylko dlatego,
+ * że bezwzględny termin sesji to 30 dni). Aktywność mierzy
+ * last_used_at, aktualizowane przy każdym rozwiązaniu sesji;
+ * dla świeżej sesji (NULL) liczy się created_at. Sesja po limicie
+ * jest KASOWANA, nie tylko odrzucana — lista sesji w profilu
+ * pokazuje wyłącznie żywe sesje. */
+export const SESSION_IDLE_MS = 7 * 24 * 60 * 60_000;
+
+export interface ResolvedSession {
+  account: EcosystemAccountRow;
+  sessionId: string;
+  expiresAt: string;
+  /** Znacznik step-upu Panelu admina w tej sesji (migracja 0047);
+   * null = panel zamknięty, dopóki właściciel nie potwierdzi
+   * hasłem (POST /v1/ecosystem/admin/stepup). */
+  adminUnlockedAt: string | null;
+}
+
+interface EcosystemSessionRow {
+  id: string;
+  account_id: string;
+  token_hash: string;
+  expires_at: string;
+  created_at: string;
+  last_used_at: string | null;
+  admin_unlocked_at: string | null;
+}
+
+/** Pełne rozwiązanie sesji: konto + wiersz sesji. Jedno źródło
+ * prawdy dla Bearer i cookie (src/session-cookie.ts) — nośnik
+ * nie zmienia reguł: hash SHA-256, porównanie stałoczasowe,
+ * termin 30 dni, limit bezczynności 7 dni, konto aktywne. */
+export async function resolveSession(env: Env, token: string): Promise<ResolvedSession | null> {
   if (!token.startsWith('eco_')) return null;
   const db = env.DB;
   const tokenHash = await sha256Hex(token);
   const session = await db
     .prepare('SELECT * FROM ecosystem_sessions WHERE token_hash = ?')
     .bind(tokenHash)
-    .first<{ id: string; account_id: string; token_hash: string; expires_at: string }>();
+    .first<EcosystemSessionRow>();
   if (!session) return null;
   // The hash was the lookup key; still compare in constant time
   // before trusting the row (same discipline as API keys).
   if (!timingSafeEqualHex(session.token_hash, tokenHash)) return null;
   if (new Date(session.expires_at).getTime() < Date.now()) return null;
+  const lastActivity = session.last_used_at ?? session.created_at;
+  if (Date.now() - new Date(lastActivity).getTime() > SESSION_IDLE_MS) {
+    await db.prepare('DELETE FROM ecosystem_sessions WHERE id = ?').bind(session.id).run();
+    return null;
+  }
   await db.prepare('UPDATE ecosystem_sessions SET last_used_at = ? WHERE id = ?').bind(nowIso(), session.id).run();
   const account = await loadAccountById(db, session.account_id);
   if (!account || account.status !== 'active') return null;
-  return account;
+  return { account, sessionId: session.id, expiresAt: session.expires_at, adminUnlockedAt: session.admin_unlocked_at ?? null };
+}
+
+export async function resolveSessionAccount(env: Env, token: string): Promise<EcosystemAccountRow | null> {
+  const resolved = await resolveSession(env, token);
+  return resolved?.account ?? null;
+}
+
+/** CF-33: rola konta ekosystemu. 'owner' ma konto z jawną rolą
+ * w kolumnie (migracja 0047) ALBO konto, którego e-mail jest
+ * zadeklarowaną tożsamością właściciela (ADMIN_EMAIL) — dzięki
+ * temu istniejące konto właściciela ma rolę od razu, bez ręcznej
+ * operacji na bazie. Sam e-mail nigdy nie jest poświadczeniem:
+ * rola działa wyłącznie w parze z sesją zalogowanego konta
+ * (hasło PBKDF2), a Panel admina dokłada step-up hasłem. */
+export type AccountRole = 'user' | 'owner';
+
+export function accountRole(env: Env, account: EcosystemAccountRow): AccountRole {
+  if (account.role === 'owner') return 'owner';
+  const declared = (env.ADMIN_EMAIL ?? '').trim().toLowerCase();
+  if (declared && account.email.trim().toLowerCase() === declared) return 'owner';
+  return 'user';
 }
 
 /** Session gate for the /v1/ecosystem/* account routes (me /
- * tutorial / logout). Accepts the session token as Bearer. */
+ * tutorial / logout). CF-33: accepts the session token as Bearer
+ * (droga maszynowa/przejściowa) ALBO z cookie `axui_session`
+ * (droga użytkownika po fazie 0) — reguły sesji są te same. */
 export async function requireEcosystemSession(env: Env, req: Request): Promise<EcosystemAccountRow> {
-  const header = req.headers.get('authorization');
-  const token = header?.startsWith('Bearer ') ? header.slice('Bearer '.length).trim() : '';
-  const account = token ? await resolveSessionAccount(env, token) : null;
-  if (!account) throw new HttpError(401, 'unauthorized', 'Zaloguj się kontem ekosystemu, żeby kontynuować.');
-  return account;
+  const resolved = await requireEcosystemSessionResolved(env, req);
+  return resolved.account;
+}
+
+/** Jak requireEcosystemSession, ale zwraca też wiersz sesji —
+ * dla tras, które muszą wiedzieć, KTÓRA sesja woła (lista sesji
+ * ze znacznikiem bieżącej, step-up Panelu admina). */
+export async function requireEcosystemSessionResolved(env: Env, req: Request): Promise<ResolvedSession> {
+  const token = sessionTokenFromRequest(req);
+  const resolved = token ? await resolveSession(env, token) : null;
+  if (!resolved) throw new HttpError(401, 'unauthorized', 'Zaloguj się kontem ekosystemu, żeby kontynuować.');
+  return resolved;
 }
 
 export async function revokeSession(env: Env, req: Request): Promise<void> {
-  const header = req.headers.get('authorization');
-  const token = header?.startsWith('Bearer ') ? header.slice('Bearer '.length).trim() : '';
-  if (!token.startsWith('eco_')) return;
+  const token = sessionTokenFromRequest(req);
+  if (!token) return;
   const tokenHash = await sha256Hex(token);
   await env.DB.prepare('DELETE FROM ecosystem_sessions WHERE token_hash = ?').bind(tokenHash).run();
+}
+
+export interface AccountSessionInfo {
+  id: string;
+  created_at: string;
+  last_used_at: string | null;
+  expires_at: string;
+}
+
+/** Żywe sesje konta dla profilu CORE (projekt SSO §3.5): kiedy
+ * powstały i kiedy ostatnio działały. Tokenów ani hashy lista
+ * nigdy nie pokazuje. */
+export async function listAccountSessions(db: D1Database, accountId: string): Promise<AccountSessionInfo[]> {
+  const { results } = await db
+    .prepare('SELECT id, created_at, last_used_at, expires_at FROM ecosystem_sessions WHERE account_id = ? ORDER BY created_at DESC')
+    .bind(accountId)
+    .all<AccountSessionInfo>();
+  return results ?? [];
+}
+
+/** „Wyloguj wszędzie": kasuje WSZYSTKIE sesje konta — bieżącą
+ * i każdą inną (projekt SSO §3.5). Po tym wywołaniu cookie
+ * w każdej przeglądarce jest martwym ciągiem znaków. */
+export async function revokeAllSessions(db: D1Database, accountId: string): Promise<void> {
+  await db.prepare('DELETE FROM ecosystem_sessions WHERE account_id = ?').bind(accountId).run();
+}
+
+/**
+ * CF-33: step-up do Panelu admina (projekt SSO §3.6/§3.8).
+ * Wejście do panelu wymaga konta z rolą owner ORAZ ponownego
+ * podania hasła konta — w ramach bieżącej sesji, raz. To nie
+ * jest klucz ani drugie logowanie: to potwierdzenie hasłem,
+ * jak w banku przy akcji wrażliwej. Odblokowanie żyje w wierszu
+ * sesji (admin_unlocked_at) i umiera razem z nią.
+ */
+export async function stepUpAdmin(env: Env, resolved: ResolvedSession, password: string): Promise<void> {
+  if (accountRole(env, resolved.account) !== 'owner') {
+    throw new HttpError(403, 'owner_required', 'Panel admina jest dostępny tylko dla konta właściciela ekosystemu.');
+  }
+  if (!(await verifyPassword(password, resolved.account.password_hash))) {
+    throw new HttpError(401, 'invalid_password', 'Hasło się nie zgadza — Panel admina zostaje zamknięty.');
+  }
+  await env.DB
+    .prepare('UPDATE ecosystem_sessions SET admin_unlocked_at = ? WHERE id = ?')
+    .bind(nowIso(), resolved.sessionId)
+    .run();
+  await appendAudit(env.DB, {
+    organizationId: resolved.account.organization_id,
+    actorType: 'ecosystem_account',
+    action: 'ecosystem.admin_stepup',
+    entityType: 'ecosystem_account',
+    entityId: resolved.account.id,
+    metadata: { session_id: resolved.sessionId },
+  });
 }
 
 /** The ApiKeyContext of an account session, built from the account's

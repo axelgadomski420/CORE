@@ -1,6 +1,7 @@
 import type { Env } from './providers.js';
 import type { RateLimitResult } from './ratelimit.js';
 import { sha256Hex, timingSafeEqualHex } from './util.js';
+import { sessionTokenFromCookie } from './session-cookie.js';
 
 /**
  * API-key auth for the Cloudflare slice — a port of the Stage 8 pattern
@@ -32,6 +33,13 @@ export interface ApiKeyContext {
    * Null only for a key row written before the column existed and
    * not yet lazily attached by src/brain.ts. */
   applicationId: string | null;
+  /** CF-33: present only when the credential is an ecosystem
+   * SESSION (not a raw rdr_ key): which account, its role, and
+   * whether this session completed the admin-panel step-up
+   * (password re-entry). Raw keys never carry this — the admin
+   * gate for sessions reads it in src/stripe.ts (hasAdminAccess);
+   * ecosystem keys themselves still never hold the 'admin' scope. */
+  ecosystem?: { accountId: string; role: 'user' | 'owner'; adminUnlocked: boolean };
 }
 
 export class HttpError extends Error {
@@ -102,11 +110,22 @@ async function consumeRateLimit(env: Env, keyId: string, limitPerMinute: number)
 
 export async function requireApiKey(env: Env, req: Request, requiredScope: string): Promise<ApiKeyContext> {
   const db = env.DB;
+  // CF-33: the credential arrives either as `Authorization:
+  // Bearer …` (machine keys and the transitional session path)
+  // or — for a signed-in ecosystem user — as the httpOnly
+  // `axui_session` cookie on .axui.pl (src/session-cookie.ts).
+  // A cookie can only ever carry a session token (`eco_…`):
+  // rdr_ keys are never read from cookies.
   const header = req.headers.get('authorization');
-  if (!header || !header.startsWith('Bearer ')) {
+  let raw: string | null = null;
+  if (header?.startsWith('Bearer ')) {
+    raw = header.slice('Bearer '.length).trim();
+  } else {
+    raw = sessionTokenFromCookie(req);
+  }
+  if (!raw) {
     throw new HttpError(401, 'unauthorized', 'API key required (Authorization: Bearer <key>)');
   }
-  const raw = header.slice('Bearer '.length).trim();
   // CF-21: an ecosystem session token (`eco_…`, src/accounts.ts) is a
   // first-class credential: it resolves to the account's personal key
   // row and from there behaves exactly like that key — same scopes,
@@ -115,11 +134,20 @@ export async function requireApiKey(env: Env, req: Request, requiredScope: strin
   // the 'admin' scope). Imported lazily to keep the module graph
   // acyclic (accounts.ts builds on this module's HttpError).
   if (raw.startsWith('eco_')) {
-    const { resolveSessionAccount, sessionKeyContext } = await import('./accounts.js');
-    const account = await resolveSessionAccount(env, raw);
-    if (!account) throw new HttpError(401, 'unauthorized', 'Sesja ekosystemu wygasła albo nie istnieje — zaloguj się ponownie.');
+    const { resolveSession, sessionKeyContext, accountRole } = await import('./accounts.js');
+    const resolved = await resolveSession(env, raw);
+    if (!resolved) throw new HttpError(401, 'unauthorized', 'Sesja ekosystemu wygasła albo nie istnieje — zaloguj się ponownie.');
+    const account = resolved.account;
     const ctx = await sessionKeyContext(env, account);
     if (!ctx) throw new HttpError(401, 'unauthorized', 'Konto ekosystemu nie ma aktywnego klucza osobistego.');
+    // CF-33: the session's identity rides along — the admin gate
+    // (owner role + step-up) reads it; scopes stay the account's
+    // personal-key scopes, WITHOUT 'admin', as always.
+    ctx.ecosystem = {
+      accountId: account.id,
+      role: accountRole(env, account),
+      adminUnlocked: resolved.adminUnlockedAt !== null,
+    };
     await consumeRateLimit(env, ctx.keyId, 600);
     if (!ctx.scopes.includes(requiredScope)) {
       throw new HttpError(403, 'insufficient_scope', `API key lacks the required scope '${requiredScope}'`);

@@ -65,7 +65,7 @@ export function applinkConfigured(env: Env): boolean {
  * reports app_url_unconfigured instead of inventing an address. */
 export function applinkBaseUrl(env: Env, app: ApplinkAppKey, requestOrigin: string): string | null {
   if (app === 'core') return (env.APPLINK_CORE_URL ?? requestOrigin).replace(/\/$/, '');
-  if (app === 'halo') return (env.APPLINK_HALO_URL ?? 'https://halo.axelgadomski.workers.dev').replace(/\/$/, '');
+  if (app === 'halo') return (env.APPLINK_HALO_URL ?? 'https://halo.axui.pl').replace(/\/$/, '');
   return env.APPLINK_SALDO_URL ? env.APPLINK_SALDO_URL.replace(/\/$/, '') : null;
 }
 

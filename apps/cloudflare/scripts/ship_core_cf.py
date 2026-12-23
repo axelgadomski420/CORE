@@ -169,7 +169,11 @@ def gh_push(delta, message):
 # tabela stripe_subscription_events) + PODMIANA bindingu
 # STRIPE_PRICE_REJESTRACJA na cenę abonamentową (atomowo z kodem:
 # tryb subscription wchodzi razem z ceną recurring).
-MIGRATIONS_TO_APPLY = ["0046_registration_subscription.sql"]
+# Ship 0.63.0-komfortowe-przejscia (CF-33, FAZA 0 projektu SSO):
+# migracja 0047 (ecosystem_accounts.role + ecosystem_sessions.
+# admin_unlocked_at). Bindingi bez zmian — EXTRA_PLAIN_BINDINGS
+# zostają jak przy 0.62 (id ceny to nie sekret).
+MIGRATIONS_TO_APPLY = ["0047_ecosystem_session.sql"]
 
 # Dodatkowe bindingi plain_text dokładane przy deployu tego shipa
 # (id ceny to nie sekret — wzorzec STRIPE_PRICE_* z panelu właściciela).

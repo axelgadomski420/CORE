@@ -137,7 +137,7 @@ import {
 } from './telephony.js';
 import { buildCallerProfile, composeCallerBrief, recordMailInteraction } from './caller-profile.js';
 import { submitAdminPrompt, listAdminPrompts, decideAdminPrompt } from './admin.js';
-import { assertPurchasable, createCheckoutSession, handleStripeWebhook, isAdminKey, requireAdmin, stripeConfigured, stripeKindConfigured } from './stripe.js';
+import { assertPurchasable, createCheckoutSession, handleStripeWebhook, hasAdminAccess, requireAdmin, stripeConfigured, stripeKindConfigured } from './stripe.js';
 import { activateTestPlan, applyTestTopup, getActiveTestPlan, getTestStatus } from './testplan.js';
 import { enrollVoiceProfile, getVoiceProfile, recognizeSpeaker, voiceProfileDto } from './voice-profile.js';
 import { closeIncident, createIncident, qualityReport, runRegressionSet } from './incidents.js';
@@ -164,7 +164,8 @@ import {
 import { listGuardians, retireGuardian, seedKnownGuardians } from './error-once.js';
 import { listModelForecasts, modelCalibrationCapital, modelCollectiveStatus, recordModelForecast, settleModelForecast } from './model-collective.js';
 import { applinkLinks, exchangeApplinkToken, issueApplinkToken, renderApplinkPage } from './applink.js';
-import { resolveSessionAccount } from './accounts.js';
+import { accountRole, listAccountSessions, requireEcosystemSessionResolved, resolveSession, resolveSessionAccount, revokeAllSessions, stepUpAdmin } from './accounts.js';
+import { clearSessionCookieHeader, originAllowedForCookieMutation, sessionArrivesByCookie, sessionCookieHeader, sessionTokenFromRequest } from './session-cookie.js';
 import { getWriteBudget, wrapEnvDb } from './governor.js';
 import { activatePreset, listPresets, presetMissingRequirements, type CorePresetRow } from './presets.js';
 import { voiceProvider } from './voice.js';
@@ -434,6 +435,23 @@ async function handleFetch(req: Request, env: Env, ctx?: ExecutionContext): Prom
   const db = env.DB;
 
   try {
+    // ---------------------------------------------------------- CF-33 CSRF guard (FAZA 0)
+    // Mutacje uwierzytelnione COOKIE sesji ekosystemu (przeglądarka
+    // dokleja cookie sama, także do żądań sprowokowanych przez obce
+    // witryny) wymagają Origin z rodziny axui.pl. SameSite=Lax jest
+    // pierwszą linią (obcy POST cookie nie dostaje); ta kontrola
+    // jest drugą, jawną. Żądania z Bearer (maszynowe) i bez cookie
+    // przechodzą bez zmian — strażnik dotyczy wyłącznie drogi
+    // cookie (src/session-cookie.ts).
+    if (
+      method !== 'GET' &&
+      method !== 'HEAD' &&
+      path.startsWith('/v1/') &&
+      sessionArrivesByCookie(req) &&
+      !originAllowedForCookieMutation(req)
+    ) {
+      throw new HttpError(403, 'cross_origin_refused', 'Żądanie zmieniające dane przyszło spoza ekosystemu AXUI — odrzucone. Zaloguj się w aplikacji AXUI i spróbuj z niej.');
+    }
     // ---------------------------------------------------------- CORE PWA (CF-11 -> CF-9)
     // The talking assistant's cockpit, served by the Worker itself
     // from the real files in public/ (embedded via
@@ -631,33 +649,114 @@ async function handleFetch(req: Request, env: Env, ctx?: ExecutionContext): Prom
       const body = (await req.json().catch(() => null)) as Record<string, unknown> | null;
       if (!body) throw new HttpError(400, 'invalid_body', 'JSON body required');
       const result = await registerAccount(env, parseRegisterInput(body));
+      // CF-33: rejestracja ustawia sesję ekosystemu jako cookie
+      // na .axui.pl (obok tokenu w odpowiedzi — okres przejściowy
+      // dla klientów Bearer; powłoka CORE jedzie już na cookie).
       return json(
         {
           account: accountDto(result.account),
+          role: accountRole(env, result.account),
           organization_id: result.account.organization_id,
           app_links: result.appLinks,
           mail_address: result.mailAddress,
           session_token: result.sessionToken,
         },
         201,
+        { 'set-cookie': sessionCookieHeader(result.sessionToken) },
       );
     }
     if (path === '/v1/ecosystem/login' && method === 'POST') {
       const body = (await req.json().catch(() => null)) as Record<string, unknown> | null;
       if (!body) throw new HttpError(400, 'invalid_body', 'JSON body required');
       const { account, sessionToken } = await loginAccount(env, String(body['email'] ?? ''), String(body['password'] ?? ''));
-      return json({
-        account: accountDto(account),
-        organization_id: account.organization_id,
-        app_links: await listAppLinks(db, account.organization_id),
-        mail_address: await loadMailAddress(db, account.id),
-        session_token: sessionToken,
-      });
+      // CF-33: jak przy rejestracji — sesja ląduje w cookie
+      // .axui.pl; token w odpowiedzi zostaje na okres przejściowy.
+      return json(
+        {
+          account: accountDto(account),
+          role: accountRole(env, account),
+          organization_id: account.organization_id,
+          app_links: await listAppLinks(db, account.organization_id),
+          mail_address: await loadMailAddress(db, account.id),
+          session_token: sessionToken,
+        },
+        200,
+        { 'set-cookie': sessionCookieHeader(sessionToken) },
+      );
     }
     if (path === '/v1/ecosystem/logout' && method === 'POST') {
       await requireEcosystemSession(env, req);
       await revokeSession(env, req);
-      return json({ ok: true });
+      // CF-33: wylogowanie kasuje wiersz sesji (revokeSession)
+      // i cookie na całej domenie .axui.pl — po tym żadna
+      // aplikacja rodziny nie założy z tego cookie nowej sesji.
+      return json({ ok: true }, 200, { 'set-cookie': clearSessionCookieHeader() });
+    }
+    // CF-33: „Wyloguj wszędzie" — kasuje WSZYSTKIE sesje konta
+    // (każde urządzenie i przeglądarkę), nie tylko bieżącą.
+    if (path === '/v1/ecosystem/logout-all' && method === 'POST') {
+      const account = await requireEcosystemSession(env, req);
+      await revokeAllSessions(db, account.id);
+      return json({ ok: true }, 200, { 'set-cookie': clearSessionCookieHeader() });
+    }
+    // CF-33: lista żywych sesji konta do profilu CORE (kiedy
+    // powstały, kiedy ostatnio działały, która jest bieżąca).
+    if (path === '/v1/ecosystem/sessions' && method === 'GET') {
+      const resolved = await requireEcosystemSessionResolved(env, req);
+      const sessions = await listAccountSessions(db, resolved.account.id);
+      return json({
+        sessions: sessions.map((s) => ({
+          id: s.id,
+          created_at: s.created_at,
+          last_used_at: s.last_used_at,
+          expires_at: s.expires_at,
+          current: s.id === resolved.sessionId,
+        })),
+      });
+    }
+    // CF-33: introspekcja sesji ekosystemu (projekt SSO §3.3) —
+    // cienka nakładka na resolveSession. Aplikacje rodziny wołają
+    // ją serwerowo, przekazując cookie użytkownika, i na tej
+    // podstawie zakładają własne sesje robocze (fazy 1–5).
+    // Zwraca wyłącznie roszczenia tożsamości: żadnych haseł,
+    // hashy ani danych organizacji ponad identyfikatory.
+    if (path === '/v1/ecosystem/session/verify' && method === 'GET') {
+      const token = sessionTokenFromRequest(req);
+      const resolved = token ? await resolveSession(env, token) : null;
+      if (!resolved) throw new HttpError(401, 'unauthorized', 'Sesja ekosystemu nie istnieje albo wygasła — zaloguj się ponownie.');
+      const account = resolved.account;
+      return json({
+        account_id: account.id,
+        public_id: account.public_id,
+        email: account.email,
+        display_name: account.display_name,
+        stage: account.registration_stage,
+        entitlements: (await listAppEntitlements(db, account.organization_id)).map(appEntitlementDto),
+        role: accountRole(env, account),
+        expires_at: resolved.expiresAt,
+      });
+    }
+    // CF-33: most migracyjny fazy 0 — ważna sesja przedstawiona
+    // Bearer (dawny nośnik localStorage) wraca jako cookie
+    // .axui.pl, po czym powłoka kasuje token z localStorage.
+    // Jednokierunkowo: cookie nie da się stąd odczytać z powrotem.
+    if (path === '/v1/ecosystem/session/adopt' && method === 'POST') {
+      const header = req.headers.get('authorization') ?? '';
+      const token = header.startsWith('Bearer ') ? header.slice('Bearer '.length).trim() : '';
+      const resolved = token ? await resolveSession(env, token) : null;
+      if (!resolved) throw new HttpError(401, 'unauthorized', 'Sesja ekosystemu nie istnieje albo wygasła — zaloguj się ponownie.');
+      return json({ ok: true }, 200, { 'set-cookie': sessionCookieHeader(token) });
+    }
+    // CF-33: step-up do Panelu admina — konto z rolą owner
+    // potwierdza hasłem w ramach bieżącej sesji (jedno pole
+    // hasła zamiast jakichkolwiek kluczy na powierzchni
+    // użytkownika; decyzja właściciela 2026-12-23 04:03).
+    if (path === '/v1/ecosystem/admin/stepup' && method === 'POST') {
+      const resolved = await requireEcosystemSessionResolved(env, req);
+      const body = (await req.json().catch(() => null)) as Record<string, unknown> | null;
+      if (!body) throw new HttpError(400, 'invalid_body', 'JSON body required');
+      await stepUpAdmin(env, resolved, String(body['password'] ?? ''));
+      return json({ ok: true, role: 'owner', admin_unlocked: true });
     }
     if (path === '/v1/ecosystem/me' && method === 'GET') {
       const account = await requireEcosystemSession(env, req);
@@ -667,6 +766,9 @@ async function handleFetch(req: Request, env: Env, ctx?: ExecutionContext): Prom
       const mailRow = await loadMailAddressRow(db, account.id);
       return json({
         account: accountDto(account),
+        // CF-33: rola konta (user/owner) — powłoka pokazuje po
+        // niej kartę właściciela ze step-upem do Panelu admina.
+        role: accountRole(env, account),
         organization_id: account.organization_id,
         app_links: await listAppLinks(db, account.organization_id),
         mail_address: mailRow?.address ?? null,
@@ -1695,7 +1797,9 @@ async function handleFetch(req: Request, env: Env, ctx?: ExecutionContext): Prom
         // CF-20: the PWA shows the admin view only for an admin
         // session (declared ADMIN_EMAIL identity + admin-scoped
         // key); payments report their honest configuration state.
-        admin: isAdminKey(env, key),
+        // CF-33: hasAdminAccess dokłada drogę sesji właściciela
+        // (rola owner + step-up hasłem w tej sesji).
+        admin: hasAdminAccess(env, key),
         payments: { provider: 'stripe', configured: stripeConfigured(env) },
       }, 200, { 'x-core-brain-mode': modeInfo.mode });
     }
