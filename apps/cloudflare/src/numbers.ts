@@ -664,8 +664,8 @@ export async function rejectNumberOrder(db: D1Database, orderId: string): Promis
 /** Ensure the organization owns its one CORE main number. Called
  * by the settings flow and the numbers panel; safe to call any
  * number of times (dedupe in requestNumberOrder). */
-export async function ensureCoreMainNumber(env: Env, organizationId: string, actorId: string): Promise<RequestOrderOutcome> {
-  return requestNumberOrder(env, organizationId, { kind: 'order', role: 'core_main', actorId });
+export async function ensureCoreMainNumber(env: Env, organizationId: string, actorId: string, months = 1): Promise<RequestOrderOutcome> {
+  return requestNumberOrder(env, organizationId, { kind: 'order', role: 'core_main', actorId, months });
 }
 
 /** Auto-provision a number for a person when the organization
@@ -675,10 +675,11 @@ export async function provisionNumberForPerson(
   organizationId: string,
   personId: string,
   actorId: string,
+  months = 1,
 ): Promise<RequestOrderOutcome | { outcome: 'disabled' }> {
   const settings = await getTelephonySettings(env.DB, organizationId);
   if (!settings.auto_provision_users) return { outcome: 'disabled' };
-  return requestNumberOrder(env, organizationId, { kind: 'order', role: 'user_did', personId, actorId });
+  return requestNumberOrder(env, organizationId, { kind: 'order', role: 'user_did', personId, actorId, months });
 }
 
 export interface RenewalScanResult {

@@ -112,3 +112,96 @@ export async function loadMailAddress(db: D1Database, accountId: string): Promis
     .first<{ address: string }>();
   return row?.address ?? null;
 }
+
+// ------------------------------------------------------------ CF-30: przydział odporny na wyścigi
+//
+// Lekcja z przyrostu 0.58 (ostrzeżenie czatu głównego 2026-12-23
+// 02:46): samo sprawdzenie zajętości PRZED zapisem nie wystarcza —
+// dwie równoległe aktywacje kont o nazwiskach równych po
+// transliteracji proponują ten sam adres, a przegrany wywraca się
+// na PRIMARY KEY tabeli adresów. Numer ID ma na to retry (indeks
+// UNIQUE jako arbiter); adres dostaje tu ten sam wzorzec:
+//   1. propozycja z rejestru zajętości (sufiks od 2, jak dotąd);
+//   2. przy kolizji na INSERT — ponowna propozycja (rejestr już
+//      widzi zajęty adres, więc sufiks rośnie);
+//   3. po drugiej kolizji — wariant rozróżniony NUMEREM ID
+//      (imięnazwisko<ID>@…): public_id jest unikalny z definicji
+//      rejestru, więc ten wariant nie może kolidować z kontem
+//      o innym numerze;
+//   4. nazwa bez żadnej litery (np. sama cyfra) — baza 'konto'
+//      z numerem ID, żeby aktywacja pełnego konta nigdy nie
+//      wisiała na adresie, którego nie da się utworzyć.
+
+/** Wariant adresu rozróżniony numerem ID konta (CF-30). Zwraca
+ * null, gdy z nazwy nie zostaje żadna litera — wołający używa
+ * wtedy bazy 'konto' (patrz insertMailAddressResilient). */
+export function mailAddressWithIdSuffix(displayName: string, domain: string, publicId: number): string | null {
+  const lokalna = localPartFromName(displayName);
+  if (!lokalna) return null;
+  return `${lokalna}${publicId}@${domain}`;
+}
+
+async function isMailAddressTaken(db: D1Database, address: string): Promise<boolean> {
+  const row = await db
+    .prepare('SELECT address FROM ecosystem_mail_addresses WHERE address = ?')
+    .bind(address)
+    .first<{ address: string }>();
+  return row !== null;
+}
+
+/**
+ * Przydział adresu WŁAŚCIWY dla aktywacji pełnego konta (CF-30):
+ * wstawia wiersz adresu dla konta, ponawiając przydział przy
+ * kolizjach zamiast wywracać operację. Zwraca adres, który konto
+ * ostatecznie dostało. Idempotentny po stronie wołającego:
+ * wołający najpierw sprawdza loadMailAddress.
+ */
+export async function insertMailAddressResilient(
+  db: D1Database,
+  account: { id: string; organizationId: string; displayName: string; publicId: number | null },
+  domain: string,
+  createdAt: string,
+): Promise<string> {
+  const insert = async (address: string): Promise<boolean> => {
+    try {
+      await db
+        .prepare('INSERT INTO ecosystem_mail_addresses (address, account_id, organization_id, created_at) VALUES (?, ?, ?, ?)')
+        .bind(address, account.id, account.organizationId, createdAt)
+        .run();
+      return true;
+    } catch (e) {
+      if (/UNIQUE constraint failed/i.test(e instanceof Error ? e.message : String(e))) return false;
+      throw e;
+    }
+  };
+  let candidate = await allocateMailAddress(db, account.displayName, domain).catch((e: unknown) => {
+    // Nazwa bez liter: przy rejestracji darmowej to nie błąd
+    // (adres powstaje dopiero przy aktywacji) — tu, przy
+    // aktywacji, ratunkiem jest baza 'konto' z numerem ID.
+    if (e instanceof HttpError && e.code === 'mail_address_unavailable' && account.publicId !== null) return null;
+    throw e;
+  });
+  if (candidate === null) {
+    candidate = `konto${account.publicId}@${domain}`;
+  }
+  let collisions = 0;
+  for (let attempt = 0; attempt < 8; attempt++) {
+    if (await insert(candidate)) return candidate;
+    collisions += 1;
+    if (collisions >= 2 && account.publicId !== null) {
+      // Wariant z numerem ID: unikalny z definicji rejestru ID.
+      const withId = mailAddressWithIdSuffix(account.displayName, domain, account.publicId)
+        ?? `konto${account.publicId}@${domain}`;
+      if (!(await isMailAddressTaken(db, withId))) {
+        candidate = withId;
+        continue;
+      }
+    }
+    candidate = await allocateMailAddress(db, account.displayName, domain);
+  }
+  throw new HttpError(
+    500,
+    'mail_address_unavailable',
+    'Nie udało się przydzielić adresu @axui.pl — spróbuj ponownie za chwilę.',
+  );
+}

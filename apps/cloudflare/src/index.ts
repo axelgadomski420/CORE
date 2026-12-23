@@ -137,7 +137,7 @@ import {
 } from './telephony.js';
 import { buildCallerProfile, composeCallerBrief, recordMailInteraction } from './caller-profile.js';
 import { submitAdminPrompt, listAdminPrompts, decideAdminPrompt } from './admin.js';
-import { assertPurchasable, createCheckoutSession, handleStripeWebhook, isAdminKey, requireAdmin, stripeConfigured } from './stripe.js';
+import { assertPurchasable, createCheckoutSession, handleStripeWebhook, isAdminKey, requireAdmin, stripeConfigured, stripeKindConfigured } from './stripe.js';
 import { activateTestPlan, applyTestTopup, getActiveTestPlan, getTestStatus } from './testplan.js';
 import { enrollVoiceProfile, getVoiceProfile, recognizeSpeaker, voiceProfileDto } from './voice-profile.js';
 import { closeIncident, createIncident, qualityReport, runRegressionSet } from './incidents.js';
@@ -224,14 +224,19 @@ import {
   accountDto,
   listAccountConsents,
   listAppLinks,
+  loadAccountByPublicId,
+  loadAccountPhoneState,
   loginAccount,
   parseRegisterInput,
+  PROFILE_ACCENTS,
   registerAccount,
   requireEcosystemSession,
   revokeSession,
   sessionKeyContext,
+  updateProfile,
   updateTutorial,
 } from './accounts.js';
+import { renderProfileNotFoundPage, renderPublicProfilePage } from './profile-page.js';
 import { appEntitlementDto, listAppEntitlements } from './entitlements.js';
 import { lookupByNip } from './gus.js';
 import { loadMailAddress } from './mail-identity.js';
@@ -504,6 +509,19 @@ async function handleFetch(req: Request, env: Env, ctx?: ExecutionContext): Prom
     if (method === 'GET' && path === '/applink') {
       return new Response(renderApplinkPage(env, url.origin), { headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-cache' } });
     }
+    // CF-30: publiczna warstwa epickiego profilu pod kanonicznym
+    // adresem /p/<ID> (projekt EPICKI-PROFIL-AXUI §5 i §10 pkt 11).
+    // Tylko numer, znak, nazwa (jeśli właściciel jej nie ukrył)
+    // i data dołączenia — render w src/profile-page.ts. Konto
+    // zamknięte i numer nieistniejący: ten sam 404.
+    const publicProfileMatch = method === 'GET' ? /^\/p\/(\d{1,9})$/.exec(path) : null;
+    if (publicProfileMatch) {
+      const account = await loadAccountByPublicId(db, Number(publicProfileMatch[1]));
+      if (!account || account.status === 'deleted' || account.public_id === null) {
+        return new Response(renderProfileNotFoundPage(), { status: 404, headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-cache' } });
+      }
+      return new Response(renderPublicProfilePage(account), { headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-cache' } });
+    }
 
     // ---------------------------------------------------------- health
     if (path === '/healthz' && method === 'GET') {
@@ -546,6 +564,21 @@ async function handleFetch(req: Request, env: Env, ctx?: ExecutionContext): Prom
           applies_to: [...c.appliesTo],
         })),
         oauth: { google: 'unconfigured', apple: 'unconfigured' },
+      });
+    }
+    // CF-30: konfiguracja modelu rejestracji (decyzja właściciela
+    // 2026-12-23 02:47 — model dwuetapowy). Publiczna i uczciwa:
+    // interfejs czyta stąd ceny i stan bramki płatności zamiast
+    // cokolwiek zgadywać; fee_configured mówi wprost, czy checkout
+    // pełnej rejestracji może powstać na tym Workerze.
+    if (path === '/v1/ecosystem/registration-config' && method === 'GET') {
+      return json({
+        model: 'dwuetapowa',
+        free_stage: { price_pln: 0, includes: ['numer_id', 'samouczek', 'wprowadzenie', 'profil_wstepny'] },
+        full_registration: { price_pln: 15, one_time: true, includes: ['adres_axui_pl', 'epicki_profil', 'dostep_do_ekosystemu'] },
+        own_id: { price_pln: 29, status: 'pozniejszy_krok' },
+        fee_configured: stripeKindConfigured(env, 'pelna_rejestracja'),
+        profile_accents: PROFILE_ACCENTS.map((a) => ({ key: a.key, hex: a.hex, label: a.label })),
       });
     }
     if (path === '/v1/ecosystem/nip-lookup' && method === 'POST') {
@@ -631,6 +664,10 @@ async function handleFetch(req: Request, env: Env, ctx?: ExecutionContext): Prom
         organization_id: account.organization_id,
         app_links: await listAppLinks(db, account.organization_id),
         mail_address: await loadMailAddress(db, account.id),
+        // CF-30: stan numeru AXUI z silnika numerów (prawdziwy
+        // numer albo status zamówienia; null = jeszcze nic nie
+        // zamawiano, np. konto wstępne).
+        phone: await loadAccountPhoneState(db, account.organization_id, account.id),
         consents: await listAccountConsents(db, account.id),
         entitlements: (await listAppEntitlements(db, account.organization_id)).map(appEntitlementDto),
       });
@@ -660,6 +697,31 @@ async function handleFetch(req: Request, env: Env, ctx?: ExecutionContext): Prom
       const session = await createCheckoutSession(env, key, 'lens', origin);
       return json({ checkout_url: session.checkoutUrl, session_id: session.sessionId }, 201);
     }
+    // CF-30: checkout PEŁNEJ rejestracji (15 zł jednorazowo,
+    // rodzaj 'pelna_rejestracja') dla konta WSTĘPNEGO. Kontekst
+    // klucza budujemy z samego konta (sessionKeyContext celowo
+    // zwraca null dla kont wstępnych — to jest jedyna płatna
+    // trasa, która ma dla nich działać). NIC się tu nie aktywuje:
+    // aktywacja należy do zweryfikowanego webhooka Stripe.
+    if (path === '/v1/ecosystem/rejestracja/checkout' && method === 'POST') {
+      const account = await requireEcosystemSession(env, req);
+      if (account.registration_stage !== 'free') {
+        throw new HttpError(409, 'already_full', 'To konto jest już pełne — pełna rejestracja jest dawno za Tobą.');
+      }
+      if (!account.personal_key_id) {
+        throw new HttpError(409, 'account_not_preliminary', 'Pełną rejestrację może wykupić tylko konto wstępne z aktywnym kluczem osobistym.');
+      }
+      const key: ApiKeyContext = {
+        keyId: account.personal_key_id,
+        organizationId: account.organization_id,
+        scopes: [],
+        keyName: 'ecosystem-account',
+        applicationId: null,
+      };
+      const origin = new URL(req.url).origin;
+      const session = await createCheckoutSession(env, key, 'pelna_rejestracja', origin);
+      return json({ checkout_url: session.checkoutUrl, session_id: session.sessionId }, 201);
+    }
     if (path === '/v1/ecosystem/tutorial' && method === 'PUT') {
       const account = await requireEcosystemSession(env, req);
       const body = (await req.json().catch(() => null)) as Record<string, unknown> | null;
@@ -671,6 +733,20 @@ async function handleFetch(req: Request, env: Env, ctx?: ExecutionContext): Prom
       });
       return json({ account: accountDto(updated) });
     }
+    // CF-30: zmiana epickiego profilu przez właściciela konta
+    // (kolor znaku z palety podmiotów + widoczność nazwy w
+    // warstwie publicznej). To NIE jest ekran ustawień — te same
+    // zmiany CORE wykonuje rozmową; trasa jest ich wykonawcą.
+    if (path === '/v1/ecosystem/profile' && method === 'PUT') {
+      const account = await requireEcosystemSession(env, req);
+      const body = (await req.json().catch(() => null)) as Record<string, unknown> | null;
+      if (!body) throw new HttpError(400, 'invalid_body', 'JSON body required');
+      const updated = await updateProfile(env, account, {
+        profileAccent: body['profile_accent'] === null ? null : typeof body['profile_accent'] === 'string' ? body['profile_accent'] : undefined,
+        profileShowName: typeof body['profile_show_name'] === 'boolean' ? body['profile_show_name'] : undefined,
+      });
+      return json({ account: accountDto(updated) });
+    }
 
     // ---------------------------------------------------------- CF-22 AppLink (ecosystem handoff)
     // The mechanism of docs/ECOSYSTEM_IDENTITY.md §7a, implemented
@@ -679,6 +755,16 @@ async function handleFetch(req: Request, env: Env, ctx?: ExecutionContext): Prom
     // exactly once, read the organization's app links. Without
     // APPLINK_SECRET all three answer applink_unconfigured.
     if (path === '/v1/applink/tokens' && method === 'POST') {
+      // CF-30: konto WSTĘPNE dostaje uczciwą odmowę po nazwie, nie
+      // gołe 401 z bramki klucza — komunikat mówi, co dokładnie
+      // odblokowuje przejścia (pełna rejestracja po samouczku).
+      const preAuth = req.headers.get('authorization') ?? '';
+      if (preAuth.startsWith('Bearer ')) {
+        const preAccount = await resolveSessionAccount(env, preAuth.slice('Bearer '.length).trim());
+        if (preAccount?.registration_stage === 'free') {
+          throw new HttpError(403, 'account_preliminary', 'Konto wstępne: przejścia do aplikacji odblokowuje pełna rejestracja (15 zł jednorazowo, po samouczku). Na razie masz numer ID, samouczek i wprowadzenie.');
+        }
+      }
       const key = await requireApiKey(env, req, 'core:write');
       const body = (await req.json().catch(() => null)) as Record<string, unknown> | null;
       if (!body || typeof body['target_app'] !== 'string') throw new HttpError(400, 'invalid_body', 'JSON body with target_app (core|saldo|halo) required');

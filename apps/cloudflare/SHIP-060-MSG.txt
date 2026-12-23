@@ -1,0 +1,106 @@
+CORE 0.60.0-epicka-rejestracja — EPICKA REJESTRACJA: model dwuetapowy, epicki profil, samouczek CORE, krok numeru Zadarma
+
+Dyrektywa właściciela (2026-12-23 02:39): „jak zadziała [Purre],
+robisz epicką rejestrację — pełno animacji przy rejestracji,
+dostajesz numer ID, email, wszystko się kompiluje w epicki ultra
+niesamowity profil, po tym samouczek — każda aplikacja ma mieć,
+ma być wytłumaczone wszystko". Decyzja cenowa właściciela
+(2026-12-23 02:47): „Darmowa rejestracja daje dostęp tylko do
+samouka i daje ID i wprowadzenia; po samouku reklama możliwości
+i oferta pełnej rejestracji konta za 15 złotych." Korekta
+Zadarma (2026-12-23 02:56 i 03:03): silnik kupuje numery na
+żądanie przez API (zapas niepotrzebny); zamawiamy miesięcznie
+(months=1) — polski numer stacjonarny to 14 zł/mies. przy
+rozliczeniu miesięcznym; 7 zł/mies. przy przedpłacie rocznej
+84 zł to osobna decyzja właściciela, NIE włączona.
+
+MODEL DWUETAPOWY (migracja 0045, blok CF-30):
+- Etap 1 DARMOWY: rejestracja tworzy konto z
+  registration_stage='free' — numer ID z rejestru CF-28 (≥100,
+  wieczny), sesja do samouczka i wprowadzenia, profil wstępny.
+  BEZ adresu @axui.pl i BEZ kontekstu klucza: sessionKeyContext
+  zwraca null, AppLink odmawia 403 account_preliminary z
+  uczciwym komunikatem, czat/API zwraca 401. Bramki są serwerowe,
+  nie kosmetyczne.
+- Etap 2 PEŁNY (15 zł jednorazowo): po samouczku ekran oferty
+  (uczciwa prezentacja prawdziwych funkcji, bez presji i dark
+  patternów) i checkout Stripe rodzaju 'pelna_rejestracja'
+  (produkt prod_VrNUOoHuT6XKp3, cena price_1UpejbQymJpBfC1EVVYe76BZ,
+  15 zł one_time PLN brutto; binding STRIPE_PRICE_REJESTRACJA).
+  Aktywuje wyłącznie zweryfikowany webhook: przydział adresu
+  imienazwisko@axui.pl odporny na kolizje transliteracji
+  (insertMailAddressResilient: wariant z sufiksem numeru ID
+  i fallback konto<ID>@axui.pl, retry jak przy ID — naprawia
+  wyścig z 0.58), registration_stage='full', odblokowanie
+  profilu i ekosystemu. Aktywacja dokładnie-raz (roszczenie
+  zdarzenia w stripe_events + gałąź alreadyActive).
+- Stan wstępny trzyma osobna oś registration_stage, NIE status:
+  status ma CHECK ('active','suspended','deleted') z migracji
+  0024, a przebudowa tabeli pod D1 byłaby nieproporcjonalnym
+  ryzykiem. Konta sprzed 0.60 mają 'full' z DEFAULT migracji —
+  są pełne z definicji (powstawały z adresem od razu).
+
+EPICKI PROFIL (projekt EPICKI-PROFIL-AXUI):
+- Strona profilu konta kompilowana wyłącznie z prawdziwych
+  danych: NUMER (ID wielką typografią), ZNAK (AX w kolorze
+  podmiotu CORE albo osobistym wariancie z palety sześciu
+  kolorów podmiotów — PUT /v1/ecosystem/profile), ROZMOWA
+  (wejście do czatu), warstwy publiczna / miasteczkowa /
+  prywatna; przełącznik publicznej nazwy.
+- Kanoniczny adres publiczny core.axui.pl/p/<ID> (src/profile-page.ts):
+  warstwa publiczna pokazuje tylko numer, znak, nazwę (gdy
+  włączona) i miesiąc dołączenia — bez e-maila, telefonu
+  i danych organizacji. 404 dla nieistniejących i spalonych ID.
+
+CEREMONIA REJESTRACJI (Wygląd 3, jasny domyślny):
+- Kreator 3 kroki z linią postępu; ceremonia powitalna: znak AX
+  rysuje się kreską, numer ID odsłania się cyfra po cyfrze,
+  uczciwe noty (adres powstaje przy pełnej rejestracji; numer
+  Zadarma zamawiany przy aktywacji). prefers-reduced-motion =
+  stan końcowy bez animacji; bez presji czasu, streaków i FOMO;
+  można przerwać i wrócić. Cache powłoki: core-shell-v25-epicka.
+
+SAMOUCZEK CORE: 15 kroków rozmową (konto i ID, profil i warstwy,
+adres, numer Zadarma z ceną 14 zł/mies., rozmowa zamiast klikania,
+akceptacje, SALDO, HALO, LENS+LEGAL, STORE zaparkowane wprost,
+Concordia, RODO w jednej zakładce, „Więcej", oferta pełnej
+rejestracji, finał). Pomijalny i wznawialny; powtórka z profilu
+(tutReplay) nie nadpisuje zapisanego stanu. Wzorzec dla
+samouczków pozostałych aplikacji (osobne przyrosty).
+
+KROK NUMERU ZADARMA W AKTYWACJI (provisionEcosystemNumbers):
+- Po aktywacji pełnego konta: polityka organizacji konta
+  auto_provision_users=1, require_approval=0,
+  monthly_budget_minor=20000 (limit 200 zł/mies.), kraj PL —
+  wartości zapisane wprost zgodnie z decyzją właściciela.
+- ensureCoreMainNumber (główny numer CORE organizacji)
+  i provisionNumberForPerson (rola user_did, person_id = ID
+  konta) z months=1 (rozliczenie miesięczne, 14 zł/mies.;
+  przedpłata roczna 84 zł NIE włączona).
+- Krok miękki: Zadarma nieskonfigurowana/odmawiająca nie cofa
+  aktywacji — zamówienie zostaje ze swoim prawdziwym statusem
+  (przy limicie i nieznanym koszcie silnik parkuje je do
+  akceptacji, budget_forced — tak przewiduje silnik), numeru
+  nigdy nie wymyślamy. Stan numeru wraca w /v1/ecosystem/me
+  (pole phone) i pokazuje się w warstwie prywatnej profilu.
+- Sygnatury ensureCoreMainNumber/provisionNumberForPerson
+  dostały opcjonalny parametr months (domyślnie 1 — zachowanie
+  pozostałych wywołań bez zmian).
+
+TESTY: nowy blok CF-30 (9 testów: etap darmowy i bramki,
+registration-config, checkout przez bramę egress, webhook
+dokładnie-raz z polityką Zadarma i months=1, kolizje
+transliteracji przy równoległych aktywacjach, /p/<ID> i profil,
+powłoka, Zadarma disabled, bramka budżetowa) + przepisany test
+POCZTA-AXUI na model dwuetapowy + poprawki CF-21/CF-22/CF-29
+i pin nazwy cache w CF-20/CF-13 (v25-epicka). Pełna suita
+i typecheck w biegu shipa.
+
+Weryfikacja po deployu: healthz = 0.60.0-epicka-rejestracja,
+prawdziwa rejestracja testowa (konto free, ID ≥100, brak
+adresu), /p/<ID> zwraca warstwę publiczną, checkout pełnej
+rejestracji zwraca prawdziwą sesję cs_live (nieopłacona —
+niczego nie pobieramy), registration-config pokazuje
+fee_configured: true. Aktywacji webhooka na produkcji nie da
+się zweryfikować bez realnej płatności — dowodem są testy
+z podpisanymi payloadami fixture (wzorzec CF-20/CF-29).

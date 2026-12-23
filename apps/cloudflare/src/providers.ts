@@ -97,6 +97,12 @@ export interface Env {
   /** CF-29: cena LENS PRO (produkt prod_VrMydJG2zdQ46G) — zakup
    * aplikacji ekosystemu przez checkout CORE, rodzaj 'lens'. */
   STRIPE_PRICE_LENS?: string;
+  /** CF-30: cena PEŁNEJ rejestracji konta (produkt
+   * prod_VrNUOoHuT6XKp3, cena price_1UpejbQymJpBfC1EVVYe76BZ —
+   * 15 zł jednorazowo) — rodzaj zakupu 'pelna_rejestracja';
+   * webhook aktywuje konto wstępne w pełne (adres @axui.pl +
+   * epicki profil + ekosystem). */
+  STRIPE_PRICE_REJESTRACJA?: string;
   STRIPE_BASE_URL?: string;
   ADMIN_EMAIL?: string;
   /** POCZTA-AXUI (2026-12-18): domena pocztowa tożsamości ekosystemu

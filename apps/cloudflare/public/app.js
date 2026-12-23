@@ -49,6 +49,8 @@ function showView(name) {
     if (name === 'dreams') { refreshBrief(); refreshDreams(); }
     if (name === 'admin') refreshAdmin();
     if (name === 'tutorial') renderTutorial();
+    if (name === 'profile') renderProfile();
+    if (name === 'offer') renderOffer();
   };
   // UI_SYSTEM §3: one motion language — the ultimate-vt-*
   // transitions; skipped under reduced motion.
@@ -2051,19 +2053,45 @@ if ($('btnRegressionRun')) $('btnRegressionRun').addEventListener('click', funct
 // Zadarma (poza zakresem CORE). Wejście kluczem właściciela działa
 // jak dotąd i omija ten przepływ.
 var ecoAccount = null;
+var ecoMailAddress = null;
+var ecoAppLinks = [];
+var ecoPhone = null;
+var regConfig = null;
 
 function isEcoSession() { return key().indexOf('eco_') === 0; }
+function isPreliminary() { return !!ecoAccount && ecoAccount.registration_stage === 'free'; }
+
+function loadRegConfig() {
+  fetch('/v1/ecosystem/registration-config').then(function (res) { return res.json(); }).then(function (body) {
+    regConfig = body;
+  }).catch(function () { /* profil użyje palety zapasowej */ });
+}
 
 function bootEcosystem() {
   loadConsentCatalogue();
+  loadRegConfig();
   if (!key()) { showView('welcome'); return; }
   if (!isEcoSession()) return; // klucz właściciela — bez zmian
   api('/v1/ecosystem/me').then(function (r) {
     if (r.status !== 200) { showView('login'); return; }
     ecoAccount = r.body.account;
+    ecoMailAddress = r.body.mail_address || null;
+    ecoAppLinks = r.body.app_links || [];
+    ecoPhone = r.body.phone || null;
     renderAccountCard();
     var t = ecoAccount.tutorial || {};
+    // CF-30: powrót z płatności Stripe (?platnosc=ok) — webhook
+    // aktywuje konto chwilę po powrocie; gdy konto jest już pełne,
+    // lądujemy na profilu, a gdy jeszcze wstępne, oferta pokaże
+    // uczciwy komunikat o trwającej aktywacji.
+    var platnosc = new URLSearchParams(location.search).get('platnosc');
+    if (platnosc === 'ok') {
+      showView(isPreliminary() ? 'offer' : 'profile');
+      if (isPreliminary()) $('offerMsg').textContent = 'Płatność przyjęta — aktywacja pełnego konta trwa chwilę (potwierdzenie Stripe). Odśwież stronę za moment; gdyby konto nie przeszło w pełne, napisz do CORE.';
+      return;
+    }
     if (!t.done && !t.skipped) { tutStep = t.step || 0; showView('tutorial'); }
+    else if (isPreliminary()) showView('profile');
   }).catch(function () { /* zostaje widok rozmowy */ });
 }
 
@@ -2198,14 +2226,21 @@ $('btnGreetLater').addEventListener('click', function () { showView('chat'); });
 function ecoSessionAdopt(body) {
   localStorage.setItem('core_api_key', body.session_token);
   ecoAccount = body.account;
+  ecoMailAddress = body.mail_address || null;
+  ecoAppLinks = body.app_links || [];
   renderAccountCard();
   refreshMinutesPill();
   refreshApprovalPill();
   refreshAdminVisibility();
   var t = ecoAccount.tutorial || {};
   tutStep = t.step || 0;
-  if (justRegistered && !t.done && !t.skipped) { justRegistered = false; showGreeting(); }
+  // CF-30: po rejestracji najpierw CEREMONIA powstania konta
+  // (znak rysuje się, numer odsłania się cyfra po cyfrze) —
+  // showGreeting zostaje w kodzie jako wcześniejszy stan
+  // powitalny, ale droga rejestracji prowadzi przez ceremonię.
+  if (justRegistered && !t.done && !t.skipped) { justRegistered = false; showCeremony(); }
   else if (!t.done && !t.skipped) showView('tutorial');
+  else if (isPreliminary()) showView('profile');
   else showView('chat');
 }
 $('btnRegister').addEventListener('click', function () {
@@ -2266,19 +2301,224 @@ $('btnLogout').addEventListener('click', function () {
 $('btnGoRegister').addEventListener('click', function () { showView('register'); });
 $('btnGoRegister2').addEventListener('click', function () { showView('register'); });
 $('btnGoLogin').addEventListener('click', function () { showView('login'); });
+$('btnGoProfile').addEventListener('click', function () { showView('profile'); });
+
+// ------------------------------------------------------------ CF-30 kreator rejestracji (3 kroki)
+// Żaden krok niczego nie wysyła — konto powstaje dopiero
+// przyciskiem z kroku 3 (istniejący handler btnRegister). Kroki
+// można cofać bez utraty wpisanych danych; walidacja kroku
+// lustrzanie odbija reguły serwera (nazwa, e-mail, hasło ≥10).
+var regStep = 1;
+function setRegStep(n) {
+  regStep = Math.max(1, Math.min(3, n));
+  document.querySelectorAll('.reg-step').forEach(function (el) {
+    el.hidden = Number(el.getAttribute('data-regstep')) !== regStep;
+  });
+  document.querySelectorAll('[data-reglabel]').forEach(function (el) {
+    el.classList.toggle('on', Number(el.getAttribute('data-reglabel')) === regStep);
+  });
+  var fill = $('regLineFill');
+  if (fill) fill.style.strokeDashoffset = String(100 - (regStep - 1) * 50);
+  $('btnRegBack').hidden = regStep === 1;
+  $('btnRegNext').hidden = regStep === 3;
+  $('regStepMsg').textContent = '';
+}
+$('btnRegBack').addEventListener('click', function () { setRegStep(regStep - 1); });
+$('btnRegNext').addEventListener('click', function () {
+  if (regStep === 1) {
+    var name = regSubjectType() === 'osoba_prywatna' ? $('regNamePriv').value.trim() : $('regName').value.trim();
+    if (!name) { $('regStepMsg').textContent = 'Podaj imię i nazwisko albo nazwę podmiotu — od tego powstaje Twój adres @axui.pl przy pełnej rejestracji.'; return; }
+  }
+  if (regStep === 2) {
+    if (!/^[^@\s]+@[^@\s]+\.[^@\s]{2,}$/.test($('regEmail').value.trim())) { $('regStepMsg').textContent = 'Podaj poprawny adres e-mail — to Twój login w całym ekosystemie.'; return; }
+    if ($('regPassword').value.length < 10) { $('regStepMsg').textContent = 'Hasło musi mieć co najmniej 10 znaków.'; return; }
+  }
+  setRegStep(regStep + 1);
+});
+
+// ------------------------------------------------------------ CF-30 ceremonia powstania konta
+// Znak AX rysuje się kreską (jak na axui.pl/znak), numer ID
+// odsłania się cyfra po cyfrze. prefers-reduced-motion = od razu
+// stan końcowy, bez ruchu. Ceremonia pokazuje wyłącznie prawdziwe
+// dane świeżego konta: numer z rejestru, nazwę i uczciwy status
+// adresu oraz numeru z puli (powstają później — bez udawania).
+function axSignSvg(accent, size) {
+  return '<svg width="' + size + '" height="' + size + '" viewBox="0 0 100 100" aria-hidden="true"><rect width="100" height="100" rx="20" fill="' + accent + '"/><g transform="translate(8.96 19.00) scale(0.06200)"><g fill="#ffffff"><path d="M615 0 L1280 1000 L1046 1000 L623 363 L231 1000 L0 1000 Z"/><path d="M1087 170 L1323 170 L684 1000 L445 1000 Z"/></g></g></svg>';
+}
+function showCeremony() {
+  showView('ceremony');
+  var sign = $('cerSign');
+  sign.classList.remove('play');
+  var idEl = $('cerId');
+  var idText = ecoAccount && ecoAccount.public_id ? '#' + ecoAccount.public_id : '—';
+  $('cerName').textContent = ecoAccount ? ecoAccount.display_name : '';
+  if (reducedMotion()) {
+    idEl.textContent = idText;
+    sign.classList.add('play');
+    return;
+  }
+  // Cyfry odsłaniają się po kolei (kratka od razu — format jest
+  // jeden w całym ekosystemie).
+  idEl.innerHTML = '';
+  idText.split('').forEach(function (ch, i) {
+    var s = document.createElement('span');
+    s.className = 'cer-digit';
+    s.style.animationDelay = (0.55 + i * 0.16) + 's';
+    s.textContent = ch;
+    idEl.appendChild(s);
+  });
+  void sign.offsetWidth;
+  sign.classList.add('play');
+}
+$('btnCerTutorial').addEventListener('click', function () { tutStep = 0; showView('tutorial'); });
+$('btnCerProfile').addEventListener('click', function () { showView('profile'); });
+$('btnCerLater').addEventListener('click', function () { showView(isPreliminary() ? 'profile' : 'chat'); });
+
+// ------------------------------------------------------------ CF-30 epicki profil
+var PROFILE_ACCENTS_FALLBACK = [
+  { key: 'core', hex: '#3d348b', label: 'CORE (indygo)' },
+  { key: 'saldo', hex: '#0a6e4f', label: 'SALDO (szmaragd)' },
+  { key: 'halo', hex: '#c2185b', label: 'HALO (róż)' },
+  { key: 'lens', hex: '#856800', label: 'LENS (złoto)' },
+  { key: 'legal', hex: '#7a1f2b', label: 'LEGAL (bordo)' },
+  { key: 'store', hex: '#374151', label: 'STORE (grafit)' },
+];
+function profileAccent() { return (ecoAccount && ecoAccount.profile_accent) || '#3d348b'; }
+function renderProfile() {
+  if (!ecoAccount) { showView('login'); return; }
+  var accent = profileAccent();
+  $('profileSign').innerHTML = axSignSvg(accent, 92);
+  $('profileId').textContent = ecoAccount.public_id ? '#' + ecoAccount.public_id : '—';
+  $('profileName').textContent = ecoAccount.display_name || '';
+  var joined = '';
+  if (ecoAccount.created_at) {
+    var d = new Date(ecoAccount.created_at);
+    if (!isNaN(d.getTime())) joined = 'W miasteczku od ' + d.toLocaleDateString('pl-PL', { month: 'long', year: 'numeric' });
+  }
+  $('profileJoined').textContent = joined;
+  $('profileStage').textContent = isPreliminary()
+    ? 'Konto wstępne (darmowe): numer ID, samouczek i wprowadzenie.'
+    : 'Pełne konto AXUI.';
+  $('profilePrelimBox').hidden = !isPreliminary();
+  // Warstwa publiczna
+  var link = $('profilePublicLink');
+  var publicUrl = ecoAccount.public_id ? 'https://core.axui.pl/p/' + ecoAccount.public_id : '#';
+  link.href = publicUrl;
+  link.textContent = ecoAccount.public_id ? 'core.axui.pl/p/' + ecoAccount.public_id : 'core.axui.pl/p/…';
+  $('profilePublicNameNote').textContent = ecoAccount.profile_show_name === false ? ' (nazwa ukryta — widać tylko numer, znak i datę)' : ' i Twoją nazwę';
+  $('profileShowName').checked = ecoAccount.profile_show_name !== false;
+  var accBox = $('profileAccents');
+  accBox.innerHTML = '';
+  (regConfig && regConfig.profile_accents ? regConfig.profile_accents : PROFILE_ACCENTS_FALLBACK).forEach(function (a) {
+    var b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'accent-swatch' + (a.hex === accent ? ' on' : '');
+    b.style.background = a.hex;
+    b.title = a.label;
+    b.setAttribute('aria-label', 'Kolor znaku: ' + a.label);
+    b.addEventListener('click', function () { saveProfile({ profile_accent: a.hex }); });
+    accBox.appendChild(b);
+  });
+  // Warstwa miasteczkowa: prawdziwe powiązania AppLink z /me +
+  // aplikacje rozpoznające ten sam numer (uczciwie rozdzielone).
+  var apps = $('profileApps');
+  var linkNames = { core: 'CORE — mózg ekosystemu', saldo: 'SALDO — finanse i księgowość', halo: 'HALO — sekretarka głosowa' };
+  var html = (ecoAppLinks || []).map(function (l) {
+    return '<div class="profile-app"><b>' + esc(linkNames[l.app_key] || l.app_key) + '</b><span>' + (isPreliminary() ? 'powiązanie gotowe — wejście po pełnej rejestracji' : 'powiązanie: ' + esc(l.status)) + '</span></div>';
+  }).join('');
+  html += '<p class="meta" style="margin-top:8px">LENS (przeglądarka i poczta), LEGAL (asystent od umów) i Concordia (gra) rozpoznają ten sam numer ID — w Concordii jest on numerem Twojej postaci.</p>';
+  apps.innerHTML = html;
+  // Warstwa prywatna: wyłącznie pola, które konto naprawdę ma.
+  var rows = [];
+  rows.push(['E-mail (login)', ecoAccount.email || '—']);
+  rows.push(['Telefon kontaktowy', ecoAccount.phone || 'nie podano']);
+  rows.push(['Adres @axui.pl', ecoMailAddress || (isPreliminary() ? 'powstanie przy pełnej rejestracji' : '—')]);
+  // Numer AXUI z silnika numerów: prawdziwy numer, prawdziwy
+  // status zamówienia albo uczciwe "jeszcze nie" — nigdy atrapa.
+  var phoneState;
+  if (ecoPhone && ecoPhone.number) phoneState = ecoPhone.number;
+  else if (isPreliminary()) phoneState = 'zamówimy z puli Zadarma przy pełnej rejestracji';
+  else if (ecoPhone && ecoPhone.order_status === 'pending_approval') phoneState = 'zamówienie czeka na akceptację w „Potwierdzeniach"';
+  else if (ecoPhone && ecoPhone.order_status === 'queued') phoneState = 'zamówienie w kolejce do zakupu';
+  else if (ecoPhone && ecoPhone.order_status === 'failed') phoneState = 'zamówienie nie doszło do skutku — przydzielimy po aktywacji centrali';
+  else if (ecoPhone && ecoPhone.order_status) phoneState = 'zamówienie: ' + ecoPhone.order_status;
+  else phoneState = 'przydzielimy po aktywacji centrali';
+  rows.push(['Numer AXUI', phoneState]);
+  if (ecoAccount.address) rows.push(['Adres', ecoAccount.address]);
+  if (ecoAccount.nip) rows.push(['NIP', ecoAccount.nip]);
+  rows.push(['Rodzaj konta', ecoAccount.subject_type === 'osoba_prywatna' ? 'osoba prywatna' : ecoAccount.subject_type]);
+  $('profilePrivate').innerHTML = rows.map(function (r) {
+    return '<div class="profile-row"><b>' + esc(r[0]) + '</b><span>' + esc(r[1]) + '</span></div>';
+  }).join('');
+  $('btnProfileChat').hidden = isPreliminary();
+}
+function saveProfile(patch) {
+  api('/v1/ecosystem/profile', { method: 'PUT', body: JSON.stringify(patch) }).then(function (r) {
+    if (r.status === 200 && r.body.account) {
+      ecoAccount = r.body.account;
+      $('profileMsg').textContent = 'Zapisane. Tak widzi Cię teraz całe miasteczko.';
+      renderProfile();
+    } else {
+      $('profileMsg').textContent = 'Nie udało się zapisać: ' + errText(r.body, r.status);
+    }
+  }).catch(function () { $('profileMsg').textContent = 'Brak połączenia z serwerem.'; });
+}
+$('profileShowName').addEventListener('change', function () { saveProfile({ profile_show_name: $('profileShowName').checked }); });
+$('btnProfileTutorial').addEventListener('click', function () { startTutorialReplay(); });
+$('btnProfileTutorial2').addEventListener('click', function () { startTutorialReplay(); });
+$('btnProfileOffer').addEventListener('click', function () { showView('offer'); });
+$('btnProfileChat').addEventListener('click', function () { showView(isPreliminary() ? 'offer' : 'chat'); });
+
+// ------------------------------------------------------------ CF-30 oferta pełnego konta
+function renderOffer() {
+  if (!ecoAccount) { showView('login'); return; }
+  if (!isPreliminary()) {
+    $('offerMsg').textContent = 'To konto jest już pełne — adres i profil działają. Miłego mieszkania w miasteczku!';
+    $('btnOfferBuy').hidden = true;
+  }
+}
+$('btnOfferBuy').addEventListener('click', function () {
+  $('offerMsg').textContent = 'Przygotowuję płatność w Stripe…';
+  api('/v1/ecosystem/rejestracja/checkout', { method: 'POST', body: '{}' }).then(function (r) {
+    if (r.status === 201 && r.body.checkout_url) { location.href = r.body.checkout_url; return; }
+    $('offerMsg').textContent = 'Nie udało się: ' + errText(r.body, r.status);
+  }).catch(function () { $('offerMsg').textContent = 'Brak połączenia z serwerem.'; });
+});
+$('btnOfferLater').addEventListener('click', function () { showView('profile'); });
 
 // ------------------------------------------------------------ samouk „Na dzień dobry"
+// CF-30: samouczek tłumaczy WSZYSTKO po kolei — konto i numer ID,
+// adres, numer z puli (uczciwie: dopiero przy aktywacji centrali),
+// rozmowę zamiast klikania, każdą aplikację z osobna (także
+// zaparkowane STORE — wprost), RODO i prawo oraz ofertę pełnego
+// konta jako ostatni, spokojny krok bez presji. Ten samouczek
+// jest wzorcem dla pozostałych aplikacji ekosystemu.
 var TUT_STEPS = [
-  { title: 'Na dzień dobry — witaj w ekosystemie', body: 'Masz jedno konto na wszystko. CORE to mózg i podstawa ekosystemu: na nim stoi cała rodzina: SALDO (finanse i księgowość), HALO (sekretarka głosowa), LUMLIST (przeglądarka i poczta), LEGAL (prawnik od kruczków w umowach) i STORE (sklep). Nie musisz zakładać kolejnych kont ani niczego przepisywać — aplikacje rodziny rozpoznają Cię po tym koncie.', view: null },
-  { title: 'Krok 1: Rozmowa czatem', body: 'Na co dzień po prostu piszesz do CORE, jak do człowieka: „co mam dziś do zrobienia?", „ile mam minut?", „przygotuj podsumowanie". CORE odpowiada z Twoich danych i niczego nie robi po cichu — rzeczy ważne kładzie Ci do akceptacji.', view: 'chat' },
-  { title: 'Krok 2: Przycisk telefonu', body: 'Duży przycisk telefonu w Rozmowie otwiera rozmowę głosową w aplikacji: mówisz, CORE odpowiada na głos, a zapis rozmowy i akcje widać w tle. Po 5 sekundach ciszy CORE sam się rozłączy. To rozmowa przez aplikację, nie połączenie operatorskie.', view: 'chat' },
-  { title: 'Krok 3: Akceptacje', body: 'Każda akcja o skutkach — wywołanie integracji, zakup numeru, zmiana — najpierw czeka w „Potwierdzeniach" na Twoje „Zatwierdź". Odrzucenie niczego nie wykonuje. Decyzja zawsze należy do Ciebie.', view: 'approvals' },
-  { title: 'Krok 4: „Więcej" — cała maszyneria', body: 'Pod jednym przyciskiem „Więcej" mieszka wszystko: Mission Control, licznik minut, integracje, pamięć, ustawienia i pomoc. Na co dzień nie musisz tam zaglądać — wystarczy rozmowa. Kombajn jest w środku, spokój na zewnątrz.', view: 'more' },
-  { title: 'Krok 5: „RODO i prawo"', body: 'Wszystkie dokumenty prawne — polityka prywatności, polityka cookies, regulamin i klauzula AI — wiszą w jednym miejscu: zakładka „RODO i prawo" w „Więcej". Tam też zarządzasz swoimi zgodami cookies.', view: 'legal' },
-  { title: 'To wszystko. Zaczynamy?', body: 'Samouczek znajdziesz zawsze w „Więcej", gdybyś chciał(-a) do niego wrócić. A teraz: naciśnij przycisk telefonu albo napisz, co masz dziś do zrobienia.', view: 'chat' },
+  { title: 'Na dzień dobry — witaj w miasteczku', body: 'Masz jedno konto na wszystko. CORE to mózg ekosystemu: na nim stoi cała rodzina aplikacji, a każda rozpoznaje Cię po tym samym koncie. Nie zakładasz kolejnych kont i niczego nie przepisujesz. Ten samouczek przeprowadzi Cię po kolei przez wszystko, co warto wiedzieć — możesz go pominąć w każdej chwili i wrócić z profilu, kiedy chcesz.', view: null },
+  { title: 'Twój numer ID', body: 'Przy rejestracji dostałeś(-aś) numer ID — swój adres w całym ekosystemie, na zawsze ten sam. Zapisujemy go z kratką, np. #100. Po co? Bo może być stu Janów Kowalskich — numer rozstrzyga, który jest który. Numeru nie da się zmienić ani zgubić razem z hasłem, a po zamknięciu konta jest spalany: nikt nigdy nie podszyje się pod byłego właściciela. Ten sam numer jest numerem Twojej postaci w grze Concordia.', view: 'profile' },
+  { title: 'Twój profil i jego warstwy', body: 'Profil to nie formularz — to Twoja tożsamość w miasteczku, w trzech warstwach. Publiczna (core.axui.pl/p/TwójNumer): tylko numer, znak i data dołączenia; nazwę możesz ukryć. Miasteczkowa: co widzą aplikacje i zalogowani mieszkańcy. Prywatna: e-mail, telefon, dokumenty — widzisz ją tylko Ty. Domyślnie wszystko jest prywatne, dopóki sam nie opublikujesz. Kolor swojego znaku wybierasz w profilu z palety kolorów podmiotów AXUI.', view: 'profile' },
+  { title: 'Twój adres @axui.pl', body: 'Pełne konto dostaje adres pocztowy z Twojego imienia i nazwiska, np. jankowalski@axui.pl — to Twój adres w całym AXUI: nim przedstawiasz się aplikacjom i ludziom w miasteczku. Powstaje w chwili aktywacji pełnego konta (gdyby dwie osoby miały to samo imię i nazwisko, adres dostaje dopisek — numer ID zawsze Was rozróżni). Na koncie wstępnym adresu jeszcze nie ma i niczego nie udajemy: w profilu stoi to wprost.', view: 'profile' },
+  { title: 'Numer telefonu AXUI', body: 'Przy pełnej rejestracji CORE sam zamawia dla Ciebie numer z puli Zadarma — kupuje na żądanie, nie trzymamy żadnego zapasu numerów. Nim HALO przedstawi Cię światu, a CORE rozpozna, że to Ty dzwonisz. Uczciwie: jeśli centrala jest nieaktywna albo zamówienie czeka na akceptację, numeru jeszcze nie ma — w profilu zobaczysz prawdziwy status zamówienia, nigdy wymyślony numer. Polski numer stacjonarny kosztuje 14 zł miesięcznie przy rozliczeniu co miesiąc; zamawiamy właśnie tak, pod limit 200 zł miesięcznie na numery — zamówienie ponad limit samo parkuje do akceptacji.', view: null },
+  { title: 'Rozmowa zamiast klikania', body: 'W AXUI nie ma ekranu ustawień — wszystko załatwiasz rozmową z CORE, jak z człowiekiem: „zmień kolor mojego znaku", „pokaż mój profil tak, jak widzą go inni", „ile mam minut?". Na co dzień piszesz na czacie albo mówisz przez duży przycisk telefonu w Rozmowie (to rozmowa przez aplikację, nie połączenie operatorskie). CORE odpowiada z Twoich danych i niczego ważnego nie robi po cichu. Na koncie wstępnym czat jest jeszcze zamknięty — odblokuje go pełna rejestracja.', view: null },
+  { title: 'Akceptacje — decyzja zawsze Twoja', body: 'Każda akcja o skutkach — wywołanie integracji, zakup, zmiana — najpierw czeka w „Potwierdzeniach" na Twoje „Zatwierdź". Odrzucenie niczego nie wykonuje. To nie przeszkadzajka, tylko zasada domu: CORE proponuje, Ty decydujesz.', view: 'approvals' },
+  { title: 'SALDO — finanse i księgowość', body: 'SALDO pilnuje finansów: faktury, terminy, podatki i dokumenty, które same się pilnują. To osobna aplikacja na tym samym koncie — wchodzisz bez nowego logowania. SALDO ma własne plany PRO (to osobny produkt z własnym cennikiem); pełna rejestracja konta ich nie zawiera i niczego sama nie dopisuje.', view: 'ecosystem' },
+  { title: 'HALO — sekretarka głosowa', body: 'HALO to Twoja sekretarka: odbiera, umawia, przypomina i mówi Twoim imieniem do dzwoniących. Żyje na tym samym koncie i tym samym numerze ID — gdy centrala telefoniczna ruszy, HALO dostanie Twój numer z puli i zacznie odbierać naprawdę.', view: 'ecosystem' },
+  { title: 'LENS i LEGAL', body: 'LENS (LUMLIST) to przeglądarka i poczta z mózgiem CORE: wyszukiwanie z cytatami, czytelnik i skrzynka, która zamienia maile w karty decyzji. LEGAL to asystent od umów — wyłapuje kruczki i ryzykowne klauzule oraz pilnuje terminów prawnych. Pamiętaj: LEGAL jest asystentem, nie adwokatem. Obie aplikacje rozpoznają Twoje konto; LENS ma własny poziom PRO jako osobny produkt.', view: 'ecosystem' },
+  { title: 'STORE i Concordia', body: 'STORE to sklep ekosystemu — dziś jest zaparkowany i budzi się, gdy będzie miał co sprzedawać; mówimy to wprost zamiast pokazywać pustą półkę. Concordia to gra strategiczna, w której Twój numer konta jest numerem Twojej postaci: era trwa 100 prawdziwych dni, bez przyspieszaczy i płacenia za przewagę.', view: 'ecosystem' },
+  { title: '„RODO i prawo" — wszystko w jednym miejscu', body: 'Każda aplikacja AXUI ma jedną zakładkę „RODO i prawo": polityka prywatności, polityka cookies, regulamin i klauzula AI, a przy niej Twoje zgody. Bez szukania po stopkach i bez prawniczego żargonu tam, gdzie da się po ludzku.', view: 'legal' },
+  { title: '„Więcej" — cała maszyneria', body: 'Pod przyciskiem „Więcej" mieszka reszta: Mission Control, licznik minut, integracje, pamięć i pomoc. Na co dzień nie musisz tam zaglądać — od tego jest rozmowa. Kombajn jest w środku, spokój na zewnątrz.', view: 'more' },
+  { title: 'Pełne konto — Twój wybór, bez presji', body: 'Samouczek masz za sobą. Konto wstępne zostaje z Tobą bezterminowo: numer ID, profil wstępny i ten samouczek masz za darmo, ile chcesz. Pełna rejestracja (15 zł jednorazowo, bez subskrypcji) dokłada: dostęp do aplikacji, adres @axui.pl i pełny epicki profil. Zobacz ofertę, kiedy chcesz — nic nie wygasa i nic nie nalicza się samo.', view: 'offer' },
+  { title: 'To wszystko. Miłego mieszkania!', body: 'Samouczek znajdziesz zawsze w swoim profilu („Samouczek jeszcze raz"). A teraz: zajrzyj do profilu, a gdy zechcesz — porozmawiaj z CORE albo włącz pełne konto. Powodzenia w miasteczku!', view: 'profile' },
 ];
 var tutStep = 0;
+var tutReplay = false;
+function startTutorialReplay() {
+  tutReplay = true;
+  tutStep = 0;
+  showView('tutorial');
+}
 function tutSave(patch) {
+  if (tutReplay) return;
   if (!isEcoSession()) return;
   api('/v1/ecosystem/tutorial', { method: 'PUT', body: JSON.stringify(patch) }).then(function (r) {
     if (r.status === 200 && r.body.account) ecoAccount = r.body.account;
@@ -2296,8 +2536,11 @@ function renderTutorial() {
 }
 $('btnTutNext').addEventListener('click', function () {
   if (tutStep >= TUT_STEPS.length - 1) {
+    if (tutReplay) { tutReplay = false; showView('profile'); return; }
     tutSave({ step: TUT_STEPS.length - 1, done: true });
-    showView('chat');
+    // CF-30: po samouczku konto WSTĘPNE ląduje na ofercie pełnego
+    // konta (krok, o który prosił właściciel), a pełne — w rozmowie.
+    showView(isPreliminary() ? 'offer' : 'chat');
     return;
   }
   tutStep += 1;
@@ -2305,8 +2548,9 @@ $('btnTutNext').addEventListener('click', function () {
   renderTutorial();
 });
 $('btnTutSkip').addEventListener('click', function () {
+  if (tutReplay) { tutReplay = false; showView('profile'); return; }
   tutSave({ step: tutStep, skipped: true });
-  showView('chat');
+  showView(isPreliminary() ? 'profile' : 'chat');
 });
 
 // ------------------------------------------------------------ CF-22 Ekosystem (AppLink)

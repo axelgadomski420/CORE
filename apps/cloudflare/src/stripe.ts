@@ -24,6 +24,7 @@
  * grants nothing — there is no e-mail login in this product.
  */
 import { HttpError, type ApiKeyContext } from './auth.js';
+import { activateFullRegistration } from './accounts.js';
 import { buyCoreAgent, buyMinutePack } from './core.js';
 import { activateAppEntitlement } from './entitlements.js';
 import { activateTestPlan, applyTestTopup } from './testplan.js';
@@ -31,7 +32,7 @@ import { callStripeApi, systemEgressContext } from './egress.js';
 import type { Env } from './providers.js';
 import { timingSafeEqualHex } from './util.js';
 
-export type StripePurchaseKind = 'agent' | 'pack' | 'test' | 'test_topup' | 'lens';
+export type StripePurchaseKind = 'agent' | 'pack' | 'test' | 'test_topup' | 'lens' | 'pelna_rejestracja';
 
 /** Stripe is usable only with the secret key AND both price ids. */
 export function stripeConfigured(env: Env): boolean {
@@ -54,6 +55,8 @@ export function stripeKindConfigured(env: Env, kind: StripePurchaseKind): boolea
       return Boolean(env.STRIPE_PRICE_TEST_TOPUP);
     case 'lens':
       return Boolean(env.STRIPE_PRICE_LENS);
+    case 'pelna_rejestracja':
+      return Boolean(env.STRIPE_PRICE_REJESTRACJA);
   }
 }
 
@@ -94,14 +97,14 @@ export async function createCheckoutSession(
   opts: { learningConsent?: boolean } = {},
 ): Promise<{ sessionId: string; checkoutUrl: string }> {
   if (!stripeKindConfigured(env, kind)) {
-    const priceVar = kind === 'agent' ? 'STRIPE_PRICE_AGENT' : kind === 'pack' ? 'STRIPE_PRICE_PACK' : kind === 'test' ? 'STRIPE_PRICE_TEST' : kind === 'test_topup' ? 'STRIPE_PRICE_TEST_TOPUP' : 'STRIPE_PRICE_LENS';
+    const priceVar = kind === 'agent' ? 'STRIPE_PRICE_AGENT' : kind === 'pack' ? 'STRIPE_PRICE_PACK' : kind === 'test' ? 'STRIPE_PRICE_TEST' : kind === 'test_topup' ? 'STRIPE_PRICE_TEST_TOPUP' : kind === 'lens' ? 'STRIPE_PRICE_LENS' : 'STRIPE_PRICE_REJESTRACJA';
     throw new HttpError(
       409,
       'payment_unconfigured',
       `Stripe is not configured on this Worker for '${kind}' (STRIPE_SECRET_KEY / ${priceVar}) — no checkout can be created and no money can be taken. (Płatności Stripe nieskonfigurowane.)`,
     );
   }
-  const price = kind === 'agent' ? env.STRIPE_PRICE_AGENT! : kind === 'pack' ? env.STRIPE_PRICE_PACK! : kind === 'test' ? env.STRIPE_PRICE_TEST! : kind === 'test_topup' ? env.STRIPE_PRICE_TEST_TOPUP! : env.STRIPE_PRICE_LENS!;
+  const price = kind === 'agent' ? env.STRIPE_PRICE_AGENT! : kind === 'pack' ? env.STRIPE_PRICE_PACK! : kind === 'test' ? env.STRIPE_PRICE_TEST! : kind === 'test_topup' ? env.STRIPE_PRICE_TEST_TOPUP! : kind === 'lens' ? env.STRIPE_PRICE_LENS! : env.STRIPE_PRICE_REJESTRACJA!;
   const form: Record<string, string> = {
     // 'lens' is LENS PRO: a monthly subscription like the agent
     // (49 PLN gross/month, price created in Stripe by the LENS
@@ -181,7 +184,7 @@ export async function handleStripeWebhook(env: Env, req: Request): Promise<Recor
   if (session.payment_status !== 'paid') return { received: true, ignored: 'not_paid' };
   const organizationId = session.metadata?.['organization_id'];
   const kind = session.metadata?.['kind'];
-  if (!organizationId || (kind !== 'agent' && kind !== 'pack' && kind !== 'test' && kind !== 'test_topup' && kind !== 'lens')) return { received: true, ignored: 'no_metadata' };
+  if (!organizationId || (kind !== 'agent' && kind !== 'pack' && kind !== 'test' && kind !== 'test_topup' && kind !== 'lens' && kind !== 'pelna_rejestracja')) return { received: true, ignored: 'no_metadata' };
 
   const db = env.DB;
   const claim = await db
@@ -214,6 +217,16 @@ export async function handleStripeWebhook(env: Env, req: Request): Promise<Recor
       // LENS reads the PRO status from CORE through the account.
       const entitlement = await activateAppEntitlement(env.DB, organizationId, 'lens', { source: 'stripe_webhook', ref: session.id });
       return { received: true, activated: 'lens', app_key: 'lens', entitlement_id: entitlement.id };
+    }
+    if (kind === 'pelna_rejestracja') {
+      // CF-30: PEŁNA rejestracja konta (15 zł jednorazowo, model
+      // dwuetapowy właściciela 2026-12-23 02:47) — konto wstępne
+      // przechodzi w pełne: adres @axui.pl przydzielony odpornie
+      // na kolizje, status 'active', epicki profil odblokowany.
+      // Dokładnie-raz: roszczenie stripe_events wyżej + idempotencja
+      // samej aktywacji (drugie przejście zwraca alreadyActive).
+      const result = await activateFullRegistration(env, organizationId, session.id);
+      return { received: true, activated: 'pelna_rejestracja', account_id: result.account.id, mail_address: result.mailAddress, already_active: result.alreadyActive, numbers: result.numbers };
     }
     const { pack } = await buyMinutePack(env, actor, { paymentStatus: 'paid', activation: 'stripe_webhook', ref: session.id });
     return { received: true, activated: 'pack', pack_id: pack.id };

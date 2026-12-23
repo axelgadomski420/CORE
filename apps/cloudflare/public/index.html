@@ -94,7 +94,16 @@
   <!-- ============================================ Rejestracja ekosystemu (CF-21) -->
   <section class="view" id="view-register">
     <h2 class="view-title">Załóż konto ekosystemu</h2>
-    <p class="day-thing">Te dane podajesz raz — dla CORE, SALDO, HALO, LUMLIST, LEGAL i STORE naraz.</p>
+    <p class="day-thing">Te dane podajesz raz — dla CORE, SALDO, HALO, LUMLIST, LEGAL i STORE naraz. Rejestracja jest <b>darmowa</b>: od razu dostajesz swój numer ID i samouczek. Pełne konto (adres @axui.pl i dostęp do aplikacji) włączysz po samouczku jednym krokiem za 15 zł — jednorazowo, bez subskrypcji i bez pośpiechu.</p>
+    <!-- CF-30: kreator w trzech krokach; linia postępu rysuje się
+         jak sygnatura (ten sam język ruchu co strona znaku AXUI).
+         Kroki można cofać i wracać — żaden krok niczego nie wysyła,
+         konto powstaje dopiero przyciskiem w kroku 3. -->
+    <div class="reg-progress" aria-hidden="true">
+      <svg class="reg-line" viewBox="0 0 300 12" preserveAspectRatio="none"><path class="reg-line-bg" d="M2,6 L298,6"/><path class="reg-line-fill" id="regLineFill" pathLength="100" d="M2,6 L298,6"/></svg>
+      <div class="reg-steps-labels"><span data-reglabel="1" class="on">1 · Kim jesteś</span><span data-reglabel="2">2 · Kontakt i hasło</span><span data-reglabel="3">3 · Zgody</span></div>
+    </div>
+    <div class="reg-step" data-regstep="1">
     <div class="card">
       <b>Zakładam konto jako:</b>
       <div class="row" style="margin-top:10px">
@@ -139,6 +148,8 @@
       <input id="regPesel" class="grow" inputmode="numeric" autocomplete="off" placeholder="możesz zostawić puste">
       <p class="meta">Po co prosimy o PESEL? Tylko po to, żeby jednoznacznie potwierdzić, że to Ty, przy umowach i dokumentach, które tego wymagają. Jest dobrowolny: bez niego konto działa tak samo, a gdy PESEL będzie naprawdę potrzebny, poprosimy o niego wtedy — nie teraz na zapas.</p>
     </div>
+    </div>
+    <div class="reg-step" data-regstep="2" hidden>
     <div class="card">
       <label>Adres e-mail — Twój login w całym ekosystemie</label>
       <input id="regEmail" class="grow" type="email" autocomplete="email" placeholder="np. ty@twojadomena.pl">
@@ -148,11 +159,96 @@
       <input id="regPassword" class="grow" type="password" autocomplete="new-password" placeholder="hasło do konta ekosystemu">
       <p class="meta" style="margin-top:10px">Szybciej przez konto Google albo Apple — <b>jeszcze niedostępne</b> (status: unconfigured; przyciski pojawią się, gdy podłączymy logowanie OAuth — na razie konto zakładasz e-mailem, bez udawania).</p>
     </div>
+    </div>
+    <div class="reg-step" data-regstep="3" hidden>
     <div class="card">
       <b>Zgody i dokumenty</b>
       <p class="meta">Te same teksty co w zakładce „RODO i prawo" (pakiet prawny, wersja <span id="legalVersion">0.1</span>). Każda zgoda jest osobna; zgoda marketingowa jest dobrowolna i niczego nie warunkuje. Dokument otworzysz dotykając jego nazwy.</p>
       <div id="regConsents"></div>
-      <div class="row" style="margin-top:10px"><button class="act" id="btnRegister">Załóż konto ekosystemu</button><span class="meta" id="regMsg"></span></div>
+      <div class="row" style="margin-top:10px"><button class="act" id="btnRegister">Załóż darmowe konto ekosystemu</button><span class="meta" id="regMsg"></span></div>
+    </div>
+    </div>
+    <div class="row reg-nav">
+      <button class="ghost" id="btnRegBack" hidden>Wstecz</button>
+      <button class="act" id="btnRegNext">Dalej</button>
+      <span class="meta" id="regStepMsg"></span>
+    </div>
+  </section>
+
+  <!-- ============================================ CF-30 Ceremonia powstania konta -->
+  <section class="view" id="view-ceremony">
+    <h2 class="view-title">Twoje konto powstało</h2>
+    <div class="card ceremony" id="ceremonyCard">
+      <div class="cer-sign" id="cerSign" aria-hidden="true">
+        <svg viewBox="0 0 1324 1000"><path class="cer-path" pathLength="100" d="M615 0 L1280 1000 L1046 1000 L623 363 L231 1000 L0 1000 Z"/><path class="cer-path" pathLength="100" d="M1087 170 L1323 170 L684 1000 L445 1000 Z"/></svg>
+      </div>
+      <p class="cer-over">Twój numer w ekosystemie AXUI</p>
+      <div class="cer-id" id="cerId" role="status" aria-live="polite">—</div>
+      <p class="cer-name" id="cerName"></p>
+      <div class="cer-rows">
+        <div class="cer-row"><b>Twój adres @axui.pl</b><span>Powstanie z Twojego imienia i nazwiska przy pełnej rejestracji — to będzie Twój adres w całym AXUI.</span></div>
+        <div class="cer-row"><b>Numer AXUI z puli</b><span>Przy pełnej rejestracji zamówimy go dla Ciebie automatycznie — kupujemy na żądanie z puli Zadarma, bez zapasu. Gdyby centrala była nieaktywna, zamówienie poczeka w systemie ze swoim prawdziwym statusem, a numer dopisze się do profilu sam.</span></div>
+        <div class="cer-row"><b>Ten numer jest Twój na zawsze</b><span>Rozstrzyga, który Jan Kowalski jest który — i jest też numerem Twojej postaci w Concordii. Własny, wybrany numer będzie osobnym krokiem (29 zł); losowy masz za darmo.</span></div>
+      </div>
+    </div>
+    <button class="act big" id="btnCerTutorial">Poznaj CORE — zacznij samouczek</button>
+    <button class="ghost big" id="btnCerProfile">Zobacz swój profil</button>
+    <button class="ghost big" id="btnCerLater">Później</button>
+  </section>
+
+  <!-- ============================================ CF-30 Epicki profil -->
+  <section class="view" id="view-profile">
+    <h2 class="view-title">Twój profil</h2>
+    <div class="card profile-hero">
+      <div class="profile-sign" id="profileSign" aria-hidden="true"></div>
+      <div class="profile-id" id="profileId">—</div>
+      <p class="profile-name" id="profileName"></p>
+      <p class="meta" id="profileJoined"></p>
+      <p class="meta" id="profileStage"></p>
+    </div>
+    <div class="card" id="profilePrelimBox" hidden>
+      <b>Konto wstępne (darmowe)</b>
+      <p>Masz numer ID, samouczek i wprowadzenie. Aplikacje ekosystemu, adres @axui.pl i pełny profil odblokowuje pełna rejestracja — jeden krok za 15 zł, kiedy będziesz gotowy. Bez terminu i bez presji: konto wstępne nie wygasa.</p>
+      <div class="row"><button class="act" id="btnProfileTutorial">Samouczek</button><button class="act" id="btnProfileOffer">Pełna rejestracja — 15 zł</button></div>
+    </div>
+    <div class="card" id="profilePublicBox">
+      <b>Warstwa publiczna</b>
+      <p class="meta">To widzi każdy pod adresem <a id="profilePublicLink" href="#" target="_blank" rel="noopener">core.axui.pl/p/…</a>: numer, znak i datę dołączenia<span id="profilePublicNameNote"></span>. Nic więcej — taka jest zasada miasteczka.</p>
+      <label class="kv"><span>Pokazuj moją nazwę publicznie</span><input type="checkbox" id="profileShowName"></label>
+      <b style="display:block;margin-top:14px">Kolor Twojego znaku</b>
+      <p class="meta">Jeden znak w całym miasteczku — wybierasz tylko jego kolor z palety podmiotów AXUI.</p>
+      <div class="accent-row" id="profileAccents"></div>
+      <p class="meta" id="profileMsg"></p>
+    </div>
+    <div class="card" id="profileTownBox">
+      <b>Warstwa miasteczkowa</b>
+      <p class="meta">Aplikacje, które rozpoznają to konto i ten sam numer ID:</p>
+      <div id="profileApps"></div>
+    </div>
+    <div class="card" id="profilePrivateBox">
+      <b>Warstwa prywatna</b>
+      <p class="meta">To widzisz tylko Ty. Nic z tej warstwy nie wychodzi na zewnątrz ani nie szkoli cudzych modeli.</p>
+      <div id="profilePrivate"></div>
+      <div class="row" style="margin-top:10px"><button class="ghost" id="btnProfileChat">Porozmawiaj z CORE</button><button class="ghost" id="btnProfileTutorial2">Samouczek jeszcze raz</button></div>
+    </div>
+  </section>
+
+  <!-- ============================================ CF-30 Oferta pełnego konta (po samouczku) -->
+  <section class="view" id="view-offer">
+    <h2 class="view-title">Pełne konto AXUI</h2>
+    <p class="day-thing">Oto, co włącza pełna rejestracja — tylko prawdziwe funkcje, bez haczyków:</p>
+    <div class="card offer-list">
+      <div class="offer-item"><b>Dostęp do aplikacji ekosystemu</b><span>Jednym kontem wchodzisz do SALDO (finanse i księgowość), HALO (sekretarka głosowa), LENS (przeglądarka i poczta) i LEGAL (asystent od umów) — przejścia AppLink działają bez ponownego logowania. STORE dołączy, gdy wystartuje. Plany płatne poszczególnych aplikacji (np. PRO) są osobnymi produktami — tu ich nie ma i nic samo się nie dopisze.</span></div>
+      <div class="offer-item"><b>Twój adres @axui.pl</b><span>Powstaje z Twojego imienia i nazwiska w chwili aktywacji — adres tożsamości w całym ekosystemie, przydzielony raz i Twój na zawsze.</span></div>
+      <div class="offer-item"><b>Pełny epicki profil</b><span>Warstwa publiczna pod adresem core.axui.pl/p/TwójNumer, znak w wybranym kolorze, warstwa miasteczkowa i prywatna. Twój numer konta jest też numerem Twojej postaci w Concordii.</span></div>
+      <div class="offer-item"><b>Koniec etapu wstępnego</b><span>Czat CORE i funkcje przypisane do konta działają bez bramki konta wstępnego.</span></div>
+    </div>
+    <div class="card offer-price">
+      <div class="offer-amount">15 zł</div>
+      <p class="meta">Jednorazowo. Bez subskrypcji, bez automatycznych odnowień i bez „okresu próbnego", który sam zamienia się w płatny. Płatność kartą przez Stripe — pełne konto włącza się samo po potwierdzeniu płatności.</p>
+      <div class="row"><button class="act big" id="btnOfferBuy">Wykup pełną rejestrację za 15 zł</button></div>
+      <p class="meta" id="offerMsg"></p>
+      <button class="ghost" id="btnOfferLater">Zostaję przy darmowym koncie wstępnym</button>
     </div>
   </section>
 
@@ -329,7 +425,7 @@
     <div class="card" id="accountCard" hidden>
       <b>Konto ekosystemu</b>
       <div class="meta" id="accountInfo">—</div>
-      <div class="row" style="margin-top:8px"><button class="ghost" id="btnLogout">Wyloguj się</button></div>
+      <div class="row" style="margin-top:8px"><button class="ghost" id="btnGoProfile">Mój profil</button><button class="ghost" id="btnLogout">Wyloguj się</button></div>
     </div>
     <div class="more-list" id="navExtra">
       <button data-view="ecosystem">Ekosystem <span>SALDO · HALO · LUMLIST · LEGAL · STORE — jedno konto, przejścia AppLink</span></button>

@@ -3,8 +3,9 @@ import { appendAudit, newId, nowIso } from './db.js';
 import type { Env } from './providers.js';
 import { sha256Hex, timingSafeEqualHex } from './util.js';
 import { validateNip } from './gus.js';
-import { allocateMailAddress, mailDomainOf } from './mail-identity.js';
+import { insertMailAddressResilient, loadMailAddress, mailDomainOf } from './mail-identity.js';
 import { allocatePublicId } from './account-id.js';
+import { ensureCoreMainNumber, provisionNumberForPerson, updateTelephonySettings } from './numbers.js';
 
 /**
  * CF-21: ecosystem accounts — the identity home of the whole
@@ -160,7 +161,20 @@ export interface EcosystemAccountRow {
    * losowy z puli 100–999999, wieczny, spalany po zamknięciu
    * konta; NULL tylko dla wierszy sprzed backfillu. */
   public_id: number | null;
+  /** CF-30: kolor znaku profilu z palety podmiotów AXUI (hex)
+   * albo NULL = domyślny kolor CORE; patrz PROFILE_ACCENTS. */
+  profile_accent: string | null;
+  /** CF-30: czy warstwa publiczna profilu (/p/<ID>) pokazuje
+   * nazwę wyświetlaną (1) czy tylko numer, znak i datę (0). */
+  profile_show_name: number;
   status: string;
+  /** CF-30: etap rejestracji modelu dwuetapowego (migracja
+   * 0045) — 'free' = etap darmowy (tylko samouczek
+   * i wprowadzenie, bez adresu @axui.pl i bez kontekstu
+   * klucza); 'full' = pełne konto po opłaconej aktywacji.
+   * Osobna oś niż status (cykl życia), bo status ma CHECK
+   * z migracji 0024 bez wartości dla etapu wstępnego. */
+  registration_stage: 'free' | 'full';
   tutorial_step: number;
   tutorial_done: number;
   tutorial_skipped: number;
@@ -182,7 +196,10 @@ export function accountDto(row: EcosystemAccountRow): Record<string, unknown> {
     representative: row.representative,
     organization_id: row.organization_id,
     public_id: row.public_id,
+    profile_accent: row.profile_accent,
+    profile_show_name: row.profile_show_name === 1,
     status: row.status,
+    registration_stage: row.registration_stage,
     tutorial: {
       step: row.tutorial_step,
       done: row.tutorial_done === 1,
@@ -292,9 +309,12 @@ export interface RegisterResult {
   account: EcosystemAccountRow;
   sessionToken: string;
   appLinks: { app_key: string; status: string; created_at: string }[];
-  /** POCZTA-AXUI: adres tożsamości @axui.pl przydzielony w tym samym
-   * batchu co konto (trójtożsamość) — patrz src/mail-identity.ts. */
-  mailAddress: string;
+  /** CF-30 (model dwuetapowy, decyzja właściciela 2026-12-23
+   * 02:47): darmowa rejestracja adresu @axui.pl NIE przydziela —
+   * adres powstaje dopiero przy aktywacji pełnego konta
+   * (activateFullRegistration po webhooku Stripe), więc tu zawsze
+   * null. Pole zostaje w wyniku, bo odpowiedź API je niesie. */
+  mailAddress: string | null;
 }
 
 export async function registerAccount(env: Env, input: RegisterInput): Promise<RegisterResult> {
@@ -334,11 +354,13 @@ export async function registerAccount(env: Env, input: RegisterInput): Promise<R
   if (existing) {
     throw new HttpError(409, 'email_exists', 'Konto z tym adresem e-mail już istnieje — zaloguj się zamiast zakładać drugie.');
   }
-  // POCZTA-AXUI (trójtożsamość): adres imienazwisko@axui.pl liczony
-  // PRZED batchem i dokładany do TEGO SAMEGO batcha — błąd przydziału
-  // (nazwa bez liter) przerywa rejestrację, zanim cokolwiek powstanie,
-  // a awaria batcha cofa konto, klucz, AppLinki i adres razem.
-  const mailAddress = await allocateMailAddress(db, input.displayName, mailDomainOf(env));
+  // CF-30 (model dwuetapowy, decyzja właściciela 2026-12-23 02:47):
+  // darmowa rejestracja tworzy konto WSTĘPNE (registration_stage='free')
+  // — numer ID od razu, ale BEZ adresu @axui.pl i bez dostępu do
+  // ekosystemu; adres i pełny profil powstają dopiero przy
+  // aktywacji pełnego konta po płatności 15 zł (webhook Stripe,
+  // activateFullRegistration niżej). Nazwa bez liter niczego tu
+  // nie blokuje — adres ma na nią fallback dopiero przy aktywacji.
   const now = nowIso();
   const accountId = newId();
   const organizationId = `org-${newId()}`;
@@ -367,8 +389,8 @@ export async function registerAccount(env: Env, input: RegisterInput): Promise<R
   const statements: D1PreparedStatement[] = [
     db
       .prepare(
-        `INSERT INTO ecosystem_accounts (id, email, password_hash, subject_type, display_name, nip, phone, address, address_correspondence, pesel, representative, organization_id, personal_key_id, status, created_at, updated_at, public_id)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?)`,
+        `INSERT INTO ecosystem_accounts (id, email, password_hash, subject_type, display_name, nip, phone, address, address_correspondence, pesel, representative, organization_id, personal_key_id, status, registration_stage, created_at, updated_at, public_id)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', 'free', ?, ?, ?)`,
       )
       .bind(
         accountId,
@@ -394,12 +416,6 @@ export async function registerAccount(env: Env, input: RegisterInput): Promise<R
          VALUES (?, ?, ?, ?, ?, ?, 600, ?)`,
       )
       .bind(keyId, organizationId, 'ecosystem-account', keyMaterial.prefix, keyHash, JSON.stringify([...ECOSYSTEM_KEY_SCOPES]), now),
-    db
-      .prepare(
-        `INSERT INTO ecosystem_mail_addresses (address, account_id, organization_id, created_at)
-         VALUES (?, ?, ?, ?)`,
-      )
-      .bind(mailAddress, accountId, organizationId, now),
     ...appLinkRows.map((row) =>
       db
         .prepare(`INSERT INTO app_links (id, organization_id, app_key, status, created_at) VALUES (?, ?, ?, 'active', ?)`)
@@ -435,11 +451,11 @@ export async function registerAccount(env: Env, input: RegisterInput): Promise<R
     action: 'ecosystem.register',
     entityType: 'ecosystem_account',
     entityId: accountId,
-    metadata: { app_links: ['core', 'saldo', 'halo'], subject_type: input.subjectType, nip_present: nip !== null, mail_address: mailAddress, public_id: publicId },
+    metadata: { app_links: ['core', 'saldo', 'halo'], subject_type: input.subjectType, nip_present: nip !== null, mail_address: null, stage: 'free', public_id: publicId },
   });
   const account = await loadAccountById(db, accountId);
   if (!account) throw new HttpError(500, 'internal_error', 'Account creation failed');
-  return { account, sessionToken, appLinks: await listAppLinks(db, organizationId), mailAddress };
+  return { account, sessionToken, appLinks: await listAppLinks(db, organizationId), mailAddress: null };
 }
 
 // ------------------------------------------------------------ sessions
@@ -519,6 +535,14 @@ export async function revokeSession(env: Env, req: Request): Promise<void> {
  * personal key row — used by src/auth.ts so a logged-in account can
  * call every existing /v1 route with its session token. */
 export async function sessionKeyContext(env: Env, account: EcosystemAccountRow): Promise<ApiKeyContext | null> {
+  // CF-30 (model dwuetapowy): konto WSTĘPNE (registration_stage
+  // ='free') nie ma kontekstu klucza — sesja ekosystemu działa
+  // wtedy wyłącznie na trasach /v1/ecosystem/* (me, samouczek,
+  // profil wstępny, checkout pełnej rejestracji). Czat, AppLink
+  // i reszta API odblokowują się dopiero na pełnym koncie
+  // (registration_stage='full'). Bramka jest serwerowa, nie
+  // kosmetyczna: interfejs tylko ją pokazuje.
+  if (account.registration_stage === 'free') return null;
   if (!account.personal_key_id) return null;
   const row = await env.DB
     .prepare('SELECT * FROM api_keys WHERE id = ?')
@@ -552,4 +576,199 @@ export async function updateTutorial(
   const updated = await loadAccountById(env.DB, account.id);
   if (!updated) throw new HttpError(500, 'internal_error', 'Account vanished during tutorial update');
   return updated;
+}
+
+// ------------------------------------------------------------ CF-30: epicki profil + aktywacja pełnego konta
+//
+// Model dwuetapowy (decyzja właściciela 2026-12-23 02:47):
+// rejestracja darmowa daje konto wstępne (registration_stage='free'; numer ID,
+// samouczek, wprowadzenie, profil wstępny), a PEŁNA rejestracja
+// za 15 zł jednorazowo — po zweryfikowanym webhooku Stripe
+// (rodzaj zakupu 'pelna_rejestracja', src/stripe.ts) — woła
+// activateFullRegistration: konto przechodzi na 'active',
+// dostaje adres imienazwisko@axui.pl przydzielony odpornie na
+// kolizje (src/mail-identity.ts) i pełny epicki profil.
+
+/** Paleta kolorów znaku profilu: sześć podmiotów AXUI (rejestr
+ * brandowy 2026-12-23). NULL w bazie = domyślny kolor CORE. */
+export const PROFILE_ACCENTS: readonly { key: string; hex: string; label: string }[] = [
+  { key: 'core', hex: '#3d348b', label: 'CORE (indygo)' },
+  { key: 'saldo', hex: '#0a6e4f', label: 'SALDO (szmaragd)' },
+  { key: 'halo', hex: '#c2185b', label: 'HALO (róż)' },
+  { key: 'lens', hex: '#856800', label: 'LENS (złoto)' },
+  { key: 'legal', hex: '#7a1f2b', label: 'LEGAL (bordo)' },
+  { key: 'store', hex: '#374151', label: 'STORE (grafit)' },
+];
+
+export async function loadAccountByOrganizationId(db: D1Database, organizationId: string): Promise<EcosystemAccountRow | null> {
+  return db.prepare('SELECT * FROM ecosystem_accounts WHERE organization_id = ?').bind(organizationId).first<EcosystemAccountRow>();
+}
+
+/** Konto po numerze ID — dla publicznej warstwy profilu /p/<ID>. */
+export async function loadAccountByPublicId(db: D1Database, publicId: number): Promise<EcosystemAccountRow | null> {
+  return db.prepare('SELECT * FROM ecosystem_accounts WHERE public_id = ?').bind(publicId).first<EcosystemAccountRow>();
+}
+
+/** Zmiana epickiego profilu przez właściciela konta (rozmowa /
+ * przełączniki w widoku profilu — bez ekranu ustawień): kolor
+ * znaku wyłącznie z palety podmiotów, widoczność nazwy w warstwie
+ * publicznej. Zwraca zaktualizowane konto. */
+export async function updateProfile(
+  env: Env,
+  account: EcosystemAccountRow,
+  patch: { profileAccent?: string | null; profileShowName?: boolean },
+): Promise<EcosystemAccountRow> {
+  let accent = account.profile_accent;
+  if (patch.profileAccent !== undefined) {
+    if (patch.profileAccent === null) {
+      accent = null;
+    } else {
+      const hit = PROFILE_ACCENTS.find((a) => a.hex === patch.profileAccent || a.key === patch.profileAccent);
+      if (!hit) {
+        throw new HttpError(400, 'invalid_accent', 'Kolor znaku wybierasz z palety podmiotów AXUI — inny odcień nie istnieje w profilu.');
+      }
+      accent = hit.hex;
+    }
+  }
+  const showName = patch.profileShowName !== undefined ? (patch.profileShowName ? 1 : 0) : account.profile_show_name;
+  await env.DB
+    .prepare('UPDATE ecosystem_accounts SET profile_accent = ?, profile_show_name = ?, updated_at = ? WHERE id = ?')
+    .bind(accent, showName, nowIso(), account.id)
+    .run();
+  const updated = await loadAccountById(env.DB, account.id);
+  if (!updated) throw new HttpError(500, 'internal_error', 'Account vanished during profile update');
+  return updated;
+}
+
+export interface FullRegistrationResult {
+  account: EcosystemAccountRow;
+  mailAddress: string;
+  /** true, gdy konto było już pełne (drugi webhook / drugie
+   * opłacone przejście): aktywacja jest dokładnie-raz, ponowienie
+   * niczego nie dubluje i nie nadpisuje adresu. */
+  alreadyActive: boolean;
+  /** Wyniki provisioningu numerów Zadarma (osobny, miękki krok —
+   * patrz provisionEcosystemNumbers): outcome'y silnika numerów
+   * albo 'error' z komunikatem, gdy krok się wywrócił. */
+  numbers: Record<string, unknown>;
+}
+
+/**
+ * CF-30 / ZADARMA: krok numeru w aktywacji pełnego konta.
+ * Silnik numerów (src/numbers.ts) kupuje NA ŻĄDANIE przez API
+ * Zadarma — żaden zapas numerów nie istnieje i nie jest
+ * potrzebny. Dla organizacji konta ustawiamy politykę z decyzji
+ * właściciela (2026-12-23 02:56): automatyka dla użytkowników
+ * WŁĄCZONA, akceptacja ręczna WYŁĄCZONA, ale twardy limit
+ * budżetu 200 zł/mies. (monthly_budget_minor = 20000) i kraj PL
+ * — zamówienie, które nie mieści się w limicie albo którego
+ * kosztu silnik nie zna, PARKUJE do akceptacji, jak przewiduje
+ * silnik (bramka budżetowa w requestNumberOrder).
+ *
+ * Krok jest MIĘKKI: Zadarma nieskonfigurowana, centrala
+ * nieaktywna albo odmowa dostawcy NIE wywracają aktywacji —
+ * pełne konto powstaje tak czy inaczej, a zamówienie zostaje
+ * w systemie ze swoim prawdziwym statusem (queued /
+ * pending_approval / failed z powodem), nigdy z wymyślonym
+ * numerem. person_id zamówienia user_did to ID konta
+ * ekosystemu: w swojej organizacji konto JEST osobą, do której
+ * numer należy. Dedupe silnika (already_assigned /
+ * already_open) czyni ponowienia bezpiecznymi.
+ *
+ * OKRES ZAMÓWIENIA: months = 1 — rozliczenie MIESIĘCZNE
+ * (korekta właściciela 2026-12-23 03:03: polski numer
+ * stacjonarny Zadarma kosztuje 14 zł/mies. przy rozliczeniu
+ * miesięcznym, a 7 zł/mies. przy zamówieniu na 12 miesięcy
+ * z góry, tj. 84 zł/rok). Miesięczne jest spójne z miesięcznym
+ * limitem budżetu 200 zł; przedpłata roczna to OSOBNA decyzja
+ * właściciela — nie włączamy jej po cichu.
+ */
+export async function provisionEcosystemNumbers(env: Env, account: EcosystemAccountRow): Promise<Record<string, unknown>> {
+  const key: ApiKeyContext = {
+    keyId: 'stripe-webhook',
+    organizationId: account.organization_id,
+    scopes: [],
+    keyName: 'stripe-webhook',
+    applicationId: null,
+  };
+  await updateTelephonySettings(env.DB, key, {
+    auto_provision_users: true,
+    require_approval: false,
+    monthly_budget_minor: 20000,
+    country: 'PL',
+    currency: 'PLN',
+  });
+  const main = await ensureCoreMainNumber(env, account.organization_id, 'stripe-webhook', 1);
+  const userDid = await provisionNumberForPerson(env, account.organization_id, account.id, 'stripe-webhook', 1);
+  return { core_main: main.outcome, user_did: userDid.outcome, months: 1, billing: 'monthly' };
+}
+
+/**
+ * Aktywacja PEŁNEGO konta po zweryfikowanej płatności 15 zł
+ * (wywołuje wyłącznie handler webhooka Stripe). Kolejność:
+ * najpierw adres (odporny przydział z mail-identity), potem
+ * status 'active' — gdyby adres się nie udał, wyjątek cofa
+ * roszczenie webhooka i Stripe ponawia zdarzenie, a konto
+ * zostaje wstępne zamiast zostać „pełne bez adresu". Na końcu
+ * miękki krok numerów Zadarma (provisionEcosystemNumbers):
+ * jego porażka niczego nie cofa — zamówienie i jego prawdziwy
+ * status są dowodem, nie wyjątek.
+ */
+export async function activateFullRegistration(env: Env, organizationId: string, ref: string): Promise<FullRegistrationResult> {
+  const db = env.DB;
+  const account = await loadAccountByOrganizationId(db, organizationId);
+  if (!account) throw new HttpError(404, 'account_not_found', 'Webhook pełnej rejestracji nie znalazł konta dla tej organizacji.');
+  const existingAddress = await loadMailAddress(db, account.id);
+  const alreadyActive = account.registration_stage === 'full' && existingAddress !== null;
+  const mailAddress = existingAddress ?? (await insertMailAddressResilient(
+    db,
+    { id: account.id, organizationId: account.organization_id, displayName: account.display_name, publicId: account.public_id },
+    mailDomainOf(env),
+    nowIso(),
+  ));
+  if (account.registration_stage !== 'full') {
+    await db
+      .prepare("UPDATE ecosystem_accounts SET registration_stage = 'full', updated_at = ? WHERE id = ?")
+      .bind(nowIso(), account.id)
+      .run();
+  }
+  let numbers: Record<string, unknown>;
+  try {
+    numbers = await provisionEcosystemNumbers(env, account);
+  } catch (e) {
+    numbers = { error: e instanceof Error ? e.message : String(e) };
+  }
+  if (!alreadyActive) {
+    await appendAudit(db, {
+      organizationId: account.organization_id,
+      actorType: 'stripe_webhook',
+      action: 'ecosystem.full_registration',
+      entityType: 'ecosystem_account',
+      entityId: account.id,
+      metadata: { mail_address: mailAddress, public_id: account.public_id, ref, numbers },
+    });
+  }
+  const updated = await loadAccountById(db, account.id);
+  if (!updated) throw new HttpError(500, 'internal_error', 'Account vanished during full registration activation');
+  return { account: updated, mailAddress, alreadyActive, numbers };
+}
+
+/** Stan numeru AXUI konta dla profilu (uczciwy, z prawdziwych
+ * wierszy): przydzielony numer, status otwartego zamówienia
+ * albo null (żadnego zamówienia — np. konto wstępne). */
+export async function loadAccountPhoneState(
+  db: D1Database,
+  organizationId: string,
+  accountId: string,
+): Promise<{ number: string | null; order_status: string | null }> {
+  const assigned = await db
+    .prepare("SELECT number FROM phone_numbers WHERE organization_id = ? AND role = 'user_did' AND person_id = ? AND status IN ('active','provisioning') ORDER BY created_at ASC LIMIT 1")
+    .bind(organizationId, accountId)
+    .first<{ number: string }>();
+  if (assigned) return { number: assigned.number, order_status: null };
+  const open = await db
+    .prepare("SELECT status FROM number_orders WHERE organization_id = ? AND kind = 'order' AND role = 'user_did' AND person_id = ? AND status IN ('pending_approval','queued','running','failed') ORDER BY created_at DESC LIMIT 1")
+    .bind(organizationId, accountId)
+    .first<{ status: string }>();
+  return { number: null, order_status: open?.status ?? null };
 }

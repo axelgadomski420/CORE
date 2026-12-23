@@ -157,13 +157,18 @@ def gh_push(delta, message):
 # nie padł na istniejącej kolumnie.
 # Ship 0.59.0-lens-przez-core: migracja 0044 (app_entitlements) +
 # binding STRIPE_PRICE_LENS dokładany w deploy_bundle (EXTRA_PLAIN_BINDINGS).
-MIGRATIONS_TO_APPLY = ["0044_app_entitlements.sql"]
+# Ship 0.60.0-epicka-rejestracja: migracja 0045 (registration_stage
+# + pola epickiego profilu) + binding STRIPE_PRICE_REJESTRACJA.
+MIGRATIONS_TO_APPLY = ["0045_epic_profile.sql"]
 
 # Dodatkowe bindingi plain_text dokładane przy deployu tego shipa
 # (id ceny to nie sekret — wzorzec STRIPE_PRICE_* z panelu właściciela).
 EXTRA_PLAIN_BINDINGS = {
     # LENS PRO (CF-29): produkt prod_VrMydJG2zdQ46G, cena 49 zł/mies.
     "STRIPE_PRICE_LENS": "price_1UpeEpQymJpBfC1EVi1zf6p2",
+    # Pełna rejestracja AXUI (CF-30): produkt prod_VrNUOoHuT6XKp3,
+    # cena 15 zł jednorazowo (one_time, PLN, brutto).
+    "STRIPE_PRICE_REJESTRACJA": "price_1UpejbQymJpBfC1EVVYe76BZ",
 }
 
 

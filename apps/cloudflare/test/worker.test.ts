@@ -76,7 +76,7 @@ import {
 import { ensureVariantRows, promoteVariant, shadowAggregate, strategiesAdminView } from '../src/strategies.js';
 import { parseVoiceCommand } from '../src/voice-commands.js';
 import { lookupByNip, validateNip as validateNipGus } from '../src/gus.js';
-import { validatePesel } from '../src/accounts.js';
+import { activateFullRegistration, validatePesel } from '../src/accounts.js';
 import {
   advanceRolloutPhase,
   canaryAssignment,
@@ -118,7 +118,7 @@ import {
   NVIDIA_CHAT_MODELS,
 } from '../src/egress.js';
 import { buildZadarmaQuery, md5Hex, zadarmaSignature } from '../src/zadarma.js';
-import { executeNumberOrder, requestNumberOrder, scanNumberRenewals } from '../src/numbers.js';
+import { executeNumberOrder, getTelephonySettings, provisionNumberForPerson, requestNumberOrder, scanNumberRenewals, updateTelephonySettings } from '../src/numbers.js';
 import { setZadarmaCredentials, clearZadarmaCredentials, resolveZadarmaCredentials, zadarmaCredentialStatus } from '../src/vault.js';
 import { buildCoreSystemPrompt, CHAT_CHAIN, CHAT_MODELS, runChatTurn, runVisionTurn, visionConfigured, visionProviderStatus, VISION_PROVIDERS } from '../src/core-models.js';
 import { IDENTITY_REGISTRY, SEMANTIC_COLORS } from '../src/identity.js';
@@ -3584,7 +3584,7 @@ describe('CF audit (whole edition)', () => {
       const freshDb = await fresh.getD1Database('DB');
       const migrationsDir = join(appDir, 'migrations');
       const files = readdirSync(migrationsDir).filter((f) => f.endsWith('.sql')).sort();
-      expect(files.length).toBe(44); // CF-15 added 0015, CF-16 added 0016, CF-10 added 0017-0019, CF-17 added 0020, CF-18 added 0021, CF-19 added 0022, CF-20 added 0023 (stripe_events), CF-21 added 0024 (ecosystem), CF-23 added 0025 (test plan), CF-22 added 0026 (applink tokens), CF-24 added 0027 (strategies + forecasts + context cache), CF-25 added 0028 (intent_requests), CF-26 added 0029 (model_forecasts), UI-UNIF added 0030 (user_theme_prefs), CF-27 added 0031 (failsafe: circuit_breakers, brain_mode_events, app_outbox, chat_response_cache), PIRAMIDA added 0032 (error_guardians), POTWÓR added 0033 (free_quota windows+state), ARCYDZIEŁO added 0034 (intent_app_handlers), DOWODY added 0035 (evidence presets tavily/firecrawl + evidence-brief template), POCZTA-AXUI added 0036 (ecosystem_mail_addresses), CF-14 etap 1 added 0037 (telephony calls/events/cases/pins + IVR settings), PROFIL ROZMÓWCY etap A added 0038 (telephony_cases.person_id + indeksy resolvera profilu), SILNIK SCENARIUSZY added 0039 (core_scenarios + core_scenario_signals + core_scenario_runs), E1 REJESTR NARZĘDZI added 0040 (tools + tool_rejections + tool_invocations), SKOK 1 REJESTR BRAKÓW added 0041 (capability_gaps), DOKUMENTY 0.53.0 added 0042 (generated_documents — szkice z generowania rozmową), CF-28 added 0043 (ecosystem_accounts.public_id — numer ID użytkownika), CF-29 added 0044 (app_entitlements — uprawnienia aplikacji ekosystemu, LENS PRO)
+      expect(files.length).toBe(45); // CF-15 added 0015, CF-16 added 0016, CF-10 added 0017-0019, CF-17 added 0020, CF-18 added 0021, CF-19 added 0022, CF-20 added 0023 (stripe_events), CF-21 added 0024 (ecosystem), CF-23 added 0025 (test plan), CF-22 added 0026 (applink tokens), CF-24 added 0027 (strategies + forecasts + context cache), CF-25 added 0028 (intent_requests), CF-26 added 0029 (model_forecasts), UI-UNIF added 0030 (user_theme_prefs), CF-27 added 0031 (failsafe: circuit_breakers, brain_mode_events, app_outbox, chat_response_cache), PIRAMIDA added 0032 (error_guardians), POTWÓR added 0033 (free_quota windows+state), ARCYDZIEŁO added 0034 (intent_app_handlers), DOWODY added 0035 (evidence presets tavily/firecrawl + evidence-brief template), POCZTA-AXUI added 0036 (ecosystem_mail_addresses), CF-14 etap 1 added 0037 (telephony calls/events/cases/pins + IVR settings), PROFIL ROZMÓWCY etap A added 0038 (telephony_cases.person_id + indeksy resolvera profilu), SILNIK SCENARIUSZY added 0039 (core_scenarios + core_scenario_signals + core_scenario_runs), E1 REJESTR NARZĘDZI added 0040 (tools + tool_rejections + tool_invocations), SKOK 1 REJESTR BRAKÓW added 0041 (capability_gaps), DOKUMENTY 0.53.0 added 0042 (generated_documents — szkice z generowania rozmową), CF-28 added 0043 (ecosystem_accounts.public_id — numer ID użytkownika), CF-29 added 0044 (app_entitlements — uprawnienia aplikacji ekosystemu, LENS PRO), CF-30 added 0045 (epic profile: profile_accent + profile_show_name)
       for (const file of files) {
         for (const statement of splitSqlStatements(readFileSync(join(migrationsDir, file), 'utf8'))) {
           await freshDb.prepare(statement).run();
@@ -6512,7 +6512,7 @@ describe('CF-13 LUMEN (visual identity layer)', () => {
     expect(icon).toContain('M615 0'); // the AX sign (variant B), not the old signal polyline
     expect(icon).toContain('#3d348b'); // CORE indigo tile
     const sw = await (await worker.fetch('http://radar.local/sw.js')).text();
-    expect(sw).toContain('core-shell-v24-znak'); // 0.56 bumped the shell cache for the AX sign build
+    expect(sw).toContain('core-shell-v25-epicka'); // 0.60 bumped the shell cache for the epic-registration build (0.56: v24-znak)
   }, 60_000);
 
   it('buildSignalShape: seeded Mission Control data draws a real deterministic line; no data stays flat', async () => {
@@ -7639,7 +7639,7 @@ describe('CORE CF-20 (single-cron DREAMS + ULTRA shell)', () => {
   it('the served shell is the CF-20 ULTRA build (cache name + help view present)', async () => {
     const worker = await mf.getWorker();
     const sw = await (await worker.fetch('http://radar.local/sw.js')).text();
-    expect(sw).toContain('core-shell-v24-znak');
+    expect(sw).toContain('core-shell-v25-epicka');
     const html = await (await worker.fetch('http://radar.local/')).text();
     expect(html).toContain('id="view-help"');
     expect(html).toContain('data-view="help"');
@@ -8059,56 +8059,66 @@ describe('CORE CF-21 (DZIEŃ DOBRY: ecosystem registration, GUS auto-fill, conse
     expect(consents.find((c) => c.consent_key === 'klauzula_ai')).toBeUndefined();
   }, 60_000);
 
-  it('POCZTA-AXUI: registration allocates imienazwisko@axui.pl atomically, collisions get a suffix', async () => {
-    const first = await api('/v1/ecosystem/register', null, {
-      method: 'POST',
-      body: JSON.stringify({
-        subject_type: 'osoba_prywatna',
-        display_name: 'Łukasz Żółwik',
-        email: 'axui-lukasz1@example.pl',
-        password: 'silne-haslo-axui',
-        consents: PRIVATE_CONSENTS,
-      }),
-    });
+  it('POCZTA-AXUI w modelu CF-30: darmowa rejestracja adresu NIE przydziela; aktywacja pełnego konta przydziela, kolizje dostają sufiks', async () => {
+    const registerLukasz = (email: string) =>
+      api('/v1/ecosystem/register', null, {
+        method: 'POST',
+        body: JSON.stringify({
+          subject_type: 'osoba_prywatna',
+          display_name: 'Łukasz Żółwik',
+          email,
+          password: 'silne-haslo-cf21',
+          consents: PRIVATE_CONSENTS,
+        }),
+      });
+    const first = await registerLukasz('axui-lukasz1@example.pl');
     expect(first.status).toBe(201);
-    expect(first.body['mail_address']).toBe('lukaszzolwik@axui.pl');
-    const firstAccount = first.body['account'] as { id: string };
+    // Etap darmowy: konto wstępne, adresu jeszcze nie ma (decyzja
+    // właściciela 2026-12-23 02:47) — odpowiedź mówi to wprost.
+    expect(first.body['mail_address']).toBeNull();
+    expect((first.body['account'] as { status: string }).status).toBe('active');
+    expect((first.body['account'] as { registration_stage: string }).registration_stage).toBe('free');
+    const firstAccount = first.body['account'] as { id: string; organization_id: string };
+    const noRowYet = await db.prepare('SELECT address FROM ecosystem_mail_addresses WHERE account_id = ?')
+      .bind(firstAccount.id).first<{ address: string }>();
+    expect(noRowYet).toBeNull();
+    const meBefore = await api('/v1/ecosystem/me', String(first.body['session_token']));
+    expect(meBefore.body['mail_address']).toBeNull();
+    // Aktywacja (ta sama funkcja, którą woła webhook Stripe):
+    // adres powstaje i /me go zwraca.
+    const activated = await activateFullRegistration({ DB: db } as unknown as Env, firstAccount.organization_id, 'cs_test_cf30_poczta');
+    expect(activated.alreadyActive).toBe(false);
+    expect(activated.mailAddress).toBe('lukaszzolwik@axui.pl');
     const row = await db.prepare('SELECT address, account_id FROM ecosystem_mail_addresses WHERE address = ?')
       .bind('lukaszzolwik@axui.pl').first<{ address: string; account_id: string }>();
     expect(row?.account_id).toBe(firstAccount.id);
     const me = await api('/v1/ecosystem/me', String(first.body['session_token']));
     expect(me.body['mail_address']).toBe('lukaszzolwik@axui.pl');
-    // A second person with the same name gets suffix 2 — the base
-    // address stays with the first account (axui-identity rule).
-    const second = await api('/v1/ecosystem/register', null, {
-      method: 'POST',
-      body: JSON.stringify({
-        subject_type: 'osoba_prywatna',
-        display_name: 'Łukasz Żółwik',
-        email: 'axui-lukasz2@example.pl',
-        password: 'silne-haslo-axui',
-        consents: PRIVATE_CONSENTS,
-      }),
-    });
+    expect((me.body['account'] as { status: string }).status).toBe('active');
+    // Druga osoba o tym samym nazwisku: sufiks 2 — adres bazowy
+    // zostaje przy pierwszym koncie (reguła axui-identity).
+    const second = await registerLukasz('axui-lukasz2@example.pl');
     expect(second.status).toBe(201);
-    expect(second.body['mail_address']).toBe('lukaszzolwik2@axui.pl');
-    // A name with no letters cannot yield an address: the whole
-    // registration rolls back (no account row is left behind).
+    const secondOrg = (second.body['account'] as { organization_id: string }).organization_id;
+    const activated2 = await activateFullRegistration({ DB: db } as unknown as Env, secondOrg, 'cs_test_cf30_poczta2');
+    expect(activated2.mailAddress).toBe('lukaszzolwik2@axui.pl');
+    // Nazwa bez liter: rejestracja darmowa przechodzi (adres jej
+    // nie blokuje), a aktywacja używa fallbacku konto<ID>@axui.pl
+    // zamiast wisieć na adresie, którego nie da się utworzyć.
     const noLetters = await api('/v1/ecosystem/register', null, {
       method: 'POST',
       body: JSON.stringify({
         subject_type: 'osoba_prywatna',
         display_name: '123',
         email: 'axui-noletters@example.pl',
-        password: 'silne-haslo-axui',
+        password: 'silne-haslo-cf21',
         consents: PRIVATE_CONSENTS,
       }),
     });
-    expect(noLetters.status).toBe(400);
-    expect((noLetters.body['error'] as { code: string }).code).toBe('mail_address_unavailable');
-    const orphan = await db.prepare('SELECT id FROM ecosystem_accounts WHERE email = ?')
-      .bind('axui-noletters@example.pl').first<{ id: string }>();
-    expect(orphan).toBeNull();
+    expect(noLetters.status).toBe(201);
+    const nlAccount = noLetters.body['account'] as { organization_id: string; public_id: number };
+    const activatedNl = await activateFullRegistration({ DB: db } as unknown as Env, nlAccount.organization_id, 'cs_test_cf30_poczta3');
+    expect(activatedNl.mailAddress).toBe(`konto${nlAccount.public_id}@axui.pl`);
   }, 60_000);
 
   it('CF-28: registration allocates a public ID from the free pool (>= 100), /me returns the same, duplicate names get different IDs', async () => {
@@ -8186,6 +8196,9 @@ describe('CORE CF-21 (DZIEŃ DOBRY: ecosystem registration, GUS auto-fill, conse
     });
     expect(reg.status).toBe(201);
     const token = String(reg.body['session_token']);
+    // CF-30: zakup LENS jest dla pełnych kont — aktywacja najpierw
+    // (konto wstępne dostałoby odmowę account_key_missing).
+    await activateFullRegistration({ DB: db } as unknown as Env, (reg.body['account'] as { organization_id: string }).organization_id, 'cs_test_cf29');
     const ent = await api('/v1/ecosystem/entitlements', token);
     expect(ent.status).toBe(200);
     expect(ent.body['entitlements']).toEqual([]);
@@ -8216,6 +8229,10 @@ describe('CORE CF-21 (DZIEŃ DOBRY: ecosystem registration, GUS auto-fill, conse
     });
     expect(login.status).toBe(200);
     const token = String(login.body['session_token']);
+    // CF-30: konto z rejestracji jest WSTĘPNE — kontekst klucza
+    // (a więc /v1/core/status) odblokowuje dopiero aktywacja
+    // pełnego konta; tu robimy ją tą samą drogą co webhook.
+    await activateFullRegistration({ DB: db } as unknown as Env, String(login.body['organization_id']), 'cs_test_cf21_login');
     const status = await api('/v1/core/status', token);
     expect(status.status).toBe(200);
     const admin = await api('/v1/admin/prompts', token);
@@ -8247,6 +8264,263 @@ describe('CORE CF-21 (DZIEŃ DOBRY: ecosystem registration, GUS auto-fill, conse
     // success and the tutorial (animation mounts there later).
     expect(appJs).toContain('showGreeting');
     expect(appJs).toContain('justRegistered');
+  }, 60_000);
+});
+
+
+// --------------------------------------------------------------- CF-30 epicka rejestracja
+// Model dwuetapowy (decyzja właściciela 2026-12-23 02:47):
+// rejestracja DARMOWA = konto 'preliminary' (numer ID ≥100,
+// samouczek i wprowadzenie, profil wstępny; BEZ adresu @axui.pl
+// i bez dostępu do ekosystemu), a po samouczku oferta PEŁNEJ
+// rejestracji za 15 zł jednorazowo — prawdziwy checkout Stripe
+// (rodzaj 'pelna_rejestracja'), a zweryfikowany webhook aktywuje
+// konto dokładnie raz: status 'active' + adres imienazwisko@
+// axui.pl przydzielony odpornie na kolizje transliteracji.
+describe('CORE CF-30 (EPICKA REJESTRACJA: model dwuetapowy, epicki profil, /p/<ID>)', () => {
+  const CONSENTS = { regulamin: true, prywatnosc: true, odstepienie: true, marketing: false };
+  const WH30 = 'whsec_cf30_test_secret';
+  const envStripe30 = (): Env =>
+    ({
+      DB: db,
+      ALLOW_PRIVATE_TARGETS: 'true',
+      STRIPE_BASE_URL: `${fixtureBase}/stripe`,
+      STRIPE_SECRET_KEY: 'sk_test_fixture_not_real',
+      STRIPE_WEBHOOK_SECRET: WH30,
+      STRIPE_PRICE_REJESTRACJA: 'price_rejestracja_fixture',
+    }) as unknown as Env;
+  const sign30 = (payload: string, secret: string): string => {
+    const t = Math.floor(Date.now() / 1000);
+    const v1 = createHmac('sha256', secret).update(`${t}.${payload}`).digest('hex');
+    return `t=${t},v1=${v1}`;
+  };
+  const webhookReq30 = (payload: string, header: string): Request =>
+    new Request('http://radar.local/v1/stripe/webhook', { method: 'POST', headers: { 'stripe-signature': header }, body: payload });
+  const completedPayload30 = (sessionId: string, organizationId: string): string =>
+    JSON.stringify({
+      id: `evt_${sessionId}`,
+      type: 'checkout.session.completed',
+      data: { object: { id: sessionId, payment_status: 'paid', metadata: { organization_id: organizationId, kind: 'pelna_rejestracja' } } },
+    });
+  const registerFree = (email: string, displayName = 'Ewa Epicka') =>
+    api('/v1/ecosystem/register', null, {
+      method: 'POST',
+      body: JSON.stringify({
+        subject_type: 'osoba_prywatna',
+        display_name: displayName,
+        email,
+        phone: '+48 600 300 400',
+        password: 'silne-haslo-cf30',
+        consents: CONSENTS,
+      }),
+    });
+
+  it('etap darmowy: konto wstępne z ID ≥100, bez adresu, samouczek działa, ekosystem zamknięty', async () => {
+    const reg = await registerFree('cf30-ewa@example.pl');
+    expect(reg.status).toBe(201);
+    const account = reg.body['account'] as { public_id: number; status: string; registration_stage: string };
+    expect(account.public_id).toBeGreaterThanOrEqual(100);
+    expect(account.registration_stage).toBe('free');
+    expect(account.status).toBe('active');
+    expect(reg.body['mail_address']).toBeNull();
+    const token = String(reg.body['session_token']);
+    // Samouczek jest otwarty dla konta wstępnego (to jego etap).
+    const tut = await api('/v1/ecosystem/tutorial', token, { method: 'PUT', body: JSON.stringify({ step: 2 }) });
+    expect(tut.status).toBe(200);
+    const tutDone = await api('/v1/ecosystem/tutorial', token, { method: 'PUT', body: JSON.stringify({ step: 14, done: true }) });
+    expect((tutDone.body['account'] as { tutorial: { done: boolean } }).tutorial.done).toBe(true);
+    // Ale kontekst klucza NIE istnieje: czat/API zwraca 401…
+    const statusRes = await api('/v1/core/status', token);
+    expect(statusRes.status).toBe(401);
+    // …a AppLink odmawia po nazwie, uczciwym komunikatem o stanie konta.
+    const applink = await api('/v1/applink/tokens', token, { method: 'POST', body: JSON.stringify({ target_app: 'halo' }) });
+    expect(applink.status).toBe(403);
+    expect((applink.body['error'] as { code: string }).code).toBe('account_preliminary');
+    // Konfiguracja modelu jest publiczna i zgodna z decyzją właściciela.
+    const cfg = await api('/v1/ecosystem/registration-config', null);
+    expect(cfg.status).toBe(200);
+    expect(cfg.body['model']).toBe('dwuetapowa');
+    expect((cfg.body['full_registration'] as { price_pln: number; one_time: boolean }).price_pln).toBe(15);
+    expect((cfg.body['full_registration'] as { one_time: boolean }).one_time).toBe(true);
+    expect((cfg.body['own_id'] as { price_pln: number }).price_pln).toBe(29);
+  }, 60_000);
+
+  it('checkout pełnej rejestracji: prawdziwa sesja przez bramę egress na cenie 15 zł; obce konto odrzucone po aktywacji', async () => {
+    const reg = await registerFree('cf30-checkout@example.pl', 'Celina Checkout');
+    expect(reg.status).toBe(201);
+    const account = reg.body['account'] as { organization_id: string; personal_key_id?: string };
+    const key: ApiKeyContext = {
+      keyId: 'key-cf30',
+      organizationId: account.organization_id,
+      scopes: [],
+      keyName: 'ecosystem-account',
+      applicationId: null,
+    };
+    const before = stripeCheckoutCount;
+    const session = await createCheckoutSession(envStripe30(), key, 'pelna_rejestracja', 'http://radar.local');
+    expect(session.sessionId).toBe('cs_test_fixture');
+    expect(session.checkoutUrl).toContain('checkout.stripe.com');
+    const form = new URLSearchParams(stripeLastCheckoutBody);
+    expect(form.get('mode')).toBe('payment');
+    expect(form.get('line_items[0][price]')).toBe('price_rejestracja_fixture');
+    expect(form.get('metadata[kind]')).toBe('pelna_rejestracja');
+    expect(form.get('metadata[organization_id]')).toBe(account.organization_id);
+    expect(stripeCheckoutCount).toBe(before + 1);
+    // Bez ceny na Workerze checkout odmawia uczciwie.
+    const bare = { DB: db, STRIPE_SECRET_KEY: 'sk_test_fixture_not_real' } as unknown as Env;
+    expect(stripeKindConfigured(bare, 'pelna_rejestracja')).toBe(false);
+    await expect(createCheckoutSession(bare, key, 'pelna_rejestracja', 'http://radar.local')).rejects.toMatchObject({ code: 'payment_unconfigured' });
+    // Trasa HTTP: konto wstępne w testowym wdrożeniu (bez kluczy
+    // Stripe w Miniflare) dostaje payment_unconfigured, nie atrapę.
+    const httpCheckout = await api('/v1/ecosystem/rejestracja/checkout', String(reg.body['session_token']), { method: 'POST', body: '{}' });
+    expect(httpCheckout.status).toBe(409);
+    expect((httpCheckout.body['error'] as { code: string }).code).toBe('payment_unconfigured');
+  }, 60_000);
+
+  it('webhook pelna_rejestracja: aktywuje konto dokładnie raz i przydziela adres; powtórka jest no-opem', async () => {
+    const reg = await registerFree('cf30-webhook@example.pl', 'Wanda Webhook');
+    expect(reg.status).toBe(201);
+    const orgId = (reg.body['account'] as { organization_id: string }).organization_id;
+    const payload = completedPayload30('cs_test_wh_rejestracja', orgId);
+    const res = (await handleStripeWebhook(envStripe30(), webhookReq30(payload, sign30(payload, WH30)))) as { activated?: string; mail_address?: string; already_active?: boolean };
+    expect(res.activated).toBe('pelna_rejestracja');
+    expect(res.mail_address).toBe('wandawebhook@axui.pl');
+    expect(res.already_active).toBe(false);
+    const row = await db.prepare('SELECT status, registration_stage FROM ecosystem_accounts WHERE organization_id = ?').bind(orgId).first<{ status: string; registration_stage: string }>();
+    expect(row?.status).toBe('active');
+    expect(row?.registration_stage).toBe('full');
+    // CF-30/ZADARMA: aktywacja ustawiła politykę numerów organizacji
+    // (automatyka wł., akceptacja wył., limit 200 zł/mies., PL)
+    // i złożyła DOKŁADNIE dwa zamówienia: główny numer CORE
+    // i numer użytkownika. Z limitem budżetu i nieznanym kosztem
+    // silnik parkuje je do akceptacji (budget_forced) — to jest
+    // ich prawdziwy status, nie atrapa numeru.
+    const settings = await getTelephonySettings(db, orgId);
+    expect(settings.auto_provision_users).toBe(true);
+    expect(settings.require_approval).toBe(false);
+    expect(settings.monthly_budget_minor).toBe(20000);
+    expect(settings.country).toBe('PL');
+    const orders = await db.prepare('SELECT role, status, months FROM number_orders WHERE organization_id = ? ORDER BY role ASC').bind(orgId).all<{ role: string; status: string; months: number }>();
+    expect(orders.results.map((o) => o.role)).toEqual(['core_main', 'user_did']);
+    for (const o of orders.results) expect(o.status).toBe('pending_approval');
+    // Korekta cenowa właściciela (2026-12-23 03:03): zamówienia
+    // są MIESIĘCZNE (months=1; 14 zł/mies.), nie roczne (84 zł).
+    for (const o of orders.results) expect(o.months).toBe(1);
+    // Ten sam webhook drugi raz: roszczenie stripe_events mówi "duplicate".
+    const again = (await handleStripeWebhook(envStripe30(), webhookReq30(payload, sign30(payload, WH30)))) as { duplicate?: boolean };
+    expect(again.duplicate).toBe(true);
+    // Druga, inna sesja dla tego samego konta: aktywacja jest
+    // idempotentna — adres zostaje ten sam, wiersz adresu jeden.
+    const payload2 = completedPayload30('cs_test_wh_rejestracja_druga', orgId);
+    const res2 = (await handleStripeWebhook(envStripe30(), webhookReq30(payload2, sign30(payload2, WH30)))) as { mail_address?: string; already_active?: boolean };
+    expect(res2.already_active).toBe(true);
+    expect(res2.mail_address).toBe('wandawebhook@axui.pl');
+    const addrCount = await db.prepare('SELECT COUNT(*) AS n FROM ecosystem_mail_addresses WHERE organization_id = ?').bind(orgId).first<{ n: number }>();
+    expect(addrCount?.n).toBe(1);
+    // Provisioning numerów też jest dokładnie-raz: druga aktywacja
+    // trafia w dedupe silnika (already_open) — zamówień nadal dwa.
+    const ordersCount = await db.prepare('SELECT COUNT(*) AS n FROM number_orders WHERE organization_id = ?').bind(orgId).first<{ n: number }>();
+    expect(ordersCount?.n).toBe(2);
+    // Po aktywacji kontekst klucza istnieje (konto pełne).
+    const me = await api('/v1/ecosystem/me', String(reg.body['session_token']));
+    expect(me.body['mail_address']).toBe('wandawebhook@axui.pl');
+    const statusRes = await api('/v1/core/status', String(reg.body['session_token']));
+    expect(statusRes.status).toBe(200);
+    // A trasa checkoutu dla pełnego konta odmawia po nazwie.
+    const again2 = await api('/v1/ecosystem/rejestracja/checkout', String(reg.body['session_token']), { method: 'POST', body: '{}' });
+    expect(again2.status).toBe(409);
+    expect((again2.body['error'] as { code: string }).code).toBe('already_full');
+  }, 60_000);
+
+  it('kolizje transliteracji przy aktywacji: równoległe aktywacje kont o tym samym nazwisku dostają różne adresy, żadna się nie wywraca', async () => {
+    const regs = await Promise.all([
+      registerFree('cf30-kolizja1@example.pl', 'Piotr Zbieżny'),
+      registerFree('cf30-kolizja2@example.pl', 'Piotr Zbieżny'),
+      registerFree('cf30-kolizja3@example.pl', 'Piotr Zbieżny'),
+    ]);
+    for (const r of regs) expect(r.status).toBe(201);
+    const orgs = regs.map((r) => (r.body['account'] as { organization_id: string }).organization_id);
+    const results = await Promise.all(orgs.map((org, i) => activateFullRegistration({ DB: db } as unknown as Env, org, `cs_test_cf30_kolizja${i + 1}`)));
+    const addresses = results.map((r) => r.mailAddress).sort();
+    expect(new Set(addresses).size).toBe(3);
+    expect(addresses).toContain('piotrzbiezny@axui.pl');
+    for (const r of results) expect(r.account.status).toBe('active');
+  }, 60_000);
+
+  it('epicki profil: /p/<ID> pokazuje warstwę publiczną, ukryta nazwa znika, kolor znaku z palety się zapisuje', async () => {
+    const reg = await registerFree('cf30-profil@example.pl', 'Paula Profilowa');
+    expect(reg.status).toBe(201);
+    const token = String(reg.body['session_token']);
+    const publicId = (reg.body['account'] as { public_id: number }).public_id;
+    const worker = await mf.getWorker();
+    const page = await worker.fetch(`http://radar.local/p/${publicId}`);
+    expect(page.status).toBe(200);
+    const html = await page.text();
+    expect(html).toContain(`#${publicId}`);
+    expect(html).toContain('Paula Profilowa');
+    expect(html).toContain('W miasteczku AXUI od');
+    expect(html).not.toContain('cf30-profil@example.pl');
+    expect(html).not.toContain('+48 600 300 400');
+    // Nieistniejący numer: ten sam 404 co po zamknięciu konta.
+    const missing = await worker.fetch('http://radar.local/p/99');
+    expect(missing.status).toBe(404);
+    // Zmiana profilu: kolor spoza palety odrzucony, z palety przyjęty.
+    const bad = await api('/v1/ecosystem/profile', token, { method: 'PUT', body: JSON.stringify({ profile_accent: '#ff00ff' }) });
+    expect(bad.status).toBe(400);
+    expect((bad.body['error'] as { code: string }).code).toBe('invalid_accent');
+    const good = await api('/v1/ecosystem/profile', token, { method: 'PUT', body: JSON.stringify({ profile_accent: 'halo', profile_show_name: false }) });
+    expect(good.status).toBe(200);
+    expect((good.body['account'] as { profile_accent: string }).profile_accent).toBe('#c2185b');
+    expect((good.body['account'] as { profile_show_name: boolean }).profile_show_name).toBe(false);
+    const page2 = await (await worker.fetch(`http://radar.local/p/${publicId}`)).text();
+    expect(page2).not.toContain('Paula Profilowa');
+    expect(page2).toContain('#c2185b');
+    expect(page2).toContain(`#${publicId}`);
+  }, 60_000);
+
+  it('powłoka CF-30: kreator, ceremonia, profil i oferta są w serwowanym HTML, a app.js ma ceremonię i nowy samouczek', async () => {
+    const worker = await mf.getWorker();
+    const html = await (await worker.fetch('http://radar.local/')).text();
+    for (const marker of ['id="view-ceremony"', 'id="cerId"', 'id="view-profile"', 'id="profileId"', 'id="view-offer"', 'id="btnOfferBuy"', 'data-regstep="1"', 'data-regstep="2"', 'data-regstep="3"', 'id="btnRegNext"', 'id="btnGoProfile"']) {
+      expect(html).toContain(marker);
+    }
+    const appJs = await (await worker.fetch('http://radar.local/app.js')).text();
+    expect(appJs).toContain('showCeremony');
+    expect(appJs).toContain('renderProfile');
+    expect(appJs).toContain('renderOffer');
+    expect(appJs).toContain('/v1/ecosystem/rejestracja/checkout');
+    expect(appJs).toContain('/v1/ecosystem/registration-config');
+    expect(appJs).toContain('startTutorialReplay');
+  }, 60_000);
+
+  it('ZADARMA: przy wyłączonej automatyce provisioning jest uczciwym no-opem (disabled) i nie tworzy zamówienia', async () => {
+    const org = 'org-cf30-bez-automatyki';
+    const outcome = await provisionNumberForPerson({ DB: db } as unknown as Env, org, 'osoba-cf30', 'test-cf30');
+    expect(outcome.outcome).toBe('disabled');
+    const count = await db.prepare('SELECT COUNT(*) AS n FROM number_orders WHERE organization_id = ?').bind(org).first<{ n: number }>();
+    expect(count?.n).toBe(0);
+  }, 60_000);
+
+  it('ZADARMA: przekroczenie limitu budżetu parkuje zamówienie do akceptacji zamiast kupować; w limicie kolejkuje', async () => {
+    const key: ApiKeyContext = { keyId: 'key-cf30-budget', organizationId: 'org-cf30-budzet', scopes: [], keyName: 'cf30', applicationId: null };
+    const env = { DB: db } as unknown as Env;
+    await updateTelephonySettings(db, key, { auto_provision_users: true, require_approval: false, monthly_budget_minor: 20000, country: 'PL', currency: 'PLN' });
+    // Istniejący numer zjada 250 zł/mies. — ponad limit 200 zł.
+    const now = new Date().toISOString();
+    await db
+      .prepare(
+        `INSERT INTO phone_numbers (id, organization_id, provider, number, role, person_id, status, monthly_minor, currency, sip_id, period_end, provider_json, created_at, updated_at)
+         VALUES (?, 'org-cf30-budzet', 'zadarma', '48220000001', 'user_did', 'osoba-droga', 'active', 25000, 'PLN', NULL, NULL, '{}', ?, ?)`,
+      )
+      .bind(crypto.randomUUID(), now, now)
+      .run();
+    const parked = await requestNumberOrder(env, 'org-cf30-budzet', { kind: 'order', role: 'user_did', personId: 'osoba-nowa', estMonthlyMinor: 100, actorId: 'test-cf30' });
+    expect(parked.outcome).toBe('pending_approval');
+    // Kontrola: organizacja bez wydatków i w limicie — kolejka.
+    const key2: ApiKeyContext = { keyId: 'key-cf30-budget2', organizationId: 'org-cf30-budzet-ok', scopes: [], keyName: 'cf30', applicationId: null };
+    await updateTelephonySettings(db, key2, { auto_provision_users: true, require_approval: false, monthly_budget_minor: 20000, country: 'PL', currency: 'PLN' });
+    const queued = await requestNumberOrder(env, 'org-cf30-budzet-ok', { kind: 'order', role: 'user_did', personId: 'osoba-nowa', estMonthlyMinor: 1500, actorId: 'test-cf30' });
+    expect(queued.outcome).toBe('queued');
   }, 60_000);
 });
 
@@ -8576,6 +8850,9 @@ describe('CORE CF-22 (FINALNE UI v2: rejestr LUMEN X, AppLink na żywo, WOW, try
     expect(reg.status).toBe(201);
     const ecoToken = String(reg.body['session_token']);
     const orgId = (reg.body['account'] as { organization_id: string }).organization_id;
+    // CF-30: AppLink działa na pełnym koncie — konto z rejestracji
+    // jest wstępne, więc najpierw aktywacja (droga webhooka).
+    await activateFullRegistration({ DB: db } as unknown as Env, orgId, 'cs_test_cf22_applink');
 
     const links = await api('/v1/applink/links', ecoToken);
     expect(links.status).toBe(200);
