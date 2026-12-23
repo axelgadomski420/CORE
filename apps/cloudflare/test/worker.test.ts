@@ -7685,7 +7685,7 @@ describe('CORE CF-20 (single-cron DREAMS + ULTRA shell)', () => {
     expect(html).toContain('RODO i prawo');
     expect(html).toContain('id="legalDoc"');
     expect(html).toContain('id="btnConsentSave"');
-    expect(html).toContain('axelgadomski@gmail.com');
+    expect(html).toContain('axui@axui.pl');
     expect(appJs).toContain('function showLegalDoc(');
     const legalJs = await (await worker.fetch('http://radar.local/legal.js')).text();
     expect(legalJs).toContain('Polityka prywatności');

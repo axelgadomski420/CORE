@@ -1736,13 +1736,15 @@ $('dockStop').addEventListener('click', function () {
 });
 // ------------------------------------------------------------ UI_SYSTEM v1.0: theme + the one thing of the day
 // Variants are obligatory (UI_SYSTEM §3): dark, light,
-// high-contrast (body.hc) and forced-colors (CSS). The theme
-// defaults to the system preference on first run and remembers
-// the owner's choice afterwards.
+// high-contrast (body.hc) and forced-colors (CSS). On first run
+// (no saved choice) the theme defaults to the LIGHT variant of
+// Wygląd 3 — like the rest of the AXUI family (owner decision
+// 2026-12-23 00:56) — regardless of the system preference; a
+// saved owner choice always wins afterwards.
 function applyTheme() {
-  var t = 'dark';
+  var t = 'light';
   try {
-    t = localStorage.getItem('core_theme') || (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark');
+    t = localStorage.getItem('core_theme') || 'light';
   } catch (e) { /* storage unavailable */ }
   document.documentElement.dataset.theme = t;
   if ($('themeSel')) $('themeSel').value = t;
@@ -1973,7 +1975,7 @@ if ($('btnVoiceEnroll')) $('btnVoiceEnroll').addEventListener('click', function 
 function showLegalDoc(name) {
   var docs = window.LEGAL_DOCS || {};
   document.querySelectorAll('#legalTabs .chip').forEach(function (b) { b.classList.toggle('on', b.getAttribute('data-doc') === name); });
-  $('legalDoc').innerHTML = docs[name] || '<p class="meta">Dokument chwilowo niedostępny — odśwież stronę. Administrator: Axel Gadomski, kontakt: axelgadomski@gmail.com.</p>';
+  $('legalDoc').innerHTML = docs[name] || '<p class="meta">Dokument chwilowo niedostępny — odśwież stronę. Administrator: Axel Gadomski, kontakt: axui@axui.pl.</p>';
   $('legalDoc').scrollTop = 0;
 }
 document.querySelectorAll('#legalTabs .chip').forEach(function (b) {

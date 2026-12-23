@@ -143,7 +143,8 @@ def gh_push(delta, message):
 # 0040 zastosowana przy shipie 0.51, 0041 przy shipie 0.52 — nie aplikować ponownie.
 # Ship 0.53.0-glowa-gpt-oss: brak nowych migracji (sama zmiana routingu głowy).
 # Ship 0.54.0-dokumenty: migracja 0042 (tabela generated_documents).
-MIGRATIONS_TO_APPLY = ["0042_generated_documents.sql"]
+# Ship 0.55.0-jasny-start: brak nowych migracji (sama zmiana domyślności motywu w app.js).
+MIGRATIONS_TO_APPLY = []
 
 
 def apply_migrations():

@@ -1,0 +1,58 @@
+CORE 0.55.0-jasny-start — CORE STARTUJE DOMYŚLNIE W JASNYM WARIANCIE WYGLĄDU 3, JAK RESZTA RODZINY AXUI
+
+Decyzja właściciela z czatu głównego, 2026-12-23 00:56 (wybór z opcji:
+„CORE też domyślnie jasny, jak reszta rodziny"). Kontekst: weryfikacja
+Wyglądu 3 jako motywu głównego (2026-12-23 ok. 00:29) potwierdziła, że
+we wszystkich aplikacjach rodziny Wygląd 3 „Meta Muse Apple" jest
+domyślnym pierwszym malowaniem, ale w samym CORE oś jasny/ciemny przy
+braku zapisanej preferencji użytkownika brała ustawienie systemowe,
+a przy jego braku — wariant CIEMNY. Świeży użytkownik bez jasnego
+motywu systemowego lądował więc w Wyglądzie 3 ciemnym, podczas gdy
+reszta rodziny startuje od jasnego. Ten przyrost usuwa wyjątek.
+
+Zakres (świadomie wąski — tylko domyślność, nic więcej):
+- public/app.js, funkcja applyTheme(): brak zapisanej preferencji
+  (localStorage 'core_theme') oznacza teraz zawsze 'light', niezależnie
+  od prefers-color-scheme. Wcześniej: dopasowanie do systemu, a przy
+  jego braku 'dark'. Komentarz przy funkcji aktualizuje opis zasady
+  i powołuje decyzję właściciela z datą.
+- Zapisany wybór użytkownika nadal wygrywa w całości: applyTheme()
+  najpierw czyta 'core_theme' z localStorage, więc właściciel i każdy
+  użytkownik z zapisanym 'dark' albo 'light' widzą dokładnie to, co
+  wybrali. Niczego nie kasujemy: wariant ciemny, przełącznik motywu
+  (themeSel: Ciemny/Jasny) i rodzina motywu (domyślnie wyglad-3) są
+  bez zmian. Bez migracji, bez zmian API, bez zmian sekretów.
+- src/public-assets.ts przeregenerowane skryptem build-public.mjs
+  (public/ jest źródłem prawdy; Worker serwuje app.js z osadzonej
+  kopii PUBLIC_APP_JS — zweryfikowano, że nowa domyślność występuje
+  w osadzonej kopii dokładnie raz, a stara formuła z dopasowaniem
+  do systemu nie występuje nigdzie).
+- APP_VERSION w wrangler.toml: 0.54.0-dokumenty -> 0.55.0-jasny-start.
+- scripts/ship_core_cf.py: MIGRATIONS_TO_APPLY wyczyszczone do []
+  (0042 poszła przy shipie 0.54.0; ten ship nie niesie migracji).
+
+Weryfikacja przy budowie:
+- node --check public/app.js: czysty.
+- typecheck (tsc --noEmit): czysty.
+- theme.test.ts: 14/14. worker.test.ts samodzielnie: 260/260.
+- Pełna suita w przebiegu budowania: 591/594 — 3 porażki wyłącznie
+  w testach pul LLM pliku worker.test.ts (procenty zużycia puli
+  liczone od „dziś"), w przebiegu, który wystartował 23:59:18 UTC
+  i przeszedł przez granicę doby UTC; ten sam plik uruchomiony
+  samodzielnie po północy przechodzi 260/260, a porażki nie mają
+  żadnego związku ze zmianą motywu (app.js nie dotyka pul ani API).
+  Ship powtarza pełną suitę w swoim kroku testów.
+
+Uwaga o delcie shipu (uczciwie, dla porządku przyrostów): drzewo
+robocze zawierało w chwili shipu niezacommitowane linie równoległego
+przyrostu kontaktowego właściciela (axui@axui.pl jako publiczny
+kontakt w zakładce prawnej: public/app.js, public/index.html,
+public/legal.js, test/worker.test.ts) — delta liczona od stanu
+poprzedniego shipu objęła je tym samym pushem, a bundle produkcyjny
+niesie obie zmiany. Treść tych linii to wyłącznie podmiana adresu
+kontaktowego z prywatnego Gmaila na axui@axui.pl, zgodnie z korektą
+właściciela z 2026-12-23 00:49 („tylko 1 mail").
+
+Ship drogą bez kart (DEPLOY-BEZ-KART): jeden proces
+ship_core_cf.py, bezpośrednie API Cloudflare i GitHub przez
+zastępniki z sejfu, zero wywołań konektorów, zero kart.
