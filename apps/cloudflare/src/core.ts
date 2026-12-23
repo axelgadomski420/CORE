@@ -8,7 +8,8 @@ import { getActiveTestPlan, assertTestQueryBudget } from './testplan.js';
 import { assembleContextPack } from './context.js';
 import type { ChatToolCall, ChatToolDef } from './egress.js';
 import { applyFieldMapping, parseIcsEvents, shapeFirecrawlScrapeResult, shapeTavilySearchResult } from './presets.js';
-import { dispatchToolCall, listTools, resolveTool, syncIntegrationTools, type ToolRegistryRow } from './tool-registry.js';
+import { BUILTIN_TOOL_DEFINITIONS, dispatchToolCall, listTools, resolveTool, syncIntegrationTools, type ToolRegistryRow } from './tool-registry.js';
+import { CLOUDFLARE_WORKER_DEPLOY_TOOL, CLOUDFLARE_WORKERS_LIST_TOOL, getCloudflareDeployState, isDeployPlaneOwner, requestCloudflareWorkerDeploy } from './cloudflare-deploy.js';
 import { recordCapabilityGap, shapeFromArgs } from './capability-gaps.js';
 import type { BrainApplicationRow } from './people.js';
 
@@ -1064,7 +1065,7 @@ export const CORE_INTERNAL_TOOL_STATUS = 'core_account_status';
  * (its own + '*'), plus the internal status tool. Unconfigured or
  * disabled integrations are never offered — the model cannot ask
  * for what cannot run. */
-export async function buildCoreTools(db: D1Database, organizationId: string, applicationId: string): Promise<ChatToolDef[]> {
+export async function buildCoreTools(db: D1Database, organizationId: string, applicationId: string, adminEmail?: string): Promise<ChatToolDef[]> {
   const { results } = await db
     .prepare("SELECT * FROM core_integrations WHERE organization_id = ? AND status = 'active' ORDER BY tool_name ASC")
     .bind(organizationId)
@@ -1101,6 +1102,28 @@ export async function buildCoreTools(db: D1Database, organizationId: string, app
     }
   } catch (e) {
     console.error('tool registry offer sync failed:', e instanceof Error ? e.message : String(e));
+  }
+  // CF-34: narzędzia płaszczyzny deployu Cloudflare (tryb
+  // „CORE decyduje — Muse wykonuje") są narzędziami
+  // WEWNĘTRZNYMI rejestru, ale — inaczej niż status konta —
+  // niosą skutki w świecie (parkowanie deployu za bramką
+  // akceptacji), więc model dostaje je BEZ znacznika internal:
+  // tura, która ich używa, nie jest klasą lekką. Płaszczyzna
+  // jest narzędziem OPERATORA ekosystemu: ofertę dostaje
+  // wyłącznie organizacja z kontem ekosystemu o roli 'owner'
+  // (isDeployPlaneOwner) — pozostałe organizacje zachowują
+  // ofertę sprzed CF-34 (sam status wewnętrzny), więc reguły
+  // klasy lekkiej są dla nich nietknięte, a handlery deployu
+  // i tak odmawiają im wykonania (owner_only). Definicje
+  // pochodzą wprost z BUILTIN_TOOL_DEFINITIONS, żeby oferta
+  // dla modelu i kontrakt rejestru były jednym źródłem.
+  if (await isDeployPlaneOwner(db, organizationId, adminEmail)) {
+    for (const def of BUILTIN_TOOL_DEFINITIONS) {
+      if (def.name !== CLOUDFLARE_WORKERS_LIST_TOOL && def.name !== CLOUDFLARE_WORKER_DEPLOY_TOOL) continue;
+      if (seen.has(def.name)) continue;
+      seen.add(def.name);
+      tools.push({ name: def.name, description: def.description, parameters: def.inputSchema });
+    }
   }
   tools.push({
     name: CORE_INTERNAL_TOOL_STATUS,
@@ -1202,10 +1225,21 @@ export async function executeCoreToolCall(
       sessionId: input.sessionId,
     },
     {
-      internal: async (name) => {
+      internal: async (name, args) => {
         if (name === CORE_INTERNAL_TOOL_STATUS) {
           const balance = await getCoreBalance(db, input.organizationId);
           return { content: JSON.stringify({ tool: CORE_INTERNAL_TOOL_STATUS, balance }), status: 'completed' };
+        }
+        if (name === CLOUDFLARE_WORKERS_LIST_TOOL) {
+          return getCloudflareDeployState(env, { organizationId: input.organizationId });
+        }
+        if (name === CLOUDFLARE_WORKER_DEPLOY_TOOL) {
+          return requestCloudflareWorkerDeploy(env, {
+            organizationId: input.organizationId,
+            actorId: input.actorId,
+            sessionId: input.sessionId,
+            args,
+          });
         }
         return { content: `Tool '${name}' is an internal tool with no handler in this build; it was not executed.`, status: 'not_registered' };
       },
@@ -1566,7 +1600,7 @@ export async function runCoreTurnD1(
   // CF-12: offer the organization's tools to the model (unless the
   // caller already drove an explicit tool call this turn — the
   // CF-11 path — in which case the turn stays explicit).
-  const tools = input.toolCall ? [] : await buildCoreTools(db, session.organization_id, input.app.id);
+  const tools = input.toolCall ? [] : await buildCoreTools(db, session.organization_id, input.app.id, env.ADMIN_EMAIL);
   const result = await runChatTurn(env, {
     organizationId: session.organization_id,
     sessionId: session.id,

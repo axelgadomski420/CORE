@@ -173,7 +173,14 @@ def gh_push(delta, message):
 # migracja 0047 (ecosystem_accounts.role + ecosystem_sessions.
 # admin_unlocked_at). Bindingi bez zmian — EXTRA_PLAIN_BINDINGS
 # zostają jak przy 0.62 (id ceny to nie sekret).
-MIGRATIONS_TO_APPLY = []
+# Ship 0.65.0-cf-deploy (CF-34): tabela paczek deployu
+# Cloudflare dla trybu „CORE decyduje — Muse wykonuje"
+# (migracja 0048; narzędzie parkuje paczkę, właściciel
+# akceptuje, wykonuje środowisko Muse — Worker bez tokenu)
+# + migracja 0049: kind 'cloudflare_deploy' w CHECK tabeli
+# pending_approvals (przebudowa wzorcem 0015/0027).
+MIGRATIONS_TO_APPLY = ['0048_cloudflare_deploy_packages.sql',
+                       '0049_pending_approvals_cloudflare_deploy_kind.sql']
 
 # Dodatkowe bindingi plain_text dokładane przy deployu tego shipa
 # (id ceny to nie sekret — wzorzec STRIPE_PRICE_* z panelu właściciela).

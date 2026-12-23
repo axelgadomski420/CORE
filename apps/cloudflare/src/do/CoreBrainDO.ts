@@ -270,7 +270,7 @@ export class CoreBrainDO extends DurableObject<Env> {
     // tools are offered unless this turn already ran an explicit
     // tool call (the CF-11 path). Tool results persist into both
     // histories (DO log + D1 mirror) as tool turns.
-    const tools = toolCall ? [] : await buildCoreTools(db, meta.organization_id, meta.application_id);
+    const tools = toolCall ? [] : await buildCoreTools(db, meta.organization_id, meta.application_id, this.env.ADMIN_EMAIL);
     const result = await runChatTurn(this.env, {
       organizationId: meta.organization_id,
       sessionId: meta.session_id,

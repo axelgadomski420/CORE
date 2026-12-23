@@ -3,6 +3,7 @@ import { appendAudit, nowIso } from './db.js';
 import { emitCoreEvent, executeToolCallNow, loadIntegration, type CoreToolCallRow } from './core.js';
 import { decideApproval, loadMission, loadSteps, rejectPlannedMission } from './missions.js';
 import { executeNumberOrder, rejectNumberOrder } from './numbers.js';
+import { DEPLOY_EXECUTION_MODE, discardCloudflareWorkerDeploy, markCloudflareDeployApproved } from './cloudflare-deploy.js';
 import { startPlannedMission } from './strategies.js';
 import { selectExecutor } from './executor.js';
 import type { Env } from './providers.js';
@@ -31,7 +32,7 @@ import type { Env } from './providers.js';
 
 export interface PendingApprovalDto {
   id: string;
-  kind: 'integration_call' | 'mission_step' | 'number_order' | 'mission_plan';
+  kind: 'integration_call' | 'mission_step' | 'number_order' | 'mission_plan' | 'cloudflare_deploy';
   title: string;
   detail: Record<string, unknown>;
   status: string;
@@ -90,7 +91,7 @@ export async function listPendingApprovals(db: D1Database, organizationId: strin
     const detail = JSON.parse(row.detail_json) as Record<string, unknown>;
     items.push({
       id: row.id,
-      kind: row.kind === 'number_order' ? 'number_order' : row.kind === 'mission_plan' ? 'mission_plan' : 'integration_call',
+      kind: row.kind === 'number_order' ? 'number_order' : row.kind === 'mission_plan' ? 'mission_plan' : row.kind === 'cloudflare_deploy' ? 'cloudflare_deploy' : 'integration_call',
       title: row.title,
       detail,
       status: row.status,
@@ -177,6 +178,11 @@ export async function resolveApproval(
         const detail = JSON.parse(row.detail_json) as Record<string, unknown>;
         if (typeof detail['mission_id'] === 'string') await rejectPlannedMission(env, detail['mission_id']);
       }
+      if (row.kind === 'cloudflare_deploy') {
+        // CF-34: a rejected deploy NEVER executes — the parked
+        // package is discarded and its script text wiped.
+        await discardCloudflareWorkerDeploy(db, row.id);
+      }
       await appendAudit(db, {
         organizationId: key.organizationId,
         actorType: 'api_key',
@@ -249,6 +255,34 @@ export async function resolveApproval(
         .run();
       const updated = await db.prepare('SELECT * FROM pending_approvals WHERE id = ?').bind(row.id).first<PendingApprovalRow>();
       return { ...pendingApprovalDto(updated!), executed: started.started, execution };
+    }
+    if (row.kind === 'cloudflare_deploy') {
+      // CF-34, mode "CORE decyduje — Muse wykonuje" (CORE
+      // decides — Muse executes): the owner's approval does
+      // NOT deploy anything inside the Worker, because CORE
+      // holds no Cloudflare token (the owner's vault is
+      // one-way; owner correction 2026-12-23). Approval marks
+      // the parked package 'approved' and hands it to Muse's
+      // environment, which performs the deploy with the
+      // owner's vault credentials and writes the outcome back
+      // (scripts/execute_approved_deploys.py). The resolution
+      // therefore reports executed: false — the deploy is
+      // queued for the executor, not done.
+      const handed = await markCloudflareDeployApproved(db, { organizationId: key.organizationId, approvalId: row.id });
+      const execution: Record<string, unknown> = {
+        mode: DEPLOY_EXECUTION_MODE,
+        stage: handed.handed_off ? 'awaiting_execution' : 'handoff_failed',
+        executor: 'scripts/execute_approved_deploys.py',
+        script_name: handed.script_name,
+        ...(handed.error_code ? { error_code: handed.error_code } : {}),
+      };
+      const finalStatus: 'executed' | 'failed' | 'approved' = handed.handed_off ? 'approved' : 'failed';
+      await db
+        .prepare('UPDATE pending_approvals SET status = ?, execution_json = ?, updated_at = ? WHERE id = ?')
+        .bind(finalStatus, JSON.stringify(execution), nowIso(), row.id)
+        .run();
+      const updated = await db.prepare('SELECT * FROM pending_approvals WHERE id = ?').bind(row.id).first<PendingApprovalRow>();
+      return { ...pendingApprovalDto(updated!), executed: false, execution };
     }
     if (!row.tool_call_id || !row.integration_id) {
       throw new HttpError(500, 'internal_error', 'pending approval row is missing its tool call reference');
