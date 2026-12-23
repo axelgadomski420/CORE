@@ -31,6 +31,7 @@ const BINARY_FILES = [
   ['apple-touch-icon.png', 'PUBLIC_APPLE_TOUCH_ICON_PNG_B64'],
   ['icon-192.png', 'PUBLIC_ICON_192_PNG_B64'],
   ['icon-512.png', 'PUBLIC_ICON_512_PNG_B64'],
+  ['og.png', 'PUBLIC_OG_PNG_B64'],
 ];
 
 const parts = [

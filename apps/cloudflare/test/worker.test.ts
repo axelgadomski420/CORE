@@ -4864,7 +4864,7 @@ describe('CORE CF-11 (talking assistant in the CF edition)', () => {
     const home = await worker.fetch('http://radar.local/');
     expect(home.status).toBe(200);
     const html = await home.text();
-    expect(html).toContain('<title>CORE</title>');
+    expect(html).toContain('<title>CORE — mózg ekosystemu AXUI</title>');
     expect(html).toContain('btnBarge');
     expect(html).toContain('Rozmowa');
     // CF-9: the cockpit logic moved from the embedded shell to the

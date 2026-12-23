@@ -1,0 +1,22 @@
+CORE 0.57.0-seo — SEO techniczne: meta, Open Graph, Twitter Card, JSON-LD, robots.txt i sitemap.xml
+
+Przyrost SEO technicznego ekosystemu AXUI (jeden przyrost dla wszystkich
+powierzchni, droga bez kart), część dotycząca CORE:
+
+- public/index.html: tytuł „CORE — mózg ekosystemu AXUI" (wcześniej samo
+  „CORE"), meta description po polsku, canonical, komplet Open Graph
+  i Twitter Card (summary_large_image) z grafiką znaku AX w kolorze
+  podmiotu indygo #3d348b (public/og.png, 1200x628, geometria znaku
+  wariantu B bez zmian) oraz JSON-LD SoftwareApplication z wydawcą AXUI,
+  jedynym publicznym kontaktem axui@axui.pl i prawdziwą ceną abonamentu
+  99 zł/mies. (test 15 zł/30 dni).
+- Nowe trasy w Workerze: /og.png (PUBLIC_OG_PNG_B64 dopisany do
+  generatora build-public.mjs), /robots.txt (Allow: / + Sitemap)
+  i /sitemap.xml (strona główna i /applink — realne trasy publiczne).
+- Favicon znaku AX zweryfikowany bez zmian (przyrost 0.56.0-znak-axui).
+- Test worker.test.ts: asercja tytułu strony głównej zaktualizowana
+  do nowego tytułu (wcześniej przypinała samo „CORE").
+- Wersja: APP_VERSION 0.57.0-seo w wrangler.toml.
+
+Weryfikacja: testy i typecheck w biegu shipa, po deployu kontrola
+serwowanej wersji na żywo (meta/og/ld+json/robots/sitemap/og.png).

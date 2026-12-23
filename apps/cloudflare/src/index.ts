@@ -178,6 +178,7 @@ import {
   PUBLIC_ICON_512_PNG_B64,
   PUBLIC_ICON_SVG,
   PUBLIC_INDEX_HTML,
+  PUBLIC_OG_PNG_B64,
   PUBLIC_LEGAL_JS,
   PUBLIC_MANIFEST_JSON,
   PUBLIC_STYLE_CSS,
@@ -474,6 +475,24 @@ async function handleFetch(req: Request, env: Env, ctx?: ExecutionContext): Prom
       const bytes = new Uint8Array(bin.length);
       for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
       return new Response(bytes, { headers: { 'content-type': 'image/png', 'cache-control': 'public, max-age=86400' } });
+    }
+    // SEO techniczne (0.57.0-seo): grafika Open Graph, robots i sitemap.
+    if (method === 'GET' && path === '/og.png') {
+      const bin = atob(PUBLIC_OG_PNG_B64);
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      return new Response(bytes, { headers: { 'content-type': 'image/png', 'cache-control': 'public, max-age=86400' } });
+    }
+    if (method === 'GET' && path === '/robots.txt') {
+      return new Response('User-agent: *\nAllow: /\n\nSitemap: https://core.axui.pl/sitemap.xml\n', {
+        headers: { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'public, max-age=3600' },
+      });
+    }
+    if (method === 'GET' && path === '/sitemap.xml') {
+      return new Response(
+        '<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n  <url>\n    <loc>https://core.axui.pl/</loc>\n  </url>\n  <url>\n    <loc>https://core.axui.pl/applink</loc>\n  </url>\n</urlset>\n',
+        { headers: { 'content-type': 'application/xml; charset=utf-8', 'cache-control': 'public, max-age=3600' } },
+      );
     }
     // CF-22: the ecosystem's public front door (AppLink landing,
     // docs/ECOSYSTEM_IDENTITY.md §7). Server-rendered from
