@@ -113,6 +113,44 @@ export async function loadMailAddress(db: D1Database, accountId: string): Promis
   return row?.address ?? null;
 }
 
+// ------------------------------------------------------------ CF-32: zawieszenie adresu
+//
+// Pełna rejestracja jest ABONAMENTEM (0.62.0): gdy subskrypcja
+// Stripe się kończy, konto wraca do etapu 'free', a adres
+// @axui.pl zostaje ZAWIESZONY — wiersz zostaje w rejestrze
+// (nikt inny go nie przejmie), a po wznowieniu abonamentu ten
+// sam adres wraca do działania. UWAGA (granica uczciwości):
+// fizyczne trasowanie poczty @axui.pl robi Worker lumen —
+// zawieszenie w rejestrze CORE nie odcina dostarczania poczty
+// w lumen; twarda blokada poczty to osobny przyrost w lumen.
+
+/** Pełny wiersz adresu konta: adres + znacznik zawieszenia. */
+export async function loadMailAddressRow(
+  db: D1Database,
+  accountId: string,
+): Promise<{ address: string; suspended_at: string | null } | null> {
+  return db
+    .prepare('SELECT address, suspended_at FROM ecosystem_mail_addresses WHERE account_id = ?')
+    .bind(accountId)
+    .first<{ address: string; suspended_at: string | null }>();
+}
+
+/** Zawieszenie adresu konta (koniec abonamentu pełnej rejestracji). */
+export async function suspendMailAddress(db: D1Database, accountId: string, atIso: string): Promise<void> {
+  await db
+    .prepare('UPDATE ecosystem_mail_addresses SET suspended_at = ? WHERE account_id = ?')
+    .bind(atIso, accountId)
+    .run();
+}
+
+/** Zdjęcie zawieszenia adresu (wznowienie / aktywacja abonamentu). */
+export async function resumeMailAddress(db: D1Database, accountId: string): Promise<void> {
+  await db
+    .prepare('UPDATE ecosystem_mail_addresses SET suspended_at = NULL WHERE account_id = ?')
+    .bind(accountId)
+    .run();
+}
+
 // ------------------------------------------------------------ CF-30: przydział odporny na wyścigi
 //
 // Lekcja z przyrostu 0.58 (ostrzeżenie czatu głównego 2026-12-23

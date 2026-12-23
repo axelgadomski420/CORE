@@ -94,7 +94,7 @@
   <!-- ============================================ Rejestracja ekosystemu (CF-21) -->
   <section class="view" id="view-register">
     <h2 class="view-title">Załóż konto ekosystemu</h2>
-    <p class="day-thing">Te dane podajesz raz — dla CORE, SALDO, HALO, LENS i LEGAL naraz. Rejestracja jest <b>darmowa</b>: od razu dostajesz swój numer ID i samouczek. Pełne konto (adres @axui.pl i dostęp do aplikacji) włączysz po samouczku jednym krokiem za 15 zł — jednorazowo, bez subskrypcji i bez pośpiechu.</p>
+    <p class="day-thing">Te dane podajesz raz — dla CORE, SALDO, HALO, LENS i LEGAL naraz. Rejestracja jest <b>darmowa</b>: od razu dostajesz swój numer ID i samouczek. Pełne konto (adres @axui.pl i dostęp do aplikacji) włączysz po samouczku jednym krokiem — to abonament 15 zł miesięcznie, który możesz zakończyć, kiedy chcesz, bez pośpiechu.</p>
     <!-- CF-30: kreator w trzech krokach; linia postępu rysuje się
          jak sygnatura (ten sam język ruchu co strona znaku AXUI).
          Kroki można cofać i wracać — żaden krok niczego nie wysyła,
@@ -157,7 +157,7 @@
       <input id="regPhone" class="grow" type="tel" autocomplete="tel" placeholder="np. +48 600 000 000">
       <label>Hasło (co najmniej 10 znaków)</label>
       <input id="regPassword" class="grow" type="password" autocomplete="new-password" placeholder="hasło do konta ekosystemu">
-      <p class="meta" style="margin-top:10px">Szybciej przez konto Google albo Apple — <b>jeszcze niedostępne</b> (status: unconfigured; przyciski pojawią się, gdy podłączymy logowanie OAuth — na razie konto zakładasz e-mailem, bez udawania).</p>
+      <p class="meta" style="margin-top:10px">Szybciej przez konto Google albo Apple — <b>jeszcze niedostępne</b> (przyciski pojawią się, gdy podłączymy logowanie OAuth — na razie konto zakładasz e-mailem, bez udawania).</p>
     </div>
     </div>
     <div class="reg-step" data-regstep="3" hidden>
@@ -208,8 +208,8 @@
     </div>
     <div class="card" id="profilePrelimBox" hidden>
       <b>Konto wstępne (darmowe)</b>
-      <p>Masz numer ID, samouczek i wprowadzenie. Aplikacje ekosystemu, adres @axui.pl i pełny profil odblokowuje pełna rejestracja — jeden krok za 15 zł, kiedy będziesz gotowy. Bez terminu i bez presji: konto wstępne nie wygasa.</p>
-      <div class="row"><button class="act" id="btnProfileTutorial">Samouczek</button><button class="act" id="btnProfileOffer">Pełna rejestracja — 15 zł</button></div>
+      <p>Masz numer ID, samouczek i wprowadzenie. Aplikacje ekosystemu, adres @axui.pl i pełny profil odblokowuje pełna rejestracja — abonament 15 zł miesięcznie, kiedy będziesz gotowy. Bez terminu i bez presji: konto wstępne nie wygasa.</p>
+      <div class="row"><button class="act" id="btnProfileTutorial">Samouczek</button><button class="act" id="btnProfileOffer">Pełna rejestracja — 15 zł/mies.</button></div>
     </div>
     <div class="card" id="profilePublicBox">
       <b>Warstwa publiczna</b>
@@ -257,8 +257,8 @@
     </div>
     <div class="card offer-price">
       <div class="offer-amount">15 zł</div>
-      <p class="meta">Jednorazowo. Bez subskrypcji, bez automatycznych odnowień i bez „okresu próbnego", który sam zamienia się w płatny. Płatność kartą przez Stripe — pełne konto włącza się samo po potwierdzeniu płatności.</p>
-      <div class="row"><button class="act big" id="btnOfferBuy">Wykup pełną rejestrację za 15 zł</button></div>
+      <p class="meta">miesięcznie — abonament. Odnawia się co miesiąc przez Stripe i możesz go zakończyć, kiedy chcesz: z końcem opłaconego okresu konto wraca do etapu darmowego, a numer ID i Twoje dane zostają (adres @axui.pl czeka zawieszony na powrót). Bez „okresu próbnego", który sam zamienia się w płatny. Płatność kartą przez Stripe — pełne konto włącza się samo po potwierdzeniu płatności.</p>
+      <div class="row"><button class="act big" id="btnOfferBuy">Włącz pełną rejestrację — 15 zł miesięcznie</button></div>
       <p class="meta" id="offerMsg"></p>
       <button class="ghost" id="btnOfferLater">Zostaję przy darmowym koncie wstępnym</button>
     </div>
@@ -511,7 +511,7 @@
     <h2 class="view-title">Potwierdzenia</h2>
     <div class="card">
       <div class="row"><b>Akcje wymagające potwierdzenia</b><button class="ghost" id="btnApprRefresh">Odśwież</button></div>
-      <p class="meta">Zatwierdzenie wywołania integracji wykonuje je dopiero po Twojej decyzji; kroki misji przechodzą bramkę GUARDIAN (CF-7). Odrzucenie niczego nie wykonuje.</p>
+      <p class="meta">Zatwierdzenie wywołania integracji wykonuje je dopiero po Twojej decyzji; kroki misji przechodzą bramkę strażnika GUARDIAN. Odrzucenie niczego nie wykonuje.</p>
       <p class="meta"><b>Numer telefonu — jak działać:</b> 1) wybierasz numer (przy zakupie testu albo w Panelu admina), 2) zatwierdzasz zakup tutaj — to wydatek, więc zawsze czeka na Twoje „Zatwierdź" i mieści się w budżecie, 3) numer działa: rozmowy prowadzi CORE, a minuty biorą się z pul agenta odnawianych co miesiąc (zużycie: Licznik). Pełen mini poradnik: Pomoc → „Numer telefonu — jak działać".</p>
       <div id="apprList" class="meta">—</div>
       <div class="seal lumen-seal" id="apprSeal" hidden></div>
@@ -539,7 +539,7 @@
         <button class="act" id="btnBuy">Dokup agenta (+99 zł brutto, +60 stacj. +60 kom.)</button>
       </div>
       <div class="meta"><b>Pule minut agentów odnawiają się co miesiąc</b> — zużycie liczy się od 1. dnia bieżącego miesiąca; niewykorzystane minuty nie przechodzą na kolejny miesiąc.</div>
-      <div class="meta" id="buyNote">Płatność: payment_unconfigured — aktywacja manualna, bez udawania płatności.</div>
+      <div class="meta" id="buyNote">Płatność: karta przez Stripe — aktywacja po potwierdzeniu płatności.</div>
       <div id="agentsList"></div>
     </div>
     <div class="card">
@@ -547,7 +547,7 @@
         <div><b>Pakiet dodatkowy</b>: maks. 300 minut za 49 zł brutto — 200 komórkowych + 100 domowych/stacjonarnych. Zużywany po pulach agentów. Pakiet jest jednorazowy: jego minuty <b>nie odnawiają się</b> co miesiąc — zostają do zużycia.</div>
         <button class="act" id="btnBuyPack">Dokup pakiet (+49 zł brutto)</button>
       </div>
-      <div class="meta" id="packNote">Płatność: payment_unconfigured — aktywacja manualna, bez udawania płatności.</div>
+      <div class="meta" id="packNote">Płatność: karta przez Stripe — aktywacja po potwierdzeniu płatności.</div>
       <div id="packsList"></div>
     </div>
     <div class="card">
@@ -556,7 +556,7 @@
         <button class="act" id="btnBuyTest">Kup test (15 zł brutto)</button>
       </div>
       <label class="inline"><input type="checkbox" id="testLearnConsent"> Zgadzam się, aby CORE uczył się na rozmowach z tego konta (nauka i pamięć błędów — tak CORE staje się lepszy). Zgoda jest osobna i dobrowolna: bez niej test działa tak samo, tylko CORE nie uczy się na tym koncie.</label>
-      <div class="meta" id="testNote">Test nie jest darmowy także dlatego, że CORE uczy się na rozmowach — stąd osobna zgoda powyżej. Płatność: payment_unconfigured — aktywacja manualna, bez udawania płatności.</div>
+      <div class="meta" id="testNote">Test nie jest darmowy także dlatego, że CORE uczy się na rozmowach — stąd osobna zgoda powyżej. Płatność: karta przez Stripe — aktywacja po potwierdzeniu płatności.</div>
       <div id="testStatus" class="meta">—</div>
       <div class="row" id="testTopupRow" hidden>
         <div><b>Doładowanie numeru</b>: +7 dni testu i numeru za 5 zł brutto. Pełny miesiąc numeru to osobne zamówienie w workflow numerów — 5 zł go nie pokrywa i aplikacja tego nie obiecuje.</div>
@@ -571,7 +571,7 @@
     <h2 class="view-title">Integracje</h2>
     <div class="card">
       <div class="row"><b>Gotowe szablony integracji</b><button class="ghost" id="btnPresetRefresh">Odśwież</button></div>
-      <p class="meta">Aktywacja jednym dotknięciem: aplikacja sama wpisuje to, co wie — na przykład nazwę potrzebnego sekretu. Adres usługi dopisujesz tylko dla szablonów, które wskazują na Twoje narzędzia (np. własny kalendarz). Bez adresu szablon ma status <b>unconfigured</b>: istnieje i jest widoczny, ale niczego nie udaje i nie da się go wywołać.</p>
+      <p class="meta">Aktywacja jednym dotknięciem: aplikacja sama wpisuje to, co wie — na przykład nazwę potrzebnego sekretu. Adres usługi dopisujesz tylko dla szablonów, które wskazują na Twoje narzędzia (np. własny kalendarz). Bez adresu szablon jest <b>nieaktywny</b>: istnieje i jest widoczny, ale niczego nie udaje i nie da się go wywołać.</p>
       <div id="presetList" class="meta">—</div>
     </div>
     <div class="card">
@@ -582,14 +582,14 @@
     <div class="card">
       <b>Dodaj integrację / webhook</b>
       <label>Nazwa narzędzia (tool_name)</label><input id="fTool" class="grow" placeholder="np. crm_create_lead">
-      <label>Klucz aplikacji (app_key)</label><input id="fAppKey" class="grow" value="*" placeholder="* albo identyfikator aplikacji">
+      <label>Klucz aplikacji</label><input id="fAppKey" class="grow" value="*" placeholder="* albo identyfikator aplikacji">
       <label>Endpoint URL (https)</label><input id="fUrl" class="grow" placeholder="https://twoja-aplikacja.example/api/leads">
       <label>Metoda HTTP</label><select id="fMethod"><option>POST</option><option>GET</option><option>PUT</option><option>PATCH</option><option>DELETE</option></select>
-      <label>Fraza wypełniająca (filler_phrase — wtrącenie podczas czekania na odpowiedź)</label><input id="fFiller" class="grow" placeholder="Momencik, już sprawdzam…">
+      <label>Fraza wypełniająca (wtrącenie podczas czekania na odpowiedź)</label><input id="fFiller" class="grow" placeholder="Momencik, już sprawdzam…">
       <label>Nazwa sekretu Workera z tokenem (opcjonalnie, sama NAZWA — wartości nie przechowujemy)</label><input id="fSecret" class="grow" placeholder="np. CRM_API_TOKEN">
       <label>JSON Schema parametrów</label><textarea id="fSchema">{"type":"object","properties":{}}</textarea>
-      <label class="inline"><input type="checkbox" id="fAsync"> Wykonuj asynchronicznie przez kolejkę (async_queue_after)</label>
-      <label class="inline"><input type="checkbox" id="fApproval"> Wymaga potwierdzenia przed wykonaniem (pending_approvals)</label>
+      <label class="inline"><input type="checkbox" id="fAsync"> Wykonuj asynchronicznie przez kolejkę</label>
+      <label class="inline"><input type="checkbox" id="fApproval"> Wymaga potwierdzenia przed wykonaniem</label>
       <div class="row" style="margin-top:10px"><button class="act" id="btnIntAdd">Zapisz integrację</button><span class="meta" id="intMsg"></span></div>
     </div>
   </section>
@@ -598,15 +598,15 @@
   <section class="view" id="view-memory">
     <h2 class="view-title">Pamięć i logi</h2>
     <div class="card">
-      <div class="row"><b>Pamięć mózgu (brain_memories)</b><button class="ghost" id="btnMemRefresh">Odśwież</button></div>
+      <div class="row"><b>Pamięć mózgu</b><button class="ghost" id="btnMemRefresh">Odśwież</button></div>
       <div id="memList" class="meta">—</div>
     </div>
     <div class="card">
-      <div class="row"><b>Podsumowania sesji (core_memory)</b><button class="ghost" id="btnSumRefresh">Odśwież</button></div>
+      <div class="row"><b>Podsumowania sesji</b><button class="ghost" id="btnSumRefresh">Odśwież</button></div>
       <div id="sumList" class="meta">—</div>
     </div>
     <div class="card">
-      <div class="row"><b>Logi wywołań integracji (tool_calls)</b><button class="ghost" id="btnLogRefresh">Odśwież</button></div>
+      <div class="row"><b>Logi wywołań integracji</b><button class="ghost" id="btnLogRefresh">Odśwież</button></div>
       <div id="logList" class="meta">—</div>
     </div>
   </section>
@@ -643,7 +643,7 @@
     </div>
     <div class="card">
       <b>API Zadarma — okno do wklejenia kluczy</b>
-      <p class="meta">Klucze z panelu Zadarma (Settings → Integrations and API). Wklejone tutaj trafiają do D1 zaszyfrowane AES-GCM (klucz szyfrowania pochodzi z sekretu Workera PEOPLE_HMAC_KEY) i nigdy nie są pokazywane z powrotem — widać tylko źródło i 4 ostatnie znaki klucza. Sekrety Workera ZADARMA_API_KEY / ZADARMA_API_SECRET mają pierwszeństwo przed panelem.</p>
+      <p class="meta">Klucze z panelu Zadarma (Settings → Integrations and API). Wklejone tutaj trafiają do D1 zaszyfrowane AES-GCM (klucz szyfrowania jest ustawiony po stronie serwera) i nigdy nie są pokazywane z powrotem — widać tylko źródło i 4 ostatnie znaki klucza. Klucze ustawione w panelu Cloudflare mają pierwszeństwo przed panelem.</p>
       <div id="zadarmaCredBox" class="meta">—</div>
       <label>Klucz API (user key)</label>
       <input id="zadarmaKey" class="grow" type="text" autocomplete="off" placeholder="np. 1a2b3c…">
@@ -666,14 +666,14 @@
       <div id="llmOptimizerBox" class="meta">—</div>
     </div>
     <div class="card">
-      <b>Strategie i prognozy (CF-24)</b>
+      <b>Strategie i prognozy</b>
       <p class="meta">Warstwa strategii: CORE planuje większe misje w 2–3 wariantach (koszt i ryzyko z własnej historii wykonań), testuje nowe warianty w cieniu kontrfaktycznym i awansuje je tylko na zmierzonej wygranej oraz Twojej decyzji. Prognozy są oznaczone jako przewidywania AI — przy zbyt małej próbie mechanizm wstrzymuje się od liczby zamiast ją zmyślać. Licznik oszczędności liczy się wyłącznie z telemetrii llmOptimizer; bez danych nie ma licznika.</p>
       <div id="strategiesBox" class="meta">—</div>
       <div class="row" style="margin-top:10px"><span class="meta" id="strategiesMsg"></span></div>
     </div>
     <div class="card">
-      <b>Profil głosowy właściciela (CF-19)</b>
-      <p class="meta">CORE rozpoznaje Twój sposób mówienia i język z odcisku idiolektu budowanego z transkryptów STT (bez zapisu dźwięku). Weryfikacja biometryczna po głosie: <b>unconfigured</b> — żaden podłączony darmowy dostawca nie udostępnia modelu speaker-embedding. Zapisz próbki: podyktuj trzy zdania o tym, jak pracujesz, przyciskiem doku głosowego albo wpisz je poniżej jako tekst próbek.</p>
+      <b>Profil głosowy właściciela</b>
+      <p class="meta">CORE rozpoznaje Twój sposób mówienia i język z odcisku idiolektu budowanego z transkryptów STT (bez zapisu dźwięku). Weryfikacja biometryczna po głosie: <b>niedostępna</b> — żaden podłączony darmowy dostawca nie udostępnia modelu speaker-embedding. Zapisz próbki: podyktuj trzy zdania o tym, jak pracujesz, przyciskiem doku głosowego albo wpisz je poniżej jako tekst próbek.</p>
       <div id="voiceProfileBox" class="meta">—</div>
       <label>Próbki głosu (transkrypty, po jednej w linii)
         <textarea id="voiceSamples" rows="3" placeholder="np. Core, pokaż mi co czeka dziś na akceptację w firmie"></textarea>
@@ -684,7 +684,7 @@
       </div>
     </div>
     <div class="card">
-      <b>Niezawodność CF-10 — jakość, incydenty, regresje</b>
+      <b>Niezawodność — jakość, incydenty, regresje</b>
       <p class="meta">Warstwa niezawodności: integralność łańcucha audytu, dryf kalibracji, błędy bez przypadku regresyjnego, obniżone poziomy autonomii, otwarte incydenty i stan kill switcha. Incydentu nie da się zamknąć bez reguły zapobiegawczej albo świadomej akceptacji ryzyka.</p>
       <div id="reliabilityBox" class="meta">—</div>
       <div class="row">
@@ -720,7 +720,7 @@
         <input id="numSip" type="text" placeholder="SIP ID / adres mostka (routing numerów)" class="grow">
         <button class="ghost" id="btnSaveNumSettings">Zapisz ustawienia numerów</button>
       </div>
-      <div class="meta" id="numbersNote">Zakup numeru to wydatek: przy włączonej akceptacji zamówienie czeka w „Potwierdzeniach" i rusza dopiero po Twoim „Zatwierdź". Bez kluczy API Zadarma (sekrety Workera) panel pokazuje stan unconfigured i niczego nie kupuje.</div>
+      <div class="meta" id="numbersNote">Zakup numeru to wydatek: przy włączonej akceptacji zamówienie czeka w „Potwierdzeniach" i rusza dopiero po Twoim „Zatwierdź". Bez kluczy API Zadarma (sekrety Workera) panel pokazuje, że centrala nie jest podłączona, i niczego nie kupuje.</div>
     </div>
   </section>
 
@@ -741,7 +741,7 @@
     </div>
     <div class="card">
       <h2>Rozmowa i dok głosowy</h2>
-      <p class="meta">Dotknij kuli w doku i mów po polsku — np. „CORE, ile mam minut?". Halo pokazuje prawdziwy stan: oddycha (gotowy), pulsuje (słucha), płynie (mówi). Przycisk <b>Przerwij</b> natychmiast ucina głos i przerywa turę (barge-in). W widoku <b>Rozmowa</b> piszesz tekstem, wybierasz tryb głosowy, typ rozmowy (pula stacjonarna/komórkowa) i aplikację (app_key).</p>
+      <p class="meta">Dotknij kuli w doku i mów po polsku — np. „CORE, ile mam minut?". Halo pokazuje prawdziwy stan: oddycha (gotowy), pulsuje (słucha), płynie (mówi). Przycisk <b>Przerwij</b> natychmiast ucina głos i przerywa turę (barge-in). W widoku <b>Rozmowa</b> piszesz tekstem, wybierasz tryb głosowy, typ rozmowy (pula stacjonarna/komórkowa) i aplikację.</p>
     </div>
     <div class="card">
       <h2>Komendy głosowe</h2>
@@ -749,11 +749,11 @@
     </div>
     <div class="card">
       <h2>Mission Control, potwierdzenia, licznik</h2>
-      <p class="meta"><b>Mission Control</b> to podgląd na żywo (tylko odczyt): piramida agentów, misje, nauka, linia sygnału rysowana z prawdziwych danych. <b>Potwierdzenia</b>: akcje o skutkach (wywołania integracji, zakupy numerów) czekają tu na Twoje „Zatwierdź" — odrzucenie niczego nie wykonuje. <b>Licznik</b>: minuty stacjonarne i komórkowe to dwie osobne pule — 60 + 60 na każdego agenta (99 zł brutto/mies.); <b>pule minut agentów odnawiają się co miesiąc</b> (zużycie liczy się od 1. dnia miesiąca). Pakiet dodatkowy to maks. 300 minut za 49 zł brutto (200 komórkowych + 100 stacjonarnych), zużywany po pulach agentów — jest jednorazowy i się nie odnawia. Płatności mają status payment_unconfigured — aktywacja jest manualna.</p>
+      <p class="meta"><b>Mission Control</b> to podgląd na żywo (tylko odczyt): piramida agentów, misje, nauka, linia sygnału rysowana z prawdziwych danych. <b>Potwierdzenia</b>: akcje o skutkach (wywołania integracji, zakupy numerów) czekają tu na Twoje „Zatwierdź" — odrzucenie niczego nie wykonuje. <b>Licznik</b>: minuty stacjonarne i komórkowe to dwie osobne pule — 60 + 60 na każdego agenta (99 zł brutto/mies.); <b>pule minut agentów odnawiają się co miesiąc</b> (zużycie liczy się od 1. dnia miesiąca). Pakiet dodatkowy to maks. 300 minut za 49 zł brutto (200 komórkowych + 100 stacjonarnych), zużywany po pulach agentów — jest jednorazowy i się nie odnawia. Gdy system płatności jest niedostępny, aktywacja jest ręczna.</p>
     </div>
     <div class="card">
       <h2>Panel admina</h2>
-      <p class="meta"><b>Prompt poprawkowy</b>: wpisujesz dyrektywę, model szkicuje plan, a zatwierdzenie kolejkuje ją do bramki PROPOSE → REVIEW → TEST → APPROVE → DEPLOY — aplikacja nie przepisuje się sama. <b>Skarbiec Zadarma</b>: klucze API wklejone w panelu szyfrują się w bazie i nigdy nie wracają na ekran. <b>Optymalizator LLM</b>: zużycie darmowych pul modeli, koszty i budżety. <b>Niezawodność CF-10</b>: łańcuch audytu, incydenty, zestaw regresyjny i globalny kill switch. <b>Profil głosowy</b>: CORE uczy się Twojego sposobu mówienia z transkryptów (idiolekt); biometria głosowa ma status unconfigured.</p>
+      <p class="meta"><b>Prompt poprawkowy</b>: wpisujesz dyrektywę, model szkicuje plan, a zatwierdzenie kolejkuje ją do bramki PROPOSE → REVIEW → TEST → APPROVE → DEPLOY — aplikacja nie przepisuje się sama. <b>Skarbiec Zadarma</b>: klucze API wklejone w panelu szyfrują się w bazie i nigdy nie wracają na ekran. <b>Optymalizator LLM</b>: zużycie darmowych pul modeli, koszty i budżety. <b>Niezawodność</b>: łańcuch audytu, incydenty, zestaw regresyjny i globalny kill switch. <b>Profil głosowy</b>: CORE uczy się Twojego sposobu mówienia z transkryptów (idiolekt); biometria głosowa jest niedostępna.</p>
     </div>
     <div class="card">
       <h2>Numer telefonu — jak działać (mini poradnik)</h2>
@@ -767,12 +767,12 @@
     </div>
     <div class="card">
       <h2>Ekosystem, AppLink i tryb wideo</h2>
-      <p class="meta"><b>Ekosystem (widok „Więcej → Ekosystem")</b>: jedno konto działa w CORE, SALDO i HALO. CORE to podstawa — mózg, na którym stoją pozostałe aplikacje. Przycisk „Przejdź" przy SALDO albo HALO wystawia jednorazowy token AppLink (ważny 5 minut, do jednego użycia) i przenosi Cię bez ponownego logowania. Publiczna strona-start ekosystemu: <b>/applink</b> na adresie tej aplikacji. Bez wspólnego sekretu ekosystemu po stronie serwera przejścia mają status <b>applink_unconfigured</b> i każda aplikacja prosi o własne logowanie — nic nie jest udawane.</p>
-      <p class="meta"><b>Tryb wideo</b>: na ekranie połączenia przycisk „Włącz kamerę" włącza kamerę w aplikacji (przeglądarka pyta o zgodę; czerwony wskaźnik pokazuje, że kamera działa). CORE co kilka sekund patrzy na klatkę obrazu modelem wizyjnym z łańcucha routerów i odpowiada głosem. Klatki nie są nigdzie zapisywane — do pamięci trafia tylko tekst odpowiedzi. Gdy żaden skonfigurowany model nie przyjmuje obrazu, zobaczysz status <b>vision_unconfigured</b> i kamera się nie włączy. Wideo działa tylko w aplikacji — połączenie przez numer operatorski przenosi wyłącznie głos.</p>
+      <p class="meta"><b>Ekosystem (widok „Więcej → Ekosystem")</b>: jedno konto działa w CORE, SALDO i HALO. CORE to podstawa — mózg, na którym stoją pozostałe aplikacje. Przycisk „Przejdź" przy SALDO albo HALO wystawia jednorazowy token AppLink (ważny 5 minut, do jednego użycia) i przenosi Cię bez ponownego logowania. Publiczna strona-start ekosystemu: <b>/applink</b> na adresie tej aplikacji. Bez wspólnego sekretu ekosystemu po stronie serwera przejścia między aplikacjami są wyłączone i każda aplikacja prosi o własne logowanie — nic nie jest udawane.</p>
+      <p class="meta"><b>Tryb wideo</b>: na ekranie połączenia przycisk „Włącz kamerę" włącza kamerę w aplikacji (przeglądarka pyta o zgodę; czerwony wskaźnik pokazuje, że kamera działa). CORE co kilka sekund patrzy na klatkę obrazu modelem wizyjnym z łańcucha routerów i odpowiada głosem. Klatki nie są nigdzie zapisywane — do pamięci trafia tylko tekst odpowiedzi. Gdy żaden skonfigurowany model nie przyjmuje obrazu, zobaczysz komunikat, że wideo jest niedostępne, i kamera się nie włączy. Wideo działa tylko w aplikacji — połączenie przez numer operatorski przenosi wyłącznie głos.</p>
     </div>
     <div class="card">
       <h2>Gdy coś nie działa: statusy</h2>
-      <p class="meta"><b>unconfigured</b> — brak klucza albo umowy po stronie serwera; funkcja istnieje, ale świadomie niczego nie udaje (np. telefonia bez mostka SIP, płatność bez bramki). <b>minutes_exhausted (402)</b> — pula minut tego typu rozmów się skończyła; dokup agenta albo pakiet. Pusty widok z napisem „brak danych" znaczy dokładnie to: brak danych, nie awarię. Brak odpowiedzi modelu = router przechodzi po kolei: Groq → Mistral → Gemini → Workers AI → NVIDIA → OpenRouter (tylko darmowe endpointy).</p>
+      <p class="meta"><b>„nieskonfigurowane”</b> — brak klucza albo umowy po stronie serwera; funkcja istnieje, ale świadomie niczego nie udaje (np. telefonia bez mostka SIP, płatność bez bramki). <b>„pula minut wyczerpana”</b> — pula minut tego typu rozmów się skończyła; dokup agenta albo pakiet. Pusty widok z napisem „brak danych" znaczy dokładnie to: brak danych, nie awarię. Brak odpowiedzi modelu = router przechodzi po kolei: Groq → NVIDIA → Workers AI → OpenRouter (tylko darmowe endpointy).</p>
     </div>
   </section>
 
@@ -814,7 +814,7 @@
          przeglądarka), z jawnym wskaźnikiem kamery. Klatki idą do
          modelu wizyjnego z łańcucha routerów; CORE odpowiada
          głosem męskim. Gdy żaden model nie przyjmuje obrazu,
-         przycisk pokazuje uczciwy status vision_unconfigured
+         przycisk pokazuje uczciwie, że wideo jest niedostępne
          i kamera się nie włącza. Wideo przez numer operatorski
          nie istnieje — sieć telefoniczna nie przenosi obrazu. -->
     <div class="call-video" id="callVideoWrap" hidden>

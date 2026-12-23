@@ -239,7 +239,7 @@ import {
 import { renderProfileNotFoundPage, renderPublicProfilePage } from './profile-page.js';
 import { appEntitlementDto, listAppEntitlements } from './entitlements.js';
 import { lookupByNip } from './gus.js';
-import { loadMailAddress } from './mail-identity.js';
+import { loadMailAddress, loadMailAddressRow } from './mail-identity.js';
 import { sha256Hex } from './util.js';
 
 export { MissionWorkflow } from './workflow.js';
@@ -571,11 +571,13 @@ async function handleFetch(req: Request, env: Env, ctx?: ExecutionContext): Prom
     // interfejs czyta stąd ceny i stan bramki płatności zamiast
     // cokolwiek zgadywać; fee_configured mówi wprost, czy checkout
     // pełnej rejestracji może powstać na tym Workerze.
+    // CF-32 (2026-12-23 03:36): pełna rejestracja to ABONAMENT
+    // 15 zł miesięcznie — one_time: false, recurring: 'monthly'.
     if (path === '/v1/ecosystem/registration-config' && method === 'GET') {
       return json({
         model: 'dwuetapowa',
         free_stage: { price_pln: 0, includes: ['numer_id', 'samouczek', 'wprowadzenie', 'profil_wstepny'] },
-        full_registration: { price_pln: 15, one_time: true, includes: ['adres_axui_pl', 'epicki_profil', 'dostep_do_ekosystemu'] },
+        full_registration: { price_pln: 15, one_time: false, recurring: 'monthly', includes: ['adres_axui_pl', 'epicki_profil', 'dostep_do_ekosystemu'] },
         own_id: { price_pln: 29, status: 'pozniejszy_krok' },
         fee_configured: stripeKindConfigured(env, 'pelna_rejestracja'),
         profile_accents: PROFILE_ACCENTS.map((a) => ({ key: a.key, hex: a.hex, label: a.label })),
@@ -659,11 +661,16 @@ async function handleFetch(req: Request, env: Env, ctx?: ExecutionContext): Prom
     }
     if (path === '/v1/ecosystem/me' && method === 'GET') {
       const account = await requireEcosystemSession(env, req);
+      // CF-32: zawieszenie adresu po zakończeniu abonamentu —
+      // adres nadal jest przydzielony temu kontu (wiersz zostaje),
+      // ale nie działa do wznowienia; profil mówi o tym wprost.
+      const mailRow = await loadMailAddressRow(db, account.id);
       return json({
         account: accountDto(account),
         organization_id: account.organization_id,
         app_links: await listAppLinks(db, account.organization_id),
-        mail_address: await loadMailAddress(db, account.id),
+        mail_address: mailRow?.address ?? null,
+        mail_suspended: mailRow?.suspended_at != null,
         // CF-30: stan numeru AXUI z silnika numerów (prawdziwy
         // numer albo status zamówienia; null = jeszcze nic nie
         // zamawiano, np. konto wstępne).
@@ -697,8 +704,8 @@ async function handleFetch(req: Request, env: Env, ctx?: ExecutionContext): Prom
       const session = await createCheckoutSession(env, key, 'lens', origin);
       return json({ checkout_url: session.checkoutUrl, session_id: session.sessionId }, 201);
     }
-    // CF-30: checkout PEŁNEJ rejestracji (15 zł jednorazowo,
-    // rodzaj 'pelna_rejestracja') dla konta WSTĘPNEGO. Kontekst
+    // CF-30/CF-32: checkout PEŁNEJ rejestracji (abonament
+    // 15 zł miesięcznie, rodzaj 'pelna_rejestracja') dla konta WSTĘPNEGO. Kontekst
     // klucza budujemy z samego konta (sessionKeyContext celowo
     // zwraca null dla kont wstępnych — to jest jedyna płatna
     // trasa, która ma dla nich działać). NIC się tu nie aktywuje:
@@ -762,7 +769,7 @@ async function handleFetch(req: Request, env: Env, ctx?: ExecutionContext): Prom
       if (preAuth.startsWith('Bearer ')) {
         const preAccount = await resolveSessionAccount(env, preAuth.slice('Bearer '.length).trim());
         if (preAccount?.registration_stage === 'free') {
-          throw new HttpError(403, 'account_preliminary', 'Konto wstępne: przejścia do aplikacji odblokowuje pełna rejestracja (15 zł jednorazowo, po samouczku). Na razie masz numer ID, samouczek i wprowadzenie.');
+          throw new HttpError(403, 'account_preliminary', 'Konto wstępne: przejścia do aplikacji odblokowuje pełna rejestracja (abonament 15 zł miesięcznie, po samouczku). Na razie masz numer ID, samouczek i wprowadzenie.');
         }
       }
       const key = await requireApiKey(env, req, 'core:write');

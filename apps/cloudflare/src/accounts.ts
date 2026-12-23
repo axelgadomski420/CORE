@@ -3,7 +3,7 @@ import { appendAudit, newId, nowIso } from './db.js';
 import type { Env } from './providers.js';
 import { sha256Hex, timingSafeEqualHex } from './util.js';
 import { validateNip } from './gus.js';
-import { insertMailAddressResilient, loadMailAddress, mailDomainOf } from './mail-identity.js';
+import { insertMailAddressResilient, loadMailAddress, mailDomainOf, resumeMailAddress, suspendMailAddress } from './mail-identity.js';
 import { allocatePublicId } from './account-id.js';
 import { ensureCoreMainNumber, provisionNumberForPerson, updateTelephonySettings } from './numbers.js';
 
@@ -175,6 +175,15 @@ export interface EcosystemAccountRow {
    * Osobna oś niż status (cykl życia), bo status ma CHECK
    * z migracji 0024 bez wartości dla etapu wstępnego. */
   registration_stage: 'free' | 'full';
+  /** CF-32 (migracja 0046): subskrypcja Stripe pełnej rejestracji
+   * (abonament 15 zł/mies.) — zdarzenia cyklu życia trafiają po niej
+   * w konto; identyfikatory zostają na koncie także po zakończeniu
+   * (historia), nowa aktywacja je nadpisuje. */
+  stripe_subscription_id: string | null;
+  stripe_customer_id: string | null;
+  /** CF-32: koniec bieżącego opłaconego okresu abonamentu (ISO)
+   * z ostatniego invoice.paid; NULL poza abonamentem. */
+  registration_period_end: string | null;
   tutorial_step: number;
   tutorial_done: number;
   tutorial_skipped: number;
@@ -582,12 +591,17 @@ export async function updateTutorial(
 //
 // Model dwuetapowy (decyzja właściciela 2026-12-23 02:47):
 // rejestracja darmowa daje konto wstępne (registration_stage='free'; numer ID,
-// samouczek, wprowadzenie, profil wstępny), a PEŁNA rejestracja
-// za 15 zł jednorazowo — po zweryfikowanym webhooku Stripe
-// (rodzaj zakupu 'pelna_rejestracja', src/stripe.ts) — woła
+// samouczek, wprowadzenie, profil wstępny), a PEŁNA rejestracja —
+// abonament 15 zł miesięcznie (CF-32, decyzja właściciela
+// 2026-12-23 03:36; wcześniej 15 zł jednorazowo) — po
+// zweryfikowanym webhooku Stripe (rodzaj zakupu
+// 'pelna_rejestracja', src/stripe.ts) — woła
 // activateFullRegistration: konto przechodzi na 'active',
 // dostaje adres imienazwisko@axui.pl przydzielony odpornie na
-// kolizje (src/mail-identity.ts) i pełny epicki profil.
+// kolizje (src/mail-identity.ts) i pełny epicki profil. Koniec
+// abonamentu (customer.subscription.deleted) cofa konto do
+// etapu 'free' przez deactivateFullRegistration: numer ID,
+// dane i WIERSZ adresu zostają, adres jest tylko zawieszony.
 
 /** Paleta kolorów znaku profilu: sześć podmiotów AXUI (rejestr
  * brandowy 2026-12-23). NULL w bazie = domyślny kolor CORE. */
@@ -704,17 +718,29 @@ export async function provisionEcosystemNumbers(env: Env, account: EcosystemAcco
 }
 
 /**
- * Aktywacja PEŁNEGO konta po zweryfikowanej płatności 15 zł
- * (wywołuje wyłącznie handler webhooka Stripe). Kolejność:
- * najpierw adres (odporny przydział z mail-identity), potem
- * status 'active' — gdyby adres się nie udał, wyjątek cofa
+ * Aktywacja PEŁNEGO konta po zweryfikowanej płatności abonamentu
+ * 15 zł/mies. (wywołuje wyłącznie handler webhooka Stripe —
+ * checkout.session.completed oraz invoice.paid przy reaktywacji).
+ * Kolejność: najpierw adres (odporny przydział z mail-identity),
+ * potem status 'active' — gdyby adres się nie udał, wyjątek cofa
  * roszczenie webhooka i Stripe ponawia zdarzenie, a konto
  * zostaje wstępne zamiast zostać „pełne bez adresu". Na końcu
  * miękki krok numerów Zadarma (provisionEcosystemNumbers):
  * jego porażka niczego nie cofa — zamówienie i jego prawdziwy
  * status są dowodem, nie wyjątek.
+ *
+ * CF-32: opcjonalny parametr `stripe` niesie identyfikatory
+ * subskrypcji z sesji checkoutu — zapisujemy je na koncie, żeby
+ * zdarzenia cyklu życia (invoice.paid / subscription.deleted)
+ * trafiały w to konto; przy reaktywacji aktywacja zdejmuje też
+ * zawieszenie adresu (ten sam adres wraca do działania).
  */
-export async function activateFullRegistration(env: Env, organizationId: string, ref: string): Promise<FullRegistrationResult> {
+export async function activateFullRegistration(
+  env: Env,
+  organizationId: string,
+  ref: string,
+  stripe?: { subscriptionId?: string | null; customerId?: string | null },
+): Promise<FullRegistrationResult> {
   const db = env.DB;
   const account = await loadAccountByOrganizationId(db, organizationId);
   if (!account) throw new HttpError(404, 'account_not_found', 'Webhook pełnej rejestracji nie znalazł konta dla tej organizacji.');
@@ -726,6 +752,16 @@ export async function activateFullRegistration(env: Env, organizationId: string,
     mailDomainOf(env),
     nowIso(),
   ));
+  // Reaktywacja po zakończeniu abonamentu: adres istnieje, ale
+  // jest zawieszony — aktywacja zdejmuje zawieszenie (no-op,
+  // gdy adres działa).
+  await resumeMailAddress(db, account.id);
+  if (stripe?.subscriptionId || stripe?.customerId) {
+    await db
+      .prepare('UPDATE ecosystem_accounts SET stripe_subscription_id = COALESCE(?, stripe_subscription_id), stripe_customer_id = COALESCE(?, stripe_customer_id), updated_at = ? WHERE id = ?')
+      .bind(stripe.subscriptionId ?? null, stripe.customerId ?? null, nowIso(), account.id)
+      .run();
+  }
   if (account.registration_stage !== 'full') {
     await db
       .prepare("UPDATE ecosystem_accounts SET registration_stage = 'full', updated_at = ? WHERE id = ?")
@@ -751,6 +787,52 @@ export async function activateFullRegistration(env: Env, organizationId: string,
   const updated = await loadAccountById(db, account.id);
   if (!updated) throw new HttpError(500, 'internal_error', 'Account vanished during full registration activation');
   return { account: updated, mailAddress, alreadyActive, numbers };
+}
+
+/** CF-32: konto po identyfikatorze subskrypcji Stripe — adresat
+ * zdarzeń cyklu życia abonamentu pełnej rejestracji. */
+export async function loadAccountBySubscriptionId(db: D1Database, subscriptionId: string): Promise<EcosystemAccountRow | null> {
+  return db.prepare('SELECT * FROM ecosystem_accounts WHERE stripe_subscription_id = ?').bind(subscriptionId).first<EcosystemAccountRow>();
+}
+
+export interface EndFullRegistrationResult {
+  found: boolean;
+  alreadyFree?: boolean;
+  account?: EcosystemAccountRow;
+}
+
+/**
+ * CF-32: zakończenie PEŁNEJ rejestracji (webhook
+ * customer.subscription.deleted — Stripe wysyła je dokładnie
+ * z końcem opłaconego okresu, także przy cancel_at_period_end,
+ * więc polityka „free dopiero po okresie" realizuje się sama).
+ * Konto wraca do etapu 'free'; numer ID, dane, profil i WIERSZ
+ * adresu zostają — adres jest tylko ZAWIESZONY (mail-identity),
+ * a identyfikatory subskrypcji zostają na koncie jako historia
+ * (nowa aktywacja je nadpisze). Powrót przez invoice.paid albo
+ * nowy checkout odtwarza stan 1:1 (activateFullRegistration).
+ */
+export async function deactivateFullRegistration(env: Env, subscriptionId: string, ref: string): Promise<EndFullRegistrationResult> {
+  const db = env.DB;
+  const account = await loadAccountBySubscriptionId(db, subscriptionId);
+  if (!account) return { found: false };
+  if (account.registration_stage === 'free') return { found: true, alreadyFree: true, account };
+  await db
+    .prepare("UPDATE ecosystem_accounts SET registration_stage = 'free', registration_period_end = NULL, updated_at = ? WHERE id = ?")
+    .bind(nowIso(), account.id)
+    .run();
+  await suspendMailAddress(db, account.id, nowIso());
+  await appendAudit(db, {
+    organizationId: account.organization_id,
+    actorType: 'stripe_webhook',
+    action: 'ecosystem.full_registration_ended',
+    entityType: 'ecosystem_account',
+    entityId: account.id,
+    metadata: { reason: 'subscription_ended', subscription_id: subscriptionId, public_id: account.public_id, ref },
+  });
+  const updated = await loadAccountById(db, account.id);
+  if (!updated) throw new HttpError(500, 'internal_error', 'Account vanished during full registration deactivation');
+  return { found: true, alreadyFree: false, account: updated };
 }
 
 /** Stan numeru AXUI konta dla profilu (uczciwy, z prawdziwych

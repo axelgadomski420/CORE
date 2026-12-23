@@ -1,0 +1,83 @@
+CORE 0.62.0-rejestracja-abonament — PEŁNA REJESTRACJA AXUI JAKO ABONAMENT 15 ZŁ MIESIĘCZNIE (CF-32)
+
+Decyzja właściciela 2026-12-23 03:36: pełna rejestracja konta AXUI
+zmienia model z 15 zł jednorazowo na 15 zł miesięcznie (abonament);
+słowo „jednorazowo" znika z opisu rejestracji wszędzie. Żywa
+implementacja 0.60 miała jeszcze cenę jednorazową — ten przyrost
+konwertuje ją na subskrypcję w kodzie, w Stripe i w tekstach,
+atomowo: binding STRIPE_PRICE_REJESTRACJA przestawiony w shipie
+razem z trybem checkoutu (cena recurring ze starym trybem payment
+zepsułaby żywy checkout).
+
+STRIPE (przygotowane przed shipem, setup_rejestracja_sub_stripe.py):
+konto live Effdoa; produkt prod_VrNUOoHuT6XKp3 z opisem
+abonamentowym; NOWA cena price_1UpfT4QymJpBfC1EEkPxNEJQ — 15,00 PLN,
+recurring interval=month, brutto (tax_behavior=inclusive). Stara
+cena jednorazowa price_1UpejbQymJpBfC1EVVYe76BZ dezaktywowana
+(archiwizacja) dopiero po tym shipie. Recon D1 przed konwersją:
+ZERO roszczeń pelna_rejestracja — nikt nie kupił rejestracji
+jednorazowo, więc nie ma kont do ochrony ani migracji.
+
+MIGRACJA 0046: ecosystem_accounts dostaje stripe_subscription_id,
+stripe_customer_id i registration_period_end; ecosystem_mail_
+addresses dostaje suspended_at; nowa tabela
+stripe_subscription_events (roszczenia dokładnie-raz dla zdarzeń
+cyklu życia, ten sam wzorzec co stripe_events dla checkoutów).
+
+KOD:
+- stripe.ts: checkout 'pelna_rejestracja' w trybie subscription;
+  subscription_data[metadata] niesie organization_id i kind;
+  sesja przekazuje subscription/customer do aktywacji; dyspozytor
+  webhooka obsługuje dodatkowo invoice.paid (odnowienie okresu;
+  reaktywacja konta free z tą subskrypcją — ten sam adres wraca
+  spod zawieszenia) i customer.subscription.deleted (zakończenie
+  dokładnie z końcem opłaconego okresu — bez własnych timerów).
+  invoice.payment_failed świadomie niczego samo nie zmienia:
+  dunning kończy się zdarzeniem deleted, które obsługujemy.
+  Porażka obsługi zdarzenia cyklu życia zwalnia roszczenie, żeby
+  retry Stripe mógł się udać.
+- accounts.ts: activateFullRegistration zapisuje identyfikatory
+  subskrypcji i zdejmuje zawieszenie adresu; nowa
+  deactivateFullRegistration — konto wraca do etapu 'free',
+  registration_period_end=NULL, adres ZAWIESZONY (wiersz zostaje),
+  audyt ecosystem.full_registration_ended; numer ID, dane i profil
+  zostają na powrót; loadAccountBySubscriptionId dla zdarzeń.
+- mail-identity.ts: suspendMailAddress / resumeMailAddress /
+  loadMailAddressRow. Granica uczciwości: fizyczne trasowanie
+  poczty @axui.pl robi Worker lumen — zawieszenie w rejestrze CORE
+  nie odcina dostarczania poczty w lumen; twarda blokada poczty to
+  osobny przyrost w lumen, nie ten.
+- index.ts: registration-config zwraca one_time: false,
+  recurring: 'monthly'; /me niesie mail_suspended; komunikat
+  bramki AppLink mówi o abonamencie.
+
+POWŁOKA: oferta po samouczku pokazuje 15 zł miesięcznie z jawną
+informacją o cykliczności przed przyciskiem płatności (abonament,
+odnowienie co miesiąc, koniec = powrót do etapu darmowego, ID
+i dane zostają) — bez dark patternów i presji czasu; krok
+samouczka, zachęty bez logowania, kreator rejestracji i kafelek
+profilu mówią o abonamencie; profil pokazuje adres zawieszony
+z drogą powrotu, a oferta ma wariant dla konta po zakończeniu
+abonamentu. Bump cache SW (v28). Decyzja właściciela 2026-12-23
+04:03 (żadnego klucza dla użytkownika) uszanowana: przyrost nie
+przywraca żadnego pola klucza — rejestracja i logowanie jadą na
+koncie ekosystemu i jego sesji; audyt miejsc styku z kluczem
+dołączony do raportu jako wejście do osobnego przyrostu SSO.
+
+TESTY CF-32 (podpisane fixture, wzorzec CF-30): aktywacja z sesji
+subskrypcyjnej dokładnie raz + duplikat; invoice.paid odnawia
+okres i po cofnięciu reaktywuje z tym samym adresem; subscription
+.deleted cofa do free, zawiesza adres (wiersz istnieje), powtórka
+alreadyFree; nieznane subskrypcje ignorowane bez zmian;
+registration-config abonamentowy; zły podpis na zdarzeniu cyklu
+życia = 400. Zaktualizowane asercje CF-30 (tryb subscription,
+one_time: false) i pin liczby migracji 45 → 46. Pełna suita
+i typecheck zielone w shipie.
+
+WERYFIKACJA NA ŻYWO po shipie: healthz 0.62.0; rejestracja testowa
+→ etap free, mail_address null; checkout zwraca prawdziwą sesję
+cs_live, której tryb odczytany z API Stripe to 'subscription'
+na nowej cenie; bramki kont free bez zmian; registration-config
+recurring monthly; teksty powłoki bez „jednorazowo" przy
+rejestracji. Prawdziwej płatności nie wykonano — aktywacja
+dowiedziona testami z podpisanymi payloadami, jak w 0.60.

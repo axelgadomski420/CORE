@@ -3584,7 +3584,7 @@ describe('CF audit (whole edition)', () => {
       const freshDb = await fresh.getD1Database('DB');
       const migrationsDir = join(appDir, 'migrations');
       const files = readdirSync(migrationsDir).filter((f) => f.endsWith('.sql')).sort();
-      expect(files.length).toBe(45); // CF-15 added 0015, CF-16 added 0016, CF-10 added 0017-0019, CF-17 added 0020, CF-18 added 0021, CF-19 added 0022, CF-20 added 0023 (stripe_events), CF-21 added 0024 (ecosystem), CF-23 added 0025 (test plan), CF-22 added 0026 (applink tokens), CF-24 added 0027 (strategies + forecasts + context cache), CF-25 added 0028 (intent_requests), CF-26 added 0029 (model_forecasts), UI-UNIF added 0030 (user_theme_prefs), CF-27 added 0031 (failsafe: circuit_breakers, brain_mode_events, app_outbox, chat_response_cache), PIRAMIDA added 0032 (error_guardians), POTWÓR added 0033 (free_quota windows+state), ARCYDZIEŁO added 0034 (intent_app_handlers), DOWODY added 0035 (evidence presets tavily/firecrawl + evidence-brief template), POCZTA-AXUI added 0036 (ecosystem_mail_addresses), CF-14 etap 1 added 0037 (telephony calls/events/cases/pins + IVR settings), PROFIL ROZMÓWCY etap A added 0038 (telephony_cases.person_id + indeksy resolvera profilu), SILNIK SCENARIUSZY added 0039 (core_scenarios + core_scenario_signals + core_scenario_runs), E1 REJESTR NARZĘDZI added 0040 (tools + tool_rejections + tool_invocations), SKOK 1 REJESTR BRAKÓW added 0041 (capability_gaps), DOKUMENTY 0.53.0 added 0042 (generated_documents — szkice z generowania rozmową), CF-28 added 0043 (ecosystem_accounts.public_id — numer ID użytkownika), CF-29 added 0044 (app_entitlements — uprawnienia aplikacji ekosystemu, LENS PRO), CF-30 added 0045 (epic profile: profile_accent + profile_show_name)
+      expect(files.length).toBe(46); // CF-15 added 0015, CF-16 added 0016, CF-10 added 0017-0019, CF-17 added 0020, CF-18 added 0021, CF-19 added 0022, CF-20 added 0023 (stripe_events), CF-21 added 0024 (ecosystem), CF-23 added 0025 (test plan), CF-22 added 0026 (applink tokens), CF-24 added 0027 (strategies + forecasts + context cache), CF-25 added 0028 (intent_requests), CF-26 added 0029 (model_forecasts), UI-UNIF added 0030 (user_theme_prefs), CF-27 added 0031 (failsafe: circuit_breakers, brain_mode_events, app_outbox, chat_response_cache), PIRAMIDA added 0032 (error_guardians), POTWÓR added 0033 (free_quota windows+state), ARCYDZIEŁO added 0034 (intent_app_handlers), DOWODY added 0035 (evidence presets tavily/firecrawl + evidence-brief template), POCZTA-AXUI added 0036 (ecosystem_mail_addresses), CF-14 etap 1 added 0037 (telephony calls/events/cases/pins + IVR settings), PROFIL ROZMÓWCY etap A added 0038 (telephony_cases.person_id + indeksy resolvera profilu), SILNIK SCENARIUSZY added 0039 (core_scenarios + core_scenario_signals + core_scenario_runs), E1 REJESTR NARZĘDZI added 0040 (tools + tool_rejections + tool_invocations), SKOK 1 REJESTR BRAKÓW added 0041 (capability_gaps), DOKUMENTY 0.53.0 added 0042 (generated_documents — szkice z generowania rozmową), CF-28 added 0043 (ecosystem_accounts.public_id — numer ID użytkownika), CF-29 added 0044 (app_entitlements — uprawnienia aplikacji ekosystemu, LENS PRO), CF-30 added 0045 (epic profile: profile_accent + profile_show_name), CF-32 added 0046 (registration subscription: stripe_subscription_id/customer_id/registration_period_end + mail suspended_at + stripe_subscription_events)
       for (const file of files) {
         for (const statement of splitSqlStatements(readFileSync(join(migrationsDir, file), 'utf8'))) {
           await freshDb.prepare(statement).run();
@@ -6514,7 +6514,7 @@ describe('CF-13 LUMEN (visual identity layer)', () => {
     expect(icon).toContain('M615 0'); // the AX sign (variant B), not the old signal polyline
     expect(icon).toContain('#3d348b'); // CORE indigo tile
     const sw = await (await worker.fetch('http://radar.local/sw.js')).text();
-    expect(sw).toContain('core-shell-v27-start-w3'); // 0.61.1 bumped the shell cache for the W3-default-start build (0.61: v26-porzadki)
+    expect(sw).toContain('core-shell-v28-rejestracja-abonament'); // 0.62 bumped the shell cache for the subscription-registration build (0.61.1: v27-start-w3, 0.61: v26-porzadki)
   }, 60_000);
 
   it('buildSignalShape: seeded Mission Control data draws a real deterministic line; no data stays flat', async () => {
@@ -7641,7 +7641,7 @@ describe('CORE CF-20 (single-cron DREAMS + ULTRA shell)', () => {
   it('the served shell is the CF-20 ULTRA build (cache name + help view present)', async () => {
     const worker = await mf.getWorker();
     const sw = await (await worker.fetch('http://radar.local/sw.js')).text();
-    expect(sw).toContain('core-shell-v27-start-w3');
+    expect(sw).toContain('core-shell-v28-rejestracja-abonament');
     const html = await (await worker.fetch('http://radar.local/')).text();
     expect(html).toContain('id="view-help"');
     expect(html).toContain('data-view="help"');
@@ -8277,7 +8277,8 @@ describe('CORE CF-21 (DZIEŃ DOBRY: ecosystem registration, GUS auto-fill, conse
 // rejestracja DARMOWA = konto 'preliminary' (numer ID ≥100,
 // samouczek i wprowadzenie, profil wstępny; BEZ adresu @axui.pl
 // i bez dostępu do ekosystemu), a po samouczku oferta PEŁNEJ
-// rejestracji za 15 zł jednorazowo — prawdziwy checkout Stripe
+// rejestracji — ABONAMENT 15 zł/mies. od CF-32 (w CF-30 było
+// 15 zł jednorazowo) — prawdziwy checkout Stripe
 // (rodzaj 'pelna_rejestracja'), a zweryfikowany webhook aktywuje
 // konto dokładnie raz: status 'active' + adres imienazwisko@
 // axui.pl przydzielony odpornie na kolizje transliteracji.
@@ -8345,7 +8346,9 @@ describe('CORE CF-30 (EPICKA REJESTRACJA: model dwuetapowy, epicki profil, /p/<I
     expect(cfg.status).toBe(200);
     expect(cfg.body['model']).toBe('dwuetapowa');
     expect((cfg.body['full_registration'] as { price_pln: number; one_time: boolean }).price_pln).toBe(15);
-    expect((cfg.body['full_registration'] as { one_time: boolean }).one_time).toBe(true);
+    // CF-32: abonament, nie jednorazowo (pełny zestaw asercji
+    // konfiguracji jest w bloku CF-32 niżej).
+    expect((cfg.body['full_registration'] as { one_time: boolean }).one_time).toBe(false);
     expect((cfg.body['own_id'] as { price_pln: number }).price_pln).toBe(29);
   }, 60_000);
 
@@ -8365,7 +8368,12 @@ describe('CORE CF-30 (EPICKA REJESTRACJA: model dwuetapowy, epicki profil, /p/<I
     expect(session.sessionId).toBe('cs_test_fixture');
     expect(session.checkoutUrl).toContain('checkout.stripe.com');
     const form = new URLSearchParams(stripeLastCheckoutBody);
-    expect(form.get('mode')).toBe('payment');
+    // CF-32: checkout pełnej rejestracji jest SUBSKRYPCJĄ
+    // (abonament 15 zł/mies.), a metadane organizacji jadą też
+    // w subscription_data — zdarzenia cyklu życia je odziedziczą.
+    expect(form.get('mode')).toBe('subscription');
+    expect(form.get('subscription_data[metadata][kind]')).toBe('pelna_rejestracja');
+    expect(form.get('subscription_data[metadata][organization_id]')).toBe(account.organization_id);
     expect(form.get('line_items[0][price]')).toBe('price_rejestracja_fixture');
     expect(form.get('metadata[kind]')).toBe('pelna_rejestracja');
     expect(form.get('metadata[organization_id]')).toBe(account.organization_id);
@@ -8525,6 +8533,194 @@ describe('CORE CF-30 (EPICKA REJESTRACJA: model dwuetapowy, epicki profil, /p/<I
     await updateTelephonySettings(db, key2, { auto_provision_users: true, require_approval: false, monthly_budget_minor: 20000, country: 'PL', currency: 'PLN' });
     const queued = await requestNumberOrder(env, 'org-cf30-budzet-ok', { kind: 'order', role: 'user_did', personId: 'osoba-nowa', estMonthlyMinor: 1500, actorId: 'test-cf30' });
     expect(queued.outcome).toBe('queued');
+  }, 60_000);
+});
+
+// --------------------------------------------------------------- CF-32 pełna rejestracja jako abonament
+// Decyzja właściciela 2026-12-23 03:36: PEŁNA rejestracja to
+// ABONAMENT 15 zł/mies. (w CF-30 było 15 zł jednorazowo).
+// Checkout jedzie w trybie subscription; konto pamięta swoją
+// subskrypcję (migracja 0046), a zdarzenia cyklu życia domykają
+// model: invoice.paid odnawia okres (i reaktywuje konto po
+// powrocie), customer.subscription.deleted — wysyłane przez
+// Stripe dokładnie z końcem opłaconego okresu — cofa konto do
+// etapu 'free', ZAWIESZA adres @axui.pl (wiersz zostaje, ten sam
+// adres wraca po wznowieniu) i zachowuje numer ID oraz dane.
+describe('CORE CF-32 (PEŁNA REJESTRACJA JAKO ABONAMENT: cykl życia subskrypcji Stripe)', () => {
+  const CONSENTS32 = { regulamin: true, prywatnosc: true, odstepienie: true, marketing: false };
+  const WH32 = 'whsec_cf32_test_secret';
+  const envStripe32 = (): Env =>
+    ({
+      DB: db,
+      ALLOW_PRIVATE_TARGETS: 'true',
+      STRIPE_BASE_URL: `${fixtureBase}/stripe`,
+      STRIPE_SECRET_KEY: 'sk_test_fixture_not_real',
+      STRIPE_WEBHOOK_SECRET: WH32,
+      STRIPE_PRICE_REJESTRACJA: 'price_rejestracja_fixture',
+    }) as unknown as Env;
+  const sign32 = (payload: string, secret: string): string => {
+    const t = Math.floor(Date.now() / 1000);
+    const v1 = createHmac('sha256', secret).update(`${t}.${payload}`).digest('hex');
+    return `t=${t},v1=${v1}`;
+  };
+  const webhookReq32 = (payload: string, header: string): Request =>
+    new Request('http://radar.local/v1/stripe/webhook', { method: 'POST', headers: { 'stripe-signature': header }, body: payload });
+  const send32 = (payload: string) => handleStripeWebhook(envStripe32(), webhookReq32(payload, sign32(payload, WH32)));
+  const completedSubPayload32 = (sessionId: string, organizationId: string): string =>
+    JSON.stringify({
+      id: `evt_${sessionId}`,
+      type: 'checkout.session.completed',
+      data: {
+        object: {
+          id: sessionId,
+          payment_status: 'paid',
+          subscription: 'sub_test_cf32',
+          customer: 'cus_test_cf32',
+          metadata: { organization_id: organizationId, kind: 'pelna_rejestracja' },
+        },
+      },
+    });
+  const invoicePaidPayload32 = (eventId: string, subscriptionId: string, periodEndEpoch: number): string =>
+    JSON.stringify({
+      id: eventId,
+      type: 'invoice.paid',
+      data: { object: { id: `in_${eventId}`, subscription: subscriptionId, customer: 'cus_test_cf32', lines: { data: [{ period: { end: periodEndEpoch } }] } } },
+    });
+  const subDeletedPayload32 = (eventId: string, subscriptionId: string): string =>
+    JSON.stringify({
+      id: eventId,
+      type: 'customer.subscription.deleted',
+      data: { object: { id: subscriptionId, metadata: { kind: 'pelna_rejestracja' } } },
+    });
+  // Konto dzielone przez testy cyklu życia (aktywacja → odnowienie
+  // → zakończenie → reaktywacja idą po sobie jak w produkcji).
+  let org32 = '';
+  let publicId32 = 0;
+  const PERIOD_END_1 = 1_800_000_000;
+  const PERIOD_END_2 = 1_802_592_000;
+
+  it('1) checkout.session.completed (tryb subscription): aktywacja dokładnie raz, subskrypcja zapisana na koncie', async () => {
+    const reg = await api('/v1/ecosystem/register', null, {
+      method: 'POST',
+      body: JSON.stringify({
+        subject_type: 'osoba_prywatna',
+        display_name: 'Sara Subskrypcja',
+        email: 'cf32-sara@example.pl',
+        phone: '+48 600 300 401',
+        password: 'silne-haslo-cf32',
+        consents: CONSENTS32,
+      }),
+    });
+    expect(reg.status).toBe(201);
+    org32 = (reg.body['account'] as { organization_id: string }).organization_id;
+    publicId32 = (reg.body['account'] as { public_id: number }).public_id;
+    const payload = completedSubPayload32('cs_test_cf32_sub', org32);
+    const res = (await send32(payload)) as { activated?: string; mail_address?: string; already_active?: boolean };
+    expect(res.activated).toBe('pelna_rejestracja');
+    expect(res.mail_address).toBe('sarasubskrypcja@axui.pl');
+    expect(res.already_active).toBe(false);
+    const row = await db
+      .prepare('SELECT registration_stage, stripe_subscription_id, stripe_customer_id FROM ecosystem_accounts WHERE organization_id = ?')
+      .bind(org32)
+      .first<{ registration_stage: string; stripe_subscription_id: string; stripe_customer_id: string }>();
+    expect(row?.registration_stage).toBe('full');
+    expect(row?.stripe_subscription_id).toBe('sub_test_cf32');
+    expect(row?.stripe_customer_id).toBe('cus_test_cf32');
+    // Duplikat tego samego zdarzenia: roszczenie stripe_events.
+    const again = (await send32(payload)) as { duplicate?: boolean };
+    expect(again.duplicate).toBe(true);
+  }, 60_000);
+
+  it('2) invoice.paid dla pełnego konta: tylko nowy koniec okresu, konto nadal full', async () => {
+    const res = (await send32(invoicePaidPayload32('evt_cf32_invoice_1', 'sub_test_cf32', PERIOD_END_1))) as { renewed?: string };
+    expect(res.renewed).toBe('pelna_rejestracja');
+    const row = await db
+      .prepare('SELECT registration_stage, registration_period_end FROM ecosystem_accounts WHERE organization_id = ?')
+      .bind(org32)
+      .first<{ registration_stage: string; registration_period_end: string }>();
+    expect(row?.registration_stage).toBe('full');
+    expect(row?.registration_period_end).toBe(new Date(PERIOD_END_1 * 1000).toISOString());
+    // Duplikat zdarzenia cyklu życia: roszczenie po event_id.
+    const again = (await send32(invoicePaidPayload32('evt_cf32_invoice_1', 'sub_test_cf32', PERIOD_END_1))) as { duplicate?: boolean };
+    expect(again.duplicate).toBe(true);
+  }, 60_000);
+
+  it('3) customer.subscription.deleted: etap free + adres zawieszony (wiersz zostaje); powtórka alreadyFree; invoice.paid reaktywuje z TYM SAMYM adresem', async () => {
+    const res = (await send32(subDeletedPayload32('evt_cf32_deleted_1', 'sub_test_cf32'))) as { deactivated?: string; already_free?: boolean };
+    expect(res.deactivated).toBe('pelna_rejestracja');
+    expect(res.already_free).toBe(false);
+    const row = await db
+      .prepare('SELECT registration_stage, registration_period_end, public_id FROM ecosystem_accounts WHERE organization_id = ?')
+      .bind(org32)
+      .first<{ registration_stage: string; registration_period_end: string | null; public_id: number }>();
+    expect(row?.registration_stage).toBe('free');
+    expect(row?.registration_period_end).toBeNull();
+    expect(row?.public_id).toBe(publicId32);
+    const addr = await db
+      .prepare('SELECT address, suspended_at FROM ecosystem_mail_addresses WHERE organization_id = ?')
+      .bind(org32)
+      .first<{ address: string; suspended_at: string | null }>();
+    expect(addr?.address).toBe('sarasubskrypcja@axui.pl');
+    expect(addr?.suspended_at).toBeTruthy();
+    // /me mówi o zawieszeniu wprost.
+    const login = await api('/v1/ecosystem/login', null, {
+      method: 'POST',
+      body: JSON.stringify({ email: 'cf32-sara@example.pl', password: 'silne-haslo-cf32' }),
+    });
+    expect(login.status).toBe(200);
+    const me = await api('/v1/ecosystem/me', String(login.body['session_token']));
+    expect(me.body['mail_address']).toBe('sarasubskrypcja@axui.pl');
+    expect(me.body['mail_suspended']).toBe(true);
+    // Drugie zakończenie (nowe zdarzenie): idempotentne alreadyFree.
+    const again = (await send32(subDeletedPayload32('evt_cf32_deleted_2', 'sub_test_cf32'))) as { deactivated?: string; already_free?: boolean };
+    expect(again.deactivated).toBe('pelna_rejestracja');
+    expect(again.already_free).toBe(true);
+    // Powrót: opłacona faktura reaktywuje konto — TEN SAM adres,
+    // zawieszenie zdjęte, koniec okresu z nowej faktury.
+    const back = (await send32(invoicePaidPayload32('evt_cf32_invoice_2', 'sub_test_cf32', PERIOD_END_2))) as { reactivated?: string; mail_address?: string };
+    expect(back.reactivated).toBe('pelna_rejestracja');
+    expect(back.mail_address).toBe('sarasubskrypcja@axui.pl');
+    const row2 = await db
+      .prepare('SELECT registration_stage, registration_period_end FROM ecosystem_accounts WHERE organization_id = ?')
+      .bind(org32)
+      .first<{ registration_stage: string; registration_period_end: string }>();
+    expect(row2?.registration_stage).toBe('full');
+    expect(row2?.registration_period_end).toBe(new Date(PERIOD_END_2 * 1000).toISOString());
+    const addr2 = await db
+      .prepare('SELECT suspended_at FROM ecosystem_mail_addresses WHERE organization_id = ?')
+      .bind(org32)
+      .first<{ suspended_at: string | null }>();
+    expect(addr2?.suspended_at).toBeNull();
+    const me2 = await api('/v1/ecosystem/me', String(login.body['session_token']));
+    expect(me2.body['mail_suspended']).toBe(false);
+  }, 60_000);
+
+  it('4) zdarzenia nieznanej subskrypcji: received + ignored, zero zmian', async () => {
+    const paid = (await send32(invoicePaidPayload32('evt_cf32_invoice_obca', 'sub_nieznana_cf32', PERIOD_END_1))) as { ignored?: string };
+    expect(paid.ignored).toBe('unknown_subscription');
+    const del = (await send32(subDeletedPayload32('evt_cf32_deleted_obca', 'sub_nieznana_cf32'))) as { ignored?: string };
+    expect(del.ignored).toBe('unknown_subscription');
+    const row = await db
+      .prepare('SELECT registration_stage FROM ecosystem_accounts WHERE organization_id = ?')
+      .bind(org32)
+      .first<{ registration_stage: string }>();
+    expect(row?.registration_stage).toBe('full');
+  }, 60_000);
+
+  it('5) registration-config: abonament 15 zł miesięcznie (one_time: false, recurring monthly)', async () => {
+    const cfg = await api('/v1/ecosystem/registration-config', null);
+    expect(cfg.status).toBe(200);
+    const full = cfg.body['full_registration'] as { price_pln: number; one_time: boolean; recurring: string };
+    expect(full.price_pln).toBe(15);
+    expect(full.one_time).toBe(false);
+    expect(full.recurring).toBe('monthly');
+  }, 60_000);
+
+  it('6) zły podpis na zdarzeniu cyklu życia: 400 invalid_signature, jak dla checkoutu', async () => {
+    const payload = invoicePaidPayload32('evt_cf32_invoice_zly_podpis', 'sub_test_cf32', PERIOD_END_1);
+    await expect(
+      handleStripeWebhook(envStripe32(), webhookReq32(payload, sign32(payload, 'whsec_zly_sekret_cf32'))),
+    ).rejects.toMatchObject({ status: 400, code: 'invalid_signature' });
   }, 60_000);
 });
 

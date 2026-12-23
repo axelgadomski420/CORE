@@ -37,7 +37,7 @@ function errText(body, status) {
 // Ekosystem, Potwierdzenia, Licznik itd.). Zamiast surowego błędu
 // API — zachęta zgodna z modelem rejestracji właściciela: darmowe
 // konto daje numer ID i samouczek, pełne konto (dostęp do aplikacji)
-// włącza się po samouczku za 15 zł jednorazowo.
+// włącza się po samouczku — abonament 15 zł miesięcznie (CF-32).
 function loginEncouragement() {
   return '<div class="empty">Te dane zobaczysz po zalogowaniu.<br>Nie masz konta? Załóż je za darmo — od razu dostaniesz swój numer ID i samouczek, a pełne konto z dostępem do aplikacji włączysz po samouczku za 15 zł miesięcznie.' +
     '<div class="row" style="margin-top:10px"><button class="act goto-login" type="button">Zaloguj się</button><button class="ghost goto-register" type="button">Załóż darmowe konto</button></div></div>';
@@ -500,7 +500,7 @@ function refreshTelephony() {
   api('/v1/core/telephony').then(function (r) {
     if (r.status !== 200) { $('telephonyBox').innerHTML = '<span class="empty">Brak danych — sprawdź klucz API.</span>'; return; }
     if (r.body.status === 'telephony_unconfigured') {
-      $('telephonyBox').innerHTML = '<span class="empty">telephony_unconfigured — żadna integracja telefoniczna nie jest zarejestrowana dla tej organizacji, więc CORE nie ma żadnych danych o połączeniach. Zarejestruj integrację ze statusem połączeń (tool_name: telephony_call_status), aby tu widzieć prawdziwe zdarzenia. Połączeń 24/7 nie prowadzi przeglądarka — od tego jest mostek SIP po stronie integracji.</span>';
+      $('telephonyBox').innerHTML = '<span class="empty">Telefonia niedostępna — żadna integracja telefoniczna nie jest zarejestrowana dla tej organizacji, więc CORE nie ma żadnych danych o połączeniach. Zarejestruj integrację ze statusem połączeń (tool_name: telephony_call_status), aby tu widzieć prawdziwe zdarzenia. Połączeń 24/7 nie prowadzi przeglądarka — od tego jest mostek SIP po stronie integracji.</span>';
       return;
     }
     var html = '<div class="kv"><span>Integracje telefoniczne</span><b>' + (r.body.integrations || []).length + '</b></div>';
@@ -528,7 +528,7 @@ function refreshNumbers() {
     html += kv('Wydatki miesięczne (znane)', (d.monthly_spend_minor / 100).toFixed(2) + ' ' + esc(s.currency || 'PLN'));
     html += kv('Numery wygasające w 7 dni', d.expiring_soon);
     if (d.status === 'unconfigured') {
-      html += '<div class="empty">unconfigured — brak sekretów ZADARMA_API_KEY / ZADARMA_API_SECRET w Workerze. Rejestr i ustawienia działają, ale żaden zakup się nie wykona.</div>';
+      html += '<div class="empty">Centrala Zadarma nie jest jeszcze podłączona (brak kluczy API po stronie serwera). Rejestr i ustawienia działają, ale żaden zakup się nie wykona.</div>';
     }
     (d.numbers || []).forEach(function (n) {
       html += '<div class="kv"><span>' + esc(n.number) + ' · ' + esc(n.role) + (n.person_id ? ' · ' + esc(n.person_id) : '') + '</span><b>' + esc(n.status) + (n.period_end ? ' · do ' + esc(String(n.period_end).slice(0, 10)) : '') + '</b></div>';
@@ -544,7 +544,7 @@ function refreshNumbers() {
 $('btnBuyMain').addEventListener('click', function () {
   api('/v1/core/numbers/orders', { method: 'POST', body: JSON.stringify({ role: 'core_main' }) }).then(function (r) {
     $('numbersNote').textContent = r.status === 409
-      ? 'telephony_unconfigured — ustaw sekrety Zadarma w Workerze, zanim kupisz numer.'
+      ? 'Telefonia nieskonfigurowana — najpierw podłącz centralę Zadarma, zanim kupisz numer.'
       : 'Wynik: ' + (r.body.outcome || ('HTTP ' + r.status)) + (r.body.outcome === 'pending_approval' ? ' — zamówienie czeka w „Potwierdzeniach".' : '');
     refreshNumbers();
     if (typeof refreshApprovals === 'function') refreshApprovals();
@@ -831,7 +831,7 @@ $('btnBuy').addEventListener('click', function () {
   buyViaCheckout('/v1/core/agents/checkout', 'buyNote', function () {
     api('/v1/core/agents', { method: 'POST', body: JSON.stringify({ label: 'Agent CORE' }) }).then(function (r) {
       $('buyNote').textContent = r.status === 201
-        ? 'Dodano agenta: +60 minut stacjonarnych i +60 komórkowych, +99 zł brutto/mies. Płatność nadal payment_unconfigured (aktywacja manualna).'
+        ? 'Dodano agenta: +60 minut stacjonarnych i +60 komórkowych, +99 zł brutto/mies. Płatność: aktywacja manualna (system płatności niedostępny).'
         : 'Błąd: ' + errText(r.body, r.status);
       refreshCounter();
       refreshMinutesPill();
@@ -842,7 +842,7 @@ $('btnBuyPack').addEventListener('click', function () {
   buyViaCheckout('/v1/core/minute-packs/checkout', 'packNote', function () {
     api('/v1/core/minute-packs', { method: 'POST', body: '{}' }).then(function (r) {
       $('packNote').textContent = r.status === 201
-        ? 'Dokupiono pakiet: +200 minut komórkowych i +100 stacjonarnych za 49 zł brutto. Płatność nadal payment_unconfigured (aktywacja manualna).'
+        ? 'Dokupiono pakiet: +200 minut komórkowych i +100 stacjonarnych za 49 zł brutto. Płatność: aktywacja manualna (system płatności niedostępny).'
         : 'Błąd: ' + errText(r.body, r.status);
       refreshCounter();
       refreshMinutesPill();
@@ -884,7 +884,7 @@ $('btnBuyTest').addEventListener('click', function () {
     if (r.status === 409 && r.body.error && r.body.error.code === 'payment_unconfigured') {
       api('/v1/core/test', { method: 'POST', body: JSON.stringify({ learning_consent: consent }) }).then(function (r2) {
         $('testNote').textContent = r2.status === 201
-          ? 'Test aktywowany ręcznie (payment_unconfigured): 30 dni, maks. 30 zapytań AI dziennie, numer zgłoszony do workflow numerów.'
+          ? 'Test aktywowany ręcznie (płatność niedostępna): 30 dni, maks. 30 zapytań AI dziennie, numer zgłoszony do workflow numerów.'
           : 'Błąd: ' + errText(r2.body, r2.status);
         refreshTest();
       });
@@ -897,7 +897,7 @@ $('btnTopup').addEventListener('click', function () {
   buyViaCheckout('/v1/core/test/topup/checkout', 'topupNote', function () {
     api('/v1/core/test/topup', { method: 'POST', body: '{}' }).then(function (r) {
       $('topupNote').textContent = r.status === 201
-        ? 'Doładowano: +7 dni testu i numeru (aktywacja manualna, payment_unconfigured).'
+        ? 'Doładowano: +7 dni testu i numeru (aktywacja manualna — płatność niedostępna).'
         : 'Błąd: ' + errText(r.body, r.status);
       refreshTest();
     });
@@ -1013,11 +1013,11 @@ function refreshIntegrations() {
       sel.appendChild(o);
     });
     sel.value = appKeys[current] ? current : '*';
-    $('appsList').innerHTML = '<b>Podpięte aplikacje (app_key):</b> ' + ['*'].concat(Object.keys(appKeys).filter(function (k) { return k !== '*'; })).map(esc).join(', ');
+    $('appsList').innerHTML = '<b>Podpięte aplikacje:</b> ' + ['*'].concat(Object.keys(appKeys).filter(function (k) { return k !== '*'; })).map(esc).join(', ');
     var filter = sel.value;
     var shown = filter === '*' ? items : items.filter(function (i) { return i.app_key === filter || i.app_key === '*'; });
     if (shown.length === 0) { $('intList').innerHTML = '<span class="empty">Brak zarejestrowanych integracji.</span>'; return; }
-    var html = '<table><tr><th>Narzędzie</th><th>app_key</th><th>Endpoint</th><th>Metoda</th><th>Status</th><th>Preset</th><th>Async</th><th>Approval</th><th>Filler</th></tr>';
+    var html = '<table><tr><th>Narzędzie</th><th>Aplikacja</th><th>Endpoint</th><th>Metoda</th><th>Status</th><th>Preset</th><th>Async</th><th>Approval</th><th>Filler</th></tr>';
     shown.forEach(function (i) {
       html += '<tr><td>' + esc(i.tool_name) + '</td><td>' + esc(i.app_key) + '</td><td>' + esc(i.endpoint_url) + '</td><td>' + esc(i.method) + '</td><td>' + esc(i.status) + '</td><td>' + esc(i.preset_key || '—') + '</td><td>' + (i.async_queue_after ? 'tak' : 'nie') + '</td><td>' + (i.requires_approval ? 'tak' : 'nie') + '</td><td>' + esc(i.filler_phrase || '—') + '</td></tr>';
     });
@@ -1548,9 +1548,9 @@ function refreshAdmin() {
     if (d.configured) {
       html = kv('Status', 'configured — źródło: ' + (d.source === 'env' ? 'sekrety Workera' : 'panel admina') + ' · klucz …' + esc(d.key_last4 || '????'));
     } else {
-      html = kv('Status', 'unconfigured — brak kluczy Zadarma');
+      html = kv('Status', 'niepodłączona — brak kluczy Zadarma');
     }
-    if (!d.vault_available) html += '<div class="empty">Skarbiec panelu niedostępny: Worker nie ma sekretu PEOPLE_HMAC_KEY — wklejenie kluczy jest wyłączone do czasu jego ustawienia (albo ustaw sekrety ZADARMA_* w Workerze).</div>';
+    if (!d.vault_available) html += '<div class="empty">Skarbiec panelu niedostępny: po stronie serwera brakuje klucza szyfrowania — wklejenie kluczy jest wyłączone do czasu jego ustawienia (albo ustaw klucze Zadarma w panelu Cloudflare).</div>';
     $('zadarmaCredBox').innerHTML = html;
     $('btnZadarmaSave').disabled = !d.vault_available;
   });
@@ -2088,6 +2088,9 @@ if ($('btnRegressionRun')) $('btnRegressionRun').addEventListener('click', funct
 // jak dotąd i omija ten przepływ.
 var ecoAccount = null;
 var ecoMailAddress = null;
+// CF-32: adres zawieszony po zakończeniu abonamentu pełnej
+// rejestracji (z /me) — profil pokazuje uczciwy komunikat.
+var ecoMailSuspended = false;
 var ecoAppLinks = [];
 var ecoPhone = null;
 var regConfig = null;
@@ -2110,6 +2113,7 @@ function bootEcosystem() {
     if (r.status !== 200) { showView('login'); return; }
     ecoAccount = r.body.account;
     ecoMailAddress = r.body.mail_address || null;
+    ecoMailSuspended = r.body.mail_suspended === true;
     ecoAppLinks = r.body.app_links || [];
     ecoPhone = r.body.phone || null;
     renderAccountCard();
@@ -2202,7 +2206,7 @@ $('btnNipLookup').addEventListener('click', function () {
       var b = r.body || {};
       if (b.status === 'invalid_nip') { status.textContent = 'Ten NIP ma nieprawidłową sumę kontrolną — sprawdź cyfry. Nic nie pobrałem.'; return; }
       if (b.status === 'gus_unconfigured') {
-        status.textContent = 'Rejestr GUS nie jest jeszcze podłączony na serwerze (gus_unconfigured — brak klucza GUS BIR). Wpisz nazwę i adres ręcznie; białą listę VAT sprawdziłem osobno poniżej.';
+        status.textContent = 'Rejestr GUS nie jest jeszcze podłączony na serwerze. Wpisz nazwę i adres ręcznie; białą listę VAT sprawdziłem osobno poniżej.';
       } else if (b.status === 'not_found') {
         status.textContent = 'GUS nie znalazł podmiotu o tym NIP-ie. Wpisz dane ręcznie albo popraw NIP.';
       } else if (b.status === 'found' && b.profile) {
@@ -2467,7 +2471,7 @@ function renderProfile() {
   var rows = [];
   rows.push(['E-mail (login)', ecoAccount.email || '—']);
   rows.push(['Telefon kontaktowy', ecoAccount.phone || 'nie podano']);
-  rows.push(['Adres @axui.pl', ecoMailAddress || (isPreliminary() ? 'powstanie przy pełnej rejestracji' : '—')]);
+  rows.push(['Adres @axui.pl', ecoMailSuspended && ecoMailAddress ? ecoMailAddress + ' (zawieszony — wróci po wznowieniu abonamentu)' : (ecoMailAddress || (isPreliminary() ? 'powstanie przy pełnej rejestracji' : '—'))]);
   // Numer AXUI z silnika numerów: prawdziwy numer, prawdziwy
   // status zamówienia albo uczciwe "jeszcze nie" — nigdy atrapa.
   var phoneState;
@@ -2510,6 +2514,11 @@ function renderOffer() {
   if (!isPreliminary()) {
     $('offerMsg').textContent = 'To konto jest już pełne — adres i profil działają. Miłego mieszkania w miasteczku!';
     $('btnOfferBuy').hidden = true;
+  } else if (ecoMailSuspended) {
+    // CF-32: konto po zakończeniu abonamentu — uczciwy stan
+    // i prosta droga powrotu (ten sam adres, ten sam numer ID).
+    $('offerMsg').textContent = 'Twój abonament pełnej rejestracji się zakończył, więc konto wróciło do etapu darmowego. Numer ID i Twoje dane zostały na miejscu, a adres @axui.pl jest zawieszony — po wznowieniu abonamentu wróci ten sam adres.';
+    $('btnOfferBuy').hidden = false;
   }
 }
 $('btnOfferBuy').addEventListener('click', function () {
@@ -2542,7 +2551,7 @@ var TUT_STEPS = [
   { title: 'Concordia', body: 'Concordia to gra strategiczna ekosystemu, w której Twój numer konta jest numerem Twojej postaci: era trwa 100 prawdziwych dni, bez przyspieszaczy i płacenia za przewagę.', view: 'ecosystem' },
   { title: '„RODO i prawo" — wszystko w jednym miejscu', body: 'Każda aplikacja AXUI ma jedną zakładkę „RODO i prawo": polityka prywatności, polityka cookies, regulamin i klauzula AI, a przy niej Twoje zgody. Bez szukania po stopkach i bez prawniczego żargonu tam, gdzie da się po ludzku.', view: 'legal' },
   { title: '„Więcej" — cała maszyneria', body: 'Pod przyciskiem „Więcej" mieszka reszta: Mission Control, licznik minut, integracje, pamięć i pomoc. Na co dzień nie musisz tam zaglądać — od tego jest rozmowa. Kombajn jest w środku, spokój na zewnątrz.', view: 'more' },
-  { title: 'Pełne konto — Twój wybór, bez presji', body: 'Samouczek masz za sobą. Konto wstępne zostaje z Tobą bezterminowo: numer ID, profil wstępny i ten samouczek masz za darmo, ile chcesz. Pełna rejestracja (15 zł jednorazowo, bez subskrypcji) dokłada: dostęp do aplikacji, adres @axui.pl i pełny epicki profil. Zobacz ofertę, kiedy chcesz — nic nie wygasa i nic nie nalicza się samo.', view: 'offer' },
+  { title: 'Pełne konto — Twój wybór, bez presji', body: 'Samouczek masz za sobą. Konto wstępne zostaje z Tobą bezterminowo: numer ID, profil wstępny i ten samouczek masz za darmo, ile chcesz. Pełna rejestracja to abonament 15 zł miesięcznie. Odnawia się co miesiąc; możesz go zakończyć, kiedy chcesz — konto wraca wtedy do etapu darmowego, a numer ID i Twoje dane zostają. Pełne konto dokłada: dostęp do aplikacji, adres @axui.pl i pełny epicki profil. Zobacz ofertę, kiedy chcesz — nic nie wygasa i samo z siebie nic się nie włącza.', view: 'offer' },
   { title: 'To wszystko. Miłego mieszkania!', body: 'Samouczek znajdziesz zawsze w swoim profilu („Samouczek jeszcze raz"). A teraz: zajrzyj do profilu, a gdy zechcesz — porozmawiaj z CORE albo włącz pełne konto. Powodzenia w miasteczku!', view: 'profile' },
 ];
 var tutStep = 0;
@@ -2615,15 +2624,15 @@ function refreshEcosystem() {
     var d = r.body;
     statusEl.innerHTML = d.status === 'ready'
       ? 'AppLink: <b>gotowe</b> — przejścia działają na jednorazowych tokenach (5 minut, jedno użycie). Powiązania tej organizacji są aktywne od rejestracji.'
-      : 'AppLink: <b>applink_unconfigured</b> — serwer nie ma jeszcze wspólnego sekretu ekosystemu, więc przejścia bez logowania są wyłączone. Aplikacje działają osobno, każda z własnym logowaniem.';
+      : 'Przejścia między aplikacjami: <b>wyłączone</b> — serwer nie ma jeszcze wspólnego klucza ekosystemu, więc przejścia bez logowania są wyłączone. Aplikacje działają osobno, każda z własnym logowaniem.';
     var icons = { core: '◉', saldo: '●', halo: '◠' };
     appsEl.innerHTML = d.apps.map(function (a) {
       var btn = a.is_here
         ? '<span class="eco-state">Jesteś tutaj — to dom Twojego konta i mózg ekosystemu.</span>'
         : a.url_status !== 'ready'
-          ? '<span class="eco-state">Adres tej aplikacji nie jest jeszcze skonfigurowany (app_url_unconfigured) — przejście włączy się, gdy aplikacja stanie na produkcji.</span>'
+          ? '<span class="eco-state">Adres tej aplikacji nie jest jeszcze skonfigurowany — przejście włączy się, gdy aplikacja stanie na produkcji.</span>'
           : '<button class="act" data-applink="' + a.key + '"' + (d.status !== 'ready' ? ' disabled' : '') + '>Przejdź do ' + esc(a.name) + '</button>' +
-            (d.status !== 'ready' ? ' <span class="eco-state">niedostępne przy applink_unconfigured</span>' : '');
+            (d.status !== 'ready' ? ' <span class="eco-state">przejścia między aplikacjami wyłączone</span>' : '');
       return '<div class="card eco-app"><div class="eco-ico dot-' + a.key + '" aria-hidden="true">' + icons[a.key] + '</div>' +
         '<div class="grow"><b>' + esc(a.name) + '</b> <span class="eco-state">· powiązanie: ' + esc(a.link_status) + '</span>' +
         '<p class="meta" style="margin:4px 0 10px">' + esc(a.role) + '</p>' + btn + '</div></div>';
@@ -2637,7 +2646,7 @@ function applinkGo(target, btn) {
   btn.disabled = true;
   api('/v1/applink/tokens', { method: 'POST', body: JSON.stringify({ target_app: target }) }).then(function (r) {
     if (r.status !== 201 || !r.body.url) {
-      $('ecoStatus').textContent = 'Przejście niedostępne: ' + (r.body.url_status === 'app_url_unconfigured' ? 'adres aplikacji nie jest skonfigurowany (app_url_unconfigured)' : errText(r.body, r.status));
+      $('ecoStatus').textContent = 'Przejście niedostępne: ' + (r.body.url_status === 'app_url_unconfigured' ? 'adres aplikacji nie jest skonfigurowany' : errText(r.body, r.status));
       btn.disabled = false;
       return;
     }
@@ -2703,7 +2712,7 @@ function captureVideoFrame() {
       speak(r.body.text);
     } else if (r.status === 503) {
       stopVideo();
-      videoStatusLine('Tryb wideo wyłączony przez serwer: żaden skonfigurowany model nie przyjmuje obrazu (vision_unconfigured). Kamera została wyłączona.');
+      videoStatusLine('Tryb wideo wyłączony przez serwer: żaden skonfigurowany model nie przyjmuje obrazu. Kamera została wyłączona.');
     }
   }).catch(function () { videoState.busy = false; });
 }
@@ -2731,7 +2740,7 @@ function startVideo() {
   if (videoState.known === 'ready') { begin(); return; }
   checkVisionAvailability().then(function (status) {
     if (status !== 'ready') {
-      videoStatusLine('Tryb wideo niedostępny: żaden skonfigurowany model nie przyjmuje obrazu (vision_unconfigured) — kamera nie zostanie włączona.');
+      videoStatusLine('Tryb wideo niedostępny: żaden skonfigurowany model nie przyjmuje obrazu — kamera nie zostanie włączona.');
       return;
     }
     begin();

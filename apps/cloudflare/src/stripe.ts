@@ -24,7 +24,7 @@
  * grants nothing — there is no e-mail login in this product.
  */
 import { HttpError, type ApiKeyContext } from './auth.js';
-import { activateFullRegistration } from './accounts.js';
+import { activateFullRegistration, deactivateFullRegistration, loadAccountBySubscriptionId } from './accounts.js';
 import { buyCoreAgent, buyMinutePack } from './core.js';
 import { activateAppEntitlement } from './entitlements.js';
 import { activateTestPlan, applyTestTopup } from './testplan.js';
@@ -108,8 +108,10 @@ export async function createCheckoutSession(
   const form: Record<string, string> = {
     // 'lens' is LENS PRO: a monthly subscription like the agent
     // (49 PLN gross/month, price created in Stripe by the LENS
-    // increment) — never a one-time payment.
-    mode: kind === 'agent' || kind === 'lens' ? 'subscription' : 'payment',
+    // increment) — never a one-time payment. CF-32: 'pelna_rejestracja'
+    // is a subscription too — full registration is 15 PLN gross/month
+    // (owner decision 2026-12-23 03:36; it was one-time in CF-30).
+    mode: kind === 'agent' || kind === 'lens' || kind === 'pelna_rejestracja' ? 'subscription' : 'payment',
     success_url: `${origin}/?platnosc=ok`,
     cancel_url: `${origin}/?platnosc=anulowano`,
     'line_items[0][price]': price,
@@ -118,6 +120,14 @@ export async function createCheckoutSession(
     'metadata[kind]': kind,
     client_reference_id: key.organizationId,
   };
+  // CF-32: the registration subscription carries the organization
+  // in its OWN metadata, so lifecycle events (invoice.paid,
+  // customer.subscription.deleted) resolve the account without
+  // guessing — the account also stores the subscription id.
+  if (kind === 'pelna_rejestracja') {
+    form['subscription_data[metadata][organization_id]'] = key.organizationId;
+    form['subscription_data[metadata][kind]'] = 'pelna_rejestracja';
+  }
   // CF-23: the test's learning consent travels in the session
   // metadata — it is the buyer's own explicit flag from the
   // checkout request, never inferred and never defaulted on.
@@ -159,6 +169,26 @@ interface StripeCheckoutSession {
   id: string;
   payment_status?: string;
   metadata?: Record<string, string>;
+  /** CF-32: sesja w trybie subscription niesie utworzoną
+   * subskrypcję i klienta — aktywacja zapisuje je na koncie. */
+  subscription?: string | null;
+  customer?: string | null;
+}
+
+/** CF-32: faktura abonamentu (invoice.paid) — odnawia okres
+ * pełnej rejestracji albo reaktywuje konto po powrocie. */
+interface StripeInvoice {
+  id: string;
+  subscription?: string | null;
+  customer?: string | null;
+  lines?: { data?: { period?: { end?: number } }[] };
+}
+
+/** CF-32: obiekt zdarzenia customer.subscription.deleted TO
+ * jest subskrypcja — jej id wskazuje konto. */
+interface StripeSubscriptionObject {
+  id: string;
+  metadata?: Record<string, string>;
 }
 
 /**
@@ -178,6 +208,12 @@ export async function handleStripeWebhook(env: Env, req: Request): Promise<Recor
   const ok = await verifyStripeSignature(secret, payload, req.headers.get('stripe-signature'), Math.floor(Date.now() / 1000));
   if (!ok) throw new HttpError(400, 'invalid_signature', 'Stripe-Signature verification failed. (Podpis webhooka Stripe nieprawidłowy.)');
   const event = JSON.parse(payload) as { id?: string; type?: string; data?: { object?: StripeCheckoutSession } };
+  // CF-32: cykl życia abonamentu pełnej rejestracji ma własną
+  // gałąź (odnowienie / reaktywacja / zakończenie) — checkout
+  // zostaje jak był.
+  if (event.type === 'invoice.paid' || event.type === 'customer.subscription.deleted') {
+    return handleSubscriptionLifecycle(env, event.type, event.id ?? '', event.data?.object as unknown);
+  }
   if (event.type !== 'checkout.session.completed') return { received: true, ignored: event.type ?? 'unknown' };
   const session = event.data?.object;
   if (!session?.id) return { received: true, ignored: 'no_session' };
@@ -219,13 +255,20 @@ export async function handleStripeWebhook(env: Env, req: Request): Promise<Recor
       return { received: true, activated: 'lens', app_key: 'lens', entitlement_id: entitlement.id };
     }
     if (kind === 'pelna_rejestracja') {
-      // CF-30: PEŁNA rejestracja konta (15 zł jednorazowo, model
-      // dwuetapowy właściciela 2026-12-23 02:47) — konto wstępne
-      // przechodzi w pełne: adres @axui.pl przydzielony odpornie
-      // na kolizje, status 'active', epicki profil odblokowany.
+      // CF-30/CF-32: PEŁNA rejestracja konta — ABONAMENT
+      // 15 zł/mies. (model dwuetapowy właściciela 2026-12-23
+      // 02:47; abonament decyzją 2026-12-23 03:36) — konto
+      // wstępne przechodzi w pełne: adres @axui.pl przydzielony
+      // odpornie na kolizje, status 'active', epicki profil
+      // odblokowany. Sesja jest w trybie subscription, więc
+      // aktywacja zapisuje na koncie identyfikatory subskrypcji
+      // i klienta — po nich trafiają zdarzenia cyklu życia.
       // Dokładnie-raz: roszczenie stripe_events wyżej + idempotencja
       // samej aktywacji (drugie przejście zwraca alreadyActive).
-      const result = await activateFullRegistration(env, organizationId, session.id);
+      const result = await activateFullRegistration(env, organizationId, session.id, {
+        subscriptionId: session.subscription ?? null,
+        customerId: typeof session.customer === 'string' ? session.customer : null,
+      });
       return { received: true, activated: 'pelna_rejestracja', account_id: result.account.id, mail_address: result.mailAddress, already_active: result.alreadyActive, numbers: result.numbers };
     }
     const { pack } = await buyMinutePack(env, actor, { paymentStatus: 'paid', activation: 'stripe_webhook', ref: session.id });
@@ -234,4 +277,76 @@ export async function handleStripeWebhook(env: Env, req: Request): Promise<Recor
     await db.prepare('DELETE FROM stripe_events WHERE session_id = ?').bind(session.id).run().catch(() => undefined);
     throw e;
   }
+}
+
+/**
+ * CF-32: zdarzenia cyklu życia abonamentu PEŁNEJ rejestracji.
+ *
+ *  - invoice.paid — odnowienie: konto 'full' dostaje tylko nowy
+ *    koniec okresu (registration_period_end z linii faktury);
+ *    konto 'free' Z TĄ subskrypcją (powrót po zakończeniu) jest
+ *    reaktywowane przez activateFullRegistration — ten sam
+ *    adres wraca spod zawieszenia.
+ *  - customer.subscription.deleted — zakończenie: Stripe wysyła
+ *    je DOKŁADNIE z końcem opłaconego okresu (także przy
+ *    cancel_at_period_end), więc konto wraca do etapu 'free'
+ *    przez deactivateFullRegistration bez własnych timerów.
+ *    Samo invoice.payment_failed świadomie niczego nie zmienia
+ *    — dunning kończy się zdarzeniem deleted, które obsługujemy.
+ *
+ * Dokładnie-raz: roszczenie w stripe_subscription_events
+ * (event_id jako PRIMARY KEY) PRZED obsługą; porażka obsługi
+ * zwalnia roszczenie i rzuca wyjątek, żeby retry Stripe mógł
+ * się udać. Zdarzenia subskrypcji, których nie znamy (agent,
+ * LENS, cudze konta), są uczciwie ignorowane — nie nasza oś.
+ */
+async function handleSubscriptionLifecycle(
+  env: Env,
+  type: 'invoice.paid' | 'customer.subscription.deleted',
+  eventId: string,
+  object: unknown,
+): Promise<Record<string, unknown>> {
+  const db = env.DB;
+  const subscriptionId = type === 'invoice.paid'
+    ? ((object as StripeInvoice | undefined)?.subscription ?? null)
+    : ((object as StripeSubscriptionObject | undefined)?.id ?? null);
+  if (!subscriptionId) return { received: true, ignored: 'no_subscription' };
+  const account = await loadAccountBySubscriptionId(db, subscriptionId);
+  const claim = await db
+    .prepare('INSERT INTO stripe_subscription_events (event_id, subscription_id, type, organization_id, created_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT(event_id) DO NOTHING')
+    .bind(eventId, subscriptionId, type, account?.organization_id ?? null, new Date().toISOString())
+    .run();
+  if (!claim.meta.changes) return { received: true, duplicate: true };
+  if (!account) return { received: true, ignored: 'unknown_subscription' };
+  try {
+    if (type === 'customer.subscription.deleted') {
+      const result = await deactivateFullRegistration(env, subscriptionId, eventId);
+      return { received: true, deactivated: 'pelna_rejestracja', account_id: result.account?.id, already_free: result.alreadyFree ?? false };
+    }
+    const invoice = object as StripeInvoice;
+    if (account.registration_stage === 'free') {
+      // Powrót po zakończeniu: opłacona faktura reaktywuje konto.
+      const result = await activateFullRegistration(env, account.organization_id, eventId, {
+        subscriptionId,
+        customerId: typeof invoice.customer === 'string' ? invoice.customer : null,
+      });
+      await storeRegistrationPeriodEnd(env, subscriptionId, invoice);
+      return { received: true, reactivated: 'pelna_rejestracja', account_id: result.account.id, mail_address: result.mailAddress };
+    }
+    await storeRegistrationPeriodEnd(env, subscriptionId, invoice);
+    return { received: true, renewed: 'pelna_rejestracja', account_id: account.id };
+  } catch (e) {
+    await db.prepare('DELETE FROM stripe_subscription_events WHERE event_id = ?').bind(eventId).run().catch(() => undefined);
+    throw e;
+  }
+}
+
+/** Koniec bieżącego opłaconego okresu z linii faktury (epoch → ISO). */
+async function storeRegistrationPeriodEnd(env: Env, subscriptionId: string, invoice: StripeInvoice): Promise<void> {
+  const endEpoch = invoice.lines?.data?.[0]?.period?.end;
+  if (typeof endEpoch !== 'number' || !Number.isFinite(endEpoch)) return;
+  await env.DB
+    .prepare('UPDATE ecosystem_accounts SET registration_period_end = ?, updated_at = ? WHERE stripe_subscription_id = ?')
+    .bind(new Date(endEpoch * 1000).toISOString(), new Date().toISOString(), subscriptionId)
+    .run();
 }

@@ -164,16 +164,23 @@ def gh_push(delta, message):
 # tego shipa padł właśnie na „duplicate column name:
 # registration_stage", co jest dowodem zastosowania; lista pusta
 # zgodnie z konwencją poprzednich shipów).
-MIGRATIONS_TO_APPLY = []
+# Ship 0.62.0-rejestracja-abonament: migracja 0046 (kolumny
+# subskrypcji na ecosystem_accounts + suspended_at adresu +
+# tabela stripe_subscription_events) + PODMIANA bindingu
+# STRIPE_PRICE_REJESTRACJA na cenę abonamentową (atomowo z kodem:
+# tryb subscription wchodzi razem z ceną recurring).
+MIGRATIONS_TO_APPLY = ["0046_registration_subscription.sql"]
 
 # Dodatkowe bindingi plain_text dokładane przy deployu tego shipa
 # (id ceny to nie sekret — wzorzec STRIPE_PRICE_* z panelu właściciela).
 EXTRA_PLAIN_BINDINGS = {
     # LENS PRO (CF-29): produkt prod_VrMydJG2zdQ46G, cena 49 zł/mies.
     "STRIPE_PRICE_LENS": "price_1UpeEpQymJpBfC1EVi1zf6p2",
-    # Pełna rejestracja AXUI (CF-30): produkt prod_VrNUOoHuT6XKp3,
-    # cena 15 zł jednorazowo (one_time, PLN, brutto).
-    "STRIPE_PRICE_REJESTRACJA": "price_1UpejbQymJpBfC1EVVYe76BZ",
+    # Pełna rejestracja AXUI (CF-30/CF-32): produkt
+    # prod_VrNUOoHuT6XKp3, cena ABONAMENTOWA 15 zł/mies.
+    # (recurring monthly, PLN, brutto) — od 0.62 PODMIENIANA
+    # na Workerze razem z kodem trybu subscription.
+    "STRIPE_PRICE_REJESTRACJA": "price_1UpfT4QymJpBfC1EEkPxNEJQ",
 }
 
 
@@ -226,9 +233,16 @@ def deploy_bundle(bundle_path, version):
     if not found:
         bindings.append({"name": "APP_VERSION", "type": "plain_text", "text": version})
     for extra_name, extra_text in EXTRA_PLAIN_BINDINGS.items():
-        if not any(b.get("name") == extra_name for b in bindings):
+        existing = next((b for b in bindings if b.get("name") == extra_name), None)
+        if existing is None:
             bindings.append({"name": extra_name, "type": "plain_text", "text": extra_text})
             log("deploy", f"binding added: {extra_name}")
+        elif existing.get("text") != extra_text:
+            # CF-32: wartość ma być PODMIENIANA także gdy binding
+            # już istnieje (podmiana ceny rejestracji na
+            # abonamentową) — samo dopisywanie brakujących to za mało.
+            existing["text"] = extra_text
+            log("deploy", f"binding replaced: {extra_name}")
     metadata = {"main_module": "index.js", "bindings": bindings,
                 "compatibility_date": st.get("compatibility_date")}
     if st.get("compatibility_flags"):
