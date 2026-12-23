@@ -6509,8 +6509,12 @@ describe('CF-13 LUMEN (visual identity layer)', () => {
     // 0.64: kanwy sygnału i pieczęcie widoków-pułapek (Mission
     // Control, Sny) odeszły ze starą powłoką. Znak AX (.seal) zostaje,
     // a tożsamość powłoki niesie domyślny motyw Concordia.
+    // 0.67 (DNA axui.pl): statyczna pieczęć marki w szynie odeszła —
+    // marka w nagłówku to prawdziwy znak AX (SVG, ścieżki M615 0)
+    // w klasie .brand, jak na axui.pl; .seal zostaje w treści (hero).
     expect(html).toContain('data-look="concordia"');
-    expect(html).toContain('class="seal"');
+    expect(html).toContain('class="brand"');
+    expect(html).toContain('M615 0');
     expect(html).not.toContain('sigChat');
     expect(html).not.toContain('hcChk');
     const css = await (await worker.fetch('http://radar.local/style.css')).text();
@@ -9895,7 +9899,13 @@ describe('CORE CF-31 (PORZĄDKI: nazwy ekosystemu, komunikaty bez logowania, bra
     const html = await (await worker.fetch('http://radar.local/')).text();
     expect(html).not.toContain('LUMLIST');
     expect(html).not.toContain('STORE');
-    expect(html).toContain('SALDO · HALO · LENS · LEGAL · CONCORDIA');
+    // 0.67 (DNA axui.pl): lista aplikacji w statycznej powłoce to
+    // linia sygnatury w stopce — nazwy jako osobne linki (.sig-apps),
+    // nie jeden węzeł tekstu jak dawna stopka szyny.
+    expect(html).toContain('class="sig-apps"');
+    for (const app of ['SALDO', 'HALO', 'LENS', 'LEGAL', 'CONCORDIA']) {
+      expect(html).toContain('>' + app + '<');
+    }
     const appJs = await (await worker.fetch('http://radar.local/app.js')).text();
     expect(appJs).not.toContain('LUMLIST');
     expect(appJs).toContain('CORE · SALDO · HALO · LENS · LEGAL · CONCORDIA');

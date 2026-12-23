@@ -1,0 +1,35 @@
+CORE 0.67.0-dna-pro — korekta pinów testów powłoki po przyroście DNA (tylko testy; kod aplikacji bez zmian)
+
+Po shipie 0.67.0-dna-pro pełny zestaw testów puszczone w tej samej
+sesji dał wynik gorszy niż odnotowano przy shipie — uczciwy zapis:
+bieg obciążony równoległą pracą stanowiska zrzutów: 18 porażek;
+czysty bieg: 6 porażek na 655 (649 passed). Rozkład czystego biegu:
+
+- 2 porażki prawdziwe, z tego przyrostu: piny w test/worker.test.ts
+  na starą statyczną powłokę, których aktualizacja umknęła przy
+  głównym shipie:
+  (a) CF-13 oczekiwał 'class="seal"' w serwowanym HTML — statyczna
+      pieczęć marki w szynie; 0.67 zastąpił ją prawdziwym znakiem
+      AX w nagłówku. Pin zaktualizowany: 'class="brand"' + ścieżki
+      znaku 'M615 0', z komentarzem 0.67.
+  (b) CF-31 oczekiwał literalnego ciągu 'SALDO · HALO · LENS ·
+      LEGAL · CONCORDIA' — dawna stopka szyny jednym węzłem tekstu;
+      nowa linia sygnatury niesie te same nazwy jako osobne linki.
+      Pin zaktualizowany: 'class="sig-apps"' + obecność linku każdej
+      aplikacji, z komentarzem 0.67.
+  Po poprawkach: test/worker.test.ts samodzielnie 290/290 zielonych.
+
+- 4 porażki to TestTimeoutError (sztywny limit 5000 ms) w testach
+  backendu niedotkniętych tym przyrostem (quota-cascade: kaskada
+  429; scenarios: wsad S1–S5; token-economy: wybór modelu czatu ×2).
+  W biegu weryfikacyjnym tych trzech plików wszystkie cztery testy
+  PRZESZŁY (44/45; jedyna porażka to timeout innego testu z tego
+  samego pliku scenarios, który w czystym biegu pełnym przechodził).
+  Zmienna porażka zawsze w tym samym trybie limitu czasu, na
+  komórce 1,5 CPU przy 30 workerach zestawu — defekt środowiska
+  testowego, nie kodu; odnotowane bez zmiany limitów (to nie jest
+  zakres tego przyrostu).
+
+Ta korekta zmienia wyłącznie test/worker.test.ts. Bundle Workera,
+pliki public/ i APP_VERSION (0.67.0-dna-pro) bez zmian; deploy w tym
+shipie jest idempotentny, a push domyka prawdę repozytorium.
