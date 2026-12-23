@@ -159,7 +159,12 @@ def gh_push(delta, message):
 # binding STRIPE_PRICE_LENS dokładany w deploy_bundle (EXTRA_PLAIN_BINDINGS).
 # Ship 0.60.0-epicka-rejestracja: migracja 0045 (registration_stage
 # + pola epickiego profilu) + binding STRIPE_PRICE_REJESTRACJA.
-MIGRATIONS_TO_APPLY = ["0045_epic_profile.sql"]
+# Ship 0.61.0-porzadki-bez-ustawien: BEZ nowych migracji (0045 jest
+# już zastosowana na produkcji przez ship 0.60 — pierwszy przebieg
+# tego shipa padł właśnie na „duplicate column name:
+# registration_stage", co jest dowodem zastosowania; lista pusta
+# zgodnie z konwencją poprzednich shipów).
+MIGRATIONS_TO_APPLY = []
 
 # Dodatkowe bindingi plain_text dokładane przy deployu tego shipa
 # (id ceny to nie sekret — wzorzec STRIPE_PRICE_* z panelu właściciela).
