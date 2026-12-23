@@ -3584,7 +3584,7 @@ describe('CF audit (whole edition)', () => {
       const freshDb = await fresh.getD1Database('DB');
       const migrationsDir = join(appDir, 'migrations');
       const files = readdirSync(migrationsDir).filter((f) => f.endsWith('.sql')).sort();
-      expect(files.length).toBe(43); // CF-15 added 0015, CF-16 added 0016, CF-10 added 0017-0019, CF-17 added 0020, CF-18 added 0021, CF-19 added 0022, CF-20 added 0023 (stripe_events), CF-21 added 0024 (ecosystem), CF-23 added 0025 (test plan), CF-22 added 0026 (applink tokens), CF-24 added 0027 (strategies + forecasts + context cache), CF-25 added 0028 (intent_requests), CF-26 added 0029 (model_forecasts), UI-UNIF added 0030 (user_theme_prefs), CF-27 added 0031 (failsafe: circuit_breakers, brain_mode_events, app_outbox, chat_response_cache), PIRAMIDA added 0032 (error_guardians), POTWÓR added 0033 (free_quota windows+state), ARCYDZIEŁO added 0034 (intent_app_handlers), DOWODY added 0035 (evidence presets tavily/firecrawl + evidence-brief template), POCZTA-AXUI added 0036 (ecosystem_mail_addresses), CF-14 etap 1 added 0037 (telephony calls/events/cases/pins + IVR settings), PROFIL ROZMÓWCY etap A added 0038 (telephony_cases.person_id + indeksy resolvera profilu), SILNIK SCENARIUSZY added 0039 (core_scenarios + core_scenario_signals + core_scenario_runs), E1 REJESTR NARZĘDZI added 0040 (tools + tool_rejections + tool_invocations), SKOK 1 REJESTR BRAKÓW added 0041 (capability_gaps), DOKUMENTY 0.53.0 added 0042 (generated_documents — szkice z generowania rozmową), CF-28 added 0043 (ecosystem_accounts.public_id — numer ID użytkownika)
+      expect(files.length).toBe(44); // CF-15 added 0015, CF-16 added 0016, CF-10 added 0017-0019, CF-17 added 0020, CF-18 added 0021, CF-19 added 0022, CF-20 added 0023 (stripe_events), CF-21 added 0024 (ecosystem), CF-23 added 0025 (test plan), CF-22 added 0026 (applink tokens), CF-24 added 0027 (strategies + forecasts + context cache), CF-25 added 0028 (intent_requests), CF-26 added 0029 (model_forecasts), UI-UNIF added 0030 (user_theme_prefs), CF-27 added 0031 (failsafe: circuit_breakers, brain_mode_events, app_outbox, chat_response_cache), PIRAMIDA added 0032 (error_guardians), POTWÓR added 0033 (free_quota windows+state), ARCYDZIEŁO added 0034 (intent_app_handlers), DOWODY added 0035 (evidence presets tavily/firecrawl + evidence-brief template), POCZTA-AXUI added 0036 (ecosystem_mail_addresses), CF-14 etap 1 added 0037 (telephony calls/events/cases/pins + IVR settings), PROFIL ROZMÓWCY etap A added 0038 (telephony_cases.person_id + indeksy resolvera profilu), SILNIK SCENARIUSZY added 0039 (core_scenarios + core_scenario_signals + core_scenario_runs), E1 REJESTR NARZĘDZI added 0040 (tools + tool_rejections + tool_invocations), SKOK 1 REJESTR BRAKÓW added 0041 (capability_gaps), DOKUMENTY 0.53.0 added 0042 (generated_documents — szkice z generowania rozmową), CF-28 added 0043 (ecosystem_accounts.public_id — numer ID użytkownika), CF-29 added 0044 (app_entitlements — uprawnienia aplikacji ekosystemu, LENS PRO)
       for (const file of files) {
         for (const statement of splitSqlStatements(readFileSync(join(migrationsDir, file), 'utf8'))) {
           await freshDb.prepare(statement).run();
@@ -7726,6 +7726,7 @@ describe('CF-20 Stripe payments and admin visibility', () => {
       STRIPE_WEBHOOK_SECRET: WH_SECRET,
       STRIPE_PRICE_AGENT: 'price_agent_fixture',
       STRIPE_PRICE_PACK: 'price_pack_fixture',
+      STRIPE_PRICE_LENS: 'price_lens_fixture',
       ADMIN_EMAIL: 'admin@example.test',
     }) as unknown as Env;
   const ctxFor = (org: string, scopes: string[]): ApiKeyContext => ({
@@ -7830,6 +7831,36 @@ describe('CF-20 Stripe payments and admin visibility', () => {
     expect(row?.mobile_minutes).toBe(200);
     expect(row?.landline_minutes).toBe(100);
     expect(row?.payment_status).toBe('paid');
+  });
+
+  it('CF-29: LENS checkout is a subscription on the LENS price; without the price it is honestly unconfigured', async () => {
+    expect(stripeKindConfigured(envStripe(), 'lens')).toBe(true);
+    const bare = { DB: db, STRIPE_SECRET_KEY: 'sk_test_fixture_not_real' } as unknown as Env;
+    expect(stripeKindConfigured(bare, 'lens')).toBe(false);
+    const session = await createCheckoutSession(envStripe(), ctxFor('org-stripe', ['core:write']), 'lens', 'http://radar.local');
+    expect(session.sessionId).toBe('cs_test_fixture');
+    const form = new URLSearchParams(stripeLastCheckoutBody);
+    expect(form.get('mode')).toBe('subscription');
+    expect(form.get('line_items[0][price]')).toBe('price_lens_fixture');
+    expect(form.get('metadata[organization_id]')).toBe('org-stripe');
+    expect(form.get('metadata[kind]')).toBe('lens');
+    await expect(createCheckoutSession(bare, ctxFor('org-stripe', ['core:write']), 'lens', 'http://radar.local')).rejects.toMatchObject({ code: 'payment_unconfigured' });
+  });
+
+  it('CF-29: a paid LENS webhook activates the lens entitlement on the organization exactly once', async () => {
+    const payload = completedPayload('cs_test_wh_lens', 'lens');
+    const res = (await handleStripeWebhook(envStripe(), webhookReq(payload, sign(payload, WH_SECRET)))) as { activated?: string; app_key?: string };
+    expect(res.activated).toBe('lens');
+    expect(res.app_key).toBe('lens');
+    const row = await db.prepare('SELECT status, source, ref FROM app_entitlements WHERE organization_id = ? AND app_key = ?')
+      .bind('org-stripe', 'lens').first<{ status: string; source: string; ref: string }>();
+    expect(row?.status).toBe('active');
+    expect(row?.source).toBe('stripe_webhook');
+    expect(row?.ref).toBe('cs_test_wh_lens');
+    const again = (await handleStripeWebhook(envStripe(), webhookReq(payload, sign(payload, WH_SECRET)))) as { duplicate?: boolean };
+    expect(again.duplicate).toBe(true);
+    const count = await db.prepare('SELECT COUNT(*) AS n FROM app_entitlements WHERE organization_id = ?').bind('org-stripe').first<{ n: number }>();
+    expect(count?.n).toBe(1);
   });
 
   it('worker level: /v1/core/status reports admin honestly and /v1/admin/* rejects non-admins', async () => {
@@ -8140,6 +8171,36 @@ describe('CORE CF-21 (DZIEŃ DOBRY: ecosystem registration, GUS auto-fill, conse
       expect(id).toBeGreaterThanOrEqual(100);
       expect(id).toBeLessThanOrEqual(999_999);
     }
+  }, 60_000);
+
+  it('CF-29: entitlements read is empty for a fresh account, /me carries it, LENS checkout honestly refuses when Stripe is not wired in the test env', async () => {
+    const reg = await api('/v1/ecosystem/register', null, {
+      method: 'POST',
+      body: JSON.stringify({
+        subject_type: 'osoba_prywatna',
+        display_name: 'Lena Uprawniona',
+        email: 'cf29-lens@example.pl',
+        password: 'silne-haslo-cf29',
+        consents: PRIVATE_CONSENTS,
+      }),
+    });
+    expect(reg.status).toBe(201);
+    const token = String(reg.body['session_token']);
+    const ent = await api('/v1/ecosystem/entitlements', token);
+    expect(ent.status).toBe(200);
+    expect(ent.body['entitlements']).toEqual([]);
+    const me = await api('/v1/ecosystem/me', token);
+    expect(me.body['entitlements']).toEqual([]);
+    const anon = await api('/v1/ecosystem/entitlements', null);
+    expect(anon.status).toBe(401);
+    // The test deployment has no Stripe keys: the checkout must
+    // refuse honestly (payment_unconfigured), never fake a session.
+    const checkout = await api('/v1/ecosystem/lens/checkout', token, { method: 'POST', body: '{}' });
+    expect(checkout.status).toBe(409);
+    expect((checkout.body['error'] as { code: string }).code).toBe('payment_unconfigured');
+    // And no entitlement appeared out of thin air.
+    const after = await api('/v1/ecosystem/entitlements', token);
+    expect(after.body['entitlements']).toEqual([]);
   }, 60_000);
 
   it('login, tutorial progress and session scope: the eco token works in the PWA but is NOT admin', async () => {

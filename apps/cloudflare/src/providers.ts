@@ -94,6 +94,9 @@ export interface Env {
   STRIPE_PRICE_PACK?: string;
   STRIPE_PRICE_TEST?: string;
   STRIPE_PRICE_TEST_TOPUP?: string;
+  /** CF-29: cena LENS PRO (produkt prod_VrMydJG2zdQ46G) — zakup
+   * aplikacji ekosystemu przez checkout CORE, rodzaj 'lens'. */
+  STRIPE_PRICE_LENS?: string;
   STRIPE_BASE_URL?: string;
   ADMIN_EMAIL?: string;
   /** POCZTA-AXUI (2026-12-18): domena pocztowa tożsamości ekosystemu

@@ -155,7 +155,16 @@ def gh_push(delta, message):
 # bezpośrednie API (ALTER + UNIQUE INDEX + backfill: jedyne konto
 # produkcyjne dostało #960639), więc lista jest pusta, żeby ALTER
 # nie padł na istniejącej kolumnie.
-MIGRATIONS_TO_APPLY = []
+# Ship 0.59.0-lens-przez-core: migracja 0044 (app_entitlements) +
+# binding STRIPE_PRICE_LENS dokładany w deploy_bundle (EXTRA_PLAIN_BINDINGS).
+MIGRATIONS_TO_APPLY = ["0044_app_entitlements.sql"]
+
+# Dodatkowe bindingi plain_text dokładane przy deployu tego shipa
+# (id ceny to nie sekret — wzorzec STRIPE_PRICE_* z panelu właściciela).
+EXTRA_PLAIN_BINDINGS = {
+    # LENS PRO (CF-29): produkt prod_VrMydJG2zdQ46G, cena 49 zł/mies.
+    "STRIPE_PRICE_LENS": "price_1UpeEpQymJpBfC1EVi1zf6p2",
+}
 
 
 def apply_migrations():
@@ -206,6 +215,10 @@ def deploy_bundle(bundle_path, version):
             found = True
     if not found:
         bindings.append({"name": "APP_VERSION", "type": "plain_text", "text": version})
+    for extra_name, extra_text in EXTRA_PLAIN_BINDINGS.items():
+        if not any(b.get("name") == extra_name for b in bindings):
+            bindings.append({"name": extra_name, "type": "plain_text", "text": extra_text})
+            log("deploy", f"binding added: {extra_name}")
     metadata = {"main_module": "index.js", "bindings": bindings,
                 "compatibility_date": st.get("compatibility_date")}
     if st.get("compatibility_flags"):

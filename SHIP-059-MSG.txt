@@ -1,0 +1,68 @@
+CORE 0.59.0-lens-przez-core — ZAKUP LENS PRO PRZEZ CORE (CF-29)
+
+Domknięcie ścieżki z audytu płatności: LENS nie ma własnego
+Stripe, a cena PRO była już ustalona i utworzona w Stripe przez
+przyrost LENS (decyzja właściciela 2026-12-23 02:17: LENS PRO
+49 zł brutto/mies., bez reklam; produkt prod_VrMydJG2zdQ46G,
+cena price_1UpeEpQymJpBfC1EVi1zf6p2 na koncie Effdoa). Brakowało
+rodzaju zakupu po stronie CORE i mechanizmu uprawnień — ten
+ship dokłada oba. Ceny bez zmian; żaden cennik nie jest ruszany.
+
+CO WCHODZI:
+
+1. Migracja 0044_app_entitlements.sql: tabela app_entitlements
+   — mechanizm, którym CORE (dom tożsamości ekosystemu) dzieli
+   się z aplikacjami statusem płatnych poziomów: wiersz per
+   (organization_id, app_key), status/source/ref, UNIQUE na
+   parze. Wiersz powstaje WYŁĄCZNIE po zweryfikowanym webhooku
+   Stripe — jak agent i pakiet minut, uprawnienia nie włącza
+   żaden endpoint bezpośrednio.
+
+2. src/entitlements.ts: activateAppEntitlement (idempotentny
+   upsert po opłaconym checkoutcie), listAppEntitlements,
+   getAppEntitlement, DTO.
+
+3. src/stripe.ts: nowy rodzaj zakupu 'lens' —
+   stripeKindConfigured sprawdza STRIPE_PRICE_LENS;
+   createCheckoutSession tworzy sesję SUBSKRYPCYJNĄ na cenie
+   LENS (jak agent, nie płatność jednorazową); webhook po
+   checkout.session.completed aktywuje uprawnienie 'lens' na
+   organizacji z metadanych sesji (claim w stripe_events jak
+   przy pozostałych rodzajach — dokładnie raz).
+
+4. Env: STRIPE_PRICE_LENS dopisany do typu Env (providers.ts)
+   i ustawiony na żywym Workerze jako binding plain_text
+   (deploy_bundle shipa dokłada go z EXTRA_PLAIN_BINDINGS —
+   id ceny nie jest sekretem; wzorzec jak pozostałe
+   STRIPE_PRICE_* ustawione przez właściciela w panelu).
+
+5. API dla konta ekosystemu (src/index.ts):
+   - POST /v1/ecosystem/lens/checkout — zalogowane konto
+     ekosystemu startuje checkout LENS PRO swoim kontekstem
+     klucza osobistego; odpowiedź 201 {checkout_url,
+     session_id}; bez konfiguracji Stripe uczciwe 409
+     payment_unconfigured;
+   - GET /v1/ecosystem/entitlements — własne uprawnienia;
+   - /v1/ecosystem/me zwraca dodatkowo entitlements — to jest
+     kanał, którym LENS czyta status PRO z CORE (ten sam token
+     sesji ekosystemu; strona LENS bez zmian w tym przyroście,
+     jej widok PRO już prowadzi do konta CORE).
+
+TESTY: blok CF-20 — checkout 'lens' (tryb subscription, cena
+LENS, metadane kind=lens; bez ceny payment_unconfigured) oraz
+webhook 'lens' (aktywacja wiersza app_entitlements dokładnie
+raz, duplikat zdarzenia ignorowany); blok CF-21/CF-29 — świeże
+konto ma pustą listę uprawnień, /me ją niesie, checkout bez
+konfiguracji Stripe odmawia 409 i nie tworzy uprawnienia
+z powietrza. Licznik migracji świeżej bazy: 43 → 44. Zakres
+CF-2x: 75/75 zielonych, typecheck czysty.
+
+Weryfikacja na żywo po shipie: rejestracja testowa → checkout
+/v1/ecosystem/lens/checkout zwraca prawdziwą sesję cs_live
+(nieopłaconą — nic nie pobrano), a /v1/core/status pokazuje
+payments.configured jak dotąd.
+
+Granice: zdarzenia końca subskrypcji (anulowanie, past_due)
+poza zakresem — status 'active' jest jedynym zapisywanym,
+kolumna statusu zostawia na nie miejsce. Deploy drogą bez kart
+(jeden proces ship_core_cf.py, zero wywołań konektora).

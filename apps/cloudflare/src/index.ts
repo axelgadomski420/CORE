@@ -229,8 +229,10 @@ import {
   registerAccount,
   requireEcosystemSession,
   revokeSession,
+  sessionKeyContext,
   updateTutorial,
 } from './accounts.js';
+import { appEntitlementDto, listAppEntitlements } from './entitlements.js';
 import { lookupByNip } from './gus.js';
 import { loadMailAddress } from './mail-identity.js';
 import { sha256Hex } from './util.js';
@@ -630,7 +632,33 @@ async function handleFetch(req: Request, env: Env, ctx?: ExecutionContext): Prom
         app_links: await listAppLinks(db, account.organization_id),
         mail_address: await loadMailAddress(db, account.id),
         consents: await listAccountConsents(db, account.id),
+        entitlements: (await listAppEntitlements(db, account.organization_id)).map(appEntitlementDto),
       });
+    }
+    // CF-29 (0.59.0): uprawnienia aplikacji ekosystemu — odczyt
+    // statusu płatnych poziomów konta (dziś: LENS PRO). To jest
+    // kanał, którym LENS czyta status PRO z CORE: ten sam token
+    // sesji ekosystemu, zero osobnych kont w aplikacjach.
+    if (path === '/v1/ecosystem/entitlements' && method === 'GET') {
+      const account = await requireEcosystemSession(env, req);
+      return json({
+        entitlements: (await listAppEntitlements(db, account.organization_id)).map(appEntitlementDto),
+      });
+    }
+    // CF-29: zakup LENS PRO przez CORE — checkout Stripe dla
+    // zalogowanego konta ekosystemu (rodzaj 'lens', subskrypcja
+    // 49 zł/mies.). NIC się tu nie aktywuje: aktywacja należy do
+    // zweryfikowanego webhooka (app_entitlements), jak przy
+    // agencie i pakiecie minut.
+    if (path === '/v1/ecosystem/lens/checkout' && method === 'POST') {
+      const account = await requireEcosystemSession(env, req);
+      const key = await sessionKeyContext(env, account);
+      if (!key) {
+        throw new HttpError(409, 'account_key_missing', 'Konto nie ma aktywnego klucza osobistego — zakup LENS PRO nie może wystartować. Zaloguj się ponownie albo załóż konto od nowa.');
+      }
+      const origin = new URL(req.url).origin;
+      const session = await createCheckoutSession(env, key, 'lens', origin);
+      return json({ checkout_url: session.checkoutUrl, session_id: session.sessionId }, 201);
     }
     if (path === '/v1/ecosystem/tutorial' && method === 'PUT') {
       const account = await requireEcosystemSession(env, req);
