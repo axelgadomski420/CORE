@@ -1,0 +1,84 @@
+CORE 0.58.0-id-konta — NUMER ID UŻYTKOWNIKA EKOSYSTEMU (CF-28, fundament epickiej rejestracji)
+
+Decyzja właściciela 2026-12-23 00:22: JEDEN numer ID na wszystko —
+ID konta AXUI jest jednocześnie ID postaci w Concordii (to samo
+pole powiązane z kontem; gra własnej numeracji nie prowadzi).
+Korekta właściciela 2026-12-23 02:12: darmowe ID losowe zaczynają
+się od 100. Projekt: ~/workspace/proactivity/EPICKI-PROFIL-AXUI-
+projekt-2026-12-23.md §2. Ten ship domyka przyrost, którego
+poprzednia próba zatrzymała się na drzewie zajętym przez ship
+0.57.0-seo — projekt i paczka plików były gotowe, tu wchodzą
+na produkcję.
+
+CO WCHODZI:
+
+1. Migracja 0043_account_public_id.sql: kolumna public_id INTEGER
+   w ecosystem_accounts + UNIQUE INDEX. Kolumna dopuszcza NULL,
+   bo konta sprzed migracji dostają numer backfillem (niżej).
+
+2. Nowy moduł src/account-id.ts — rejestr numeru:
+   - pula darmowa wyłącznie 100–999999 (losowanie bez obciążenia
+     modulo, rejection sampling na uint32); strefa 1–99 jest
+     zastrzeżona (1 oraz numery systemowe/specjalne) i nigdy
+     nie jest losowana;
+   - unikalność rozstrzyga UNIQUE INDEX z migracji — także przy
+     równoległych rejestracjach;
+   - numer jest WIECZNY i NIEZMIENNY, a po zamknięciu konta
+     SPALANY: konta nie są kasowane fizycznie (status 'deleted',
+     wiersz zostaje), a przydział sprawdza zajętość po całej
+     tabeli bez filtra statusu, więc numer byłego konta nigdy
+     nie wraca do puli i nikt się pod nie nie podszyje;
+   - reguła kolizji nazw: duplikat imienia i nazwiska jest
+     dozwolony i kont nie blokuje — rozróżnia wyłącznie numer
+     (adres pocztowy 0036 ma własną regułę sufiksów; to dwie
+     różne warstwy tożsamości);
+   - formatPublicId: wyświetlanie wszędzie tak samo, z kratką
+     (#100, #1234);
+   - backfillPublicIds: idempotentny backfill kont z NULL.
+
+3. src/accounts.ts: EcosystemAccountRow.public_id, accountDto
+   zwraca public_id (więc /v1/ecosystem/me i odpowiedź
+   rejestracji niosą numer), przydział PRZED batchem rejestracji
+   (ten sam wzorzec co adres pocztowy z 0036) z pętlą retry:
+   kolizja UNIQUE na public_id = nowe losowanie i ponowienie
+   całego atomowego batcha; wyścig na e-mail = uczciwe 409
+   email_exists. Numer trafia też do metadanych audytu
+   ecosystem.register.
+
+4. Powłoka: linia konta po zalogowaniu pokazuje „ID AXUI: #…"
+   (public/app.js, assety przeregenerowane build-public.mjs).
+
+5. Backfill produkcji w tym samym przebiegu: produkcyjna baza
+   miała dokładnie 1 konto ekosystemu (testowe z weryfikacji
+   Stripe 2026-12-22) — dostało numer #960639.
+
+   UWAGA WYKONAWCZA (uczciwie): pierwszy przebieg tego shipa
+   wykonał się w izolowanej komórce wykonawczej — zaraportował
+   pełny sukces (push i deploy), ale w prawdziwym środowisku nie
+   przetrwał po nim ani commit, ani deployment, ani migracja.
+   Migrację 0043 zastosowano więc powtórnie ręcznie przez
+   bezpośrednie API Cloudflare i zweryfikowano odczytem
+   (kolumna + indeks UNIQUE + backfill #960639), a ten przebieg
+   shipa wnosi kod i push przy pustej liście migracji.
+
+TESTY: nowy test/account-id.test.ts (8 testów: zakres puli,
+strefa zastrzeżona, format, pomijanie zajętych, wyczerpanie
+puli, spalanie numeru konta 'deleted', backfill + idempotencja,
+pusta baza) oraz 2 testy API w bloku CF-21 (rejestracja zwraca
+ID ≥ 100, /me zwraca ten sam, to samo imię i nazwisko = dwa
+różne ID, numer w audycie; 5 równoległych rejestracji = 5
+różnych ID). Licznik migracji w teście świeżej bazy: 42 → 43.
+Typecheck czysty.
+
+Uwaga poboczna z testu równoległego (osobny, wcześniejszy
+problem, NIE ten przyrost): równoległe rejestracje o nazwach
+dających po transliteracji mail-identity tę samą część lokalną
+adresu wywracają się na PRIMARYKEY ecosystem_mail_addresses —
+przydział adresu nie ma pętli retry jak numer ID. Do osobnego
+przyrostu POCZTA-AXUI.
+
+Granice: własne, wybrane ID za 29 zł to późniejszy krok
+(płatność) — schemat go nie blokuje, ten ship go nie wdraża.
+Zero zmian cen. Deploy drogą bez kart (jeden proces
+ship_core_cf.py, bezpośrednie API Cloudflare, zero wywołań
+konektora).

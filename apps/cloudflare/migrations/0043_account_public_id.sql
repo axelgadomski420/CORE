@@ -1,0 +1,26 @@
+-- CF-28 "EPICKA REJESTRACJA — FUNDAMENT": numer ID użytkownika
+-- ekosystemu AXUI (decyzja właściciela 2026-12-23 00:22: JEDEN numer
+-- ID na wszystko — ID konta AXUI = ID postaci w Concordii; projekt
+-- EPICKI-PROFIL-AXUI §2).
+--
+-- public_id: losowy, unikalny, wieczny numer z DARMOWEJ puli
+-- 100–999999 (korekta właściciela 2026-12-23 02:12: darmowe ID
+-- zaczynają się od 100; zakres 1–99 jest zastrzeżony — 1 oraz
+-- numery systemowe/specjalne — i nigdy nie jest losowany).
+-- Przydział robi src/account-id.ts PRZED batchem rejestracji (jak
+-- adres pocztowy w 0036): kolumna celowo dopuszcza NULL, bo konta
+-- sprzed tej migracji dostają numer backfillem w tym samym
+-- przyroście shipa (backfillPublicIds), a indeks UNIQUE pilnuje
+-- unikalności każdego nadanego numeru — także przy równoległych
+-- rejestracjach (wyścig rozstrzyga baza, przegrany losuje od nowa).
+--
+-- SPALANIE: konta nie są kasowane fizycznie (zamknięcie = status
+-- 'deleted', wiersz z numerem zostaje), więc numer zamkniętego
+-- konta zostaje zajęty na zawsze i nie wraca do puli.
+--
+-- Reguła kolizji nazw: duplikat imienia i nazwiska jest DOZWOLONY
+-- i nigdy nie blokuje konta — konta o tej samej nazwie rozróżnia
+-- wyłącznie public_id (adres pocztowy ma własną regułę sufiksów,
+-- 0036; to dwie różne warstwy tożsamości).
+ALTER TABLE ecosystem_accounts ADD COLUMN public_id INTEGER;
+CREATE UNIQUE INDEX ecosystem_accounts_public_id_idx ON ecosystem_accounts (public_id);

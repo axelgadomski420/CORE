@@ -4,6 +4,7 @@ import type { Env } from './providers.js';
 import { sha256Hex, timingSafeEqualHex } from './util.js';
 import { validateNip } from './gus.js';
 import { allocateMailAddress, mailDomainOf } from './mail-identity.js';
+import { allocatePublicId } from './account-id.js';
 
 /**
  * CF-21: ecosystem accounts — the identity home of the whole
@@ -155,6 +156,10 @@ export interface EcosystemAccountRow {
   representative: string | null;
   organization_id: string;
   personal_key_id: string | null;
+  /** CF-28: numer ID użytkownika ekosystemu (migracja 0043) —
+   * losowy z puli 100–999999, wieczny, spalany po zamknięciu
+   * konta; NULL tylko dla wierszy sprzed backfillu. */
+  public_id: number | null;
   status: string;
   tutorial_step: number;
   tutorial_done: number;
@@ -176,6 +181,7 @@ export function accountDto(row: EcosystemAccountRow): Record<string, unknown> {
     pesel: row.pesel,
     representative: row.representative,
     organization_id: row.organization_id,
+    public_id: row.public_id,
     status: row.status,
     tutorial: {
       step: row.tutorial_step,
@@ -348,11 +354,21 @@ export async function registerAccount(env: Env, input: RegisterInput): Promise<R
     appKey,
     createdAt: now,
   }));
+  // CF-28 (EPICKA REJESTRACJA — FUNDAMENT): numer ID użytkownika
+  // przydzielany PRZED batchem, dokładnie jak adres pocztowy wyżej —
+  // losowy z darmowej puli 100–999999 (src/account-id.ts), wieczny
+  // i spalany po zamknięciu konta. Wyścig równoległych rejestracji
+  // rozstrzyga UNIQUE INDEX z migracji 0043: przegrany losuje nowy
+  // numer i ponawia CAŁY batch (batch D1 jest atomowy, więc
+  // ponowienie niczego nie dubluje), a wyścig na adres e-mail
+  // kończy się uczciwym 409 email_exists — jak sprawdzenie wyżej.
+  let publicId = await allocatePublicId(db);
+  for (let attempt = 0; ; attempt++) {
   const statements: D1PreparedStatement[] = [
     db
       .prepare(
-        `INSERT INTO ecosystem_accounts (id, email, password_hash, subject_type, display_name, nip, phone, address, address_correspondence, pesel, representative, organization_id, personal_key_id, status, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?)`,
+        `INSERT INTO ecosystem_accounts (id, email, password_hash, subject_type, display_name, nip, phone, address, address_correspondence, pesel, representative, organization_id, personal_key_id, status, created_at, updated_at, public_id)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?)`,
       )
       .bind(
         accountId,
@@ -370,6 +386,7 @@ export async function registerAccount(env: Env, input: RegisterInput): Promise<R
         keyId,
         now,
         now,
+        publicId,
       ),
     db
       .prepare(
@@ -396,7 +413,21 @@ export async function registerAccount(env: Env, input: RegisterInput): Promise<R
         .bind(newId(), accountId, spec.key, LEGAL_PACKAGE_VERSION, input.consents[spec.key] ? 1 : 0, now),
     ),
   ];
-  await db.batch(statements);
+    try {
+      await db.batch(statements);
+      break;
+    } catch (e) {
+      const message = e instanceof Error ? e.message : String(e);
+      if (/UNIQUE constraint failed/i.test(message) && /public_id/i.test(message) && attempt < 4) {
+        publicId = await allocatePublicId(db);
+        continue;
+      }
+      if (/UNIQUE constraint failed/i.test(message) && /ecosystem_accounts\.email/i.test(message)) {
+        throw new HttpError(409, 'email_exists', 'Konto z tym adresem e-mail już istnieje — zaloguj się zamiast zakładać drugie.');
+      }
+      throw e;
+    }
+  }
   const sessionToken = await createSession(db, accountId);
   await appendAudit(db, {
     organizationId,
@@ -404,7 +435,7 @@ export async function registerAccount(env: Env, input: RegisterInput): Promise<R
     action: 'ecosystem.register',
     entityType: 'ecosystem_account',
     entityId: accountId,
-    metadata: { app_links: ['core', 'saldo', 'halo'], subject_type: input.subjectType, nip_present: nip !== null, mail_address: mailAddress },
+    metadata: { app_links: ['core', 'saldo', 'halo'], subject_type: input.subjectType, nip_present: nip !== null, mail_address: mailAddress, public_id: publicId },
   });
   const account = await loadAccountById(db, accountId);
   if (!account) throw new HttpError(500, 'internal_error', 'Account creation failed');

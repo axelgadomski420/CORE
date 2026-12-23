@@ -3584,7 +3584,7 @@ describe('CF audit (whole edition)', () => {
       const freshDb = await fresh.getD1Database('DB');
       const migrationsDir = join(appDir, 'migrations');
       const files = readdirSync(migrationsDir).filter((f) => f.endsWith('.sql')).sort();
-      expect(files.length).toBe(42); // CF-15 added 0015, CF-16 added 0016, CF-10 added 0017-0019, CF-17 added 0020, CF-18 added 0021, CF-19 added 0022, CF-20 added 0023 (stripe_events), CF-21 added 0024 (ecosystem), CF-23 added 0025 (test plan), CF-22 added 0026 (applink tokens), CF-24 added 0027 (strategies + forecasts + context cache), CF-25 added 0028 (intent_requests), CF-26 added 0029 (model_forecasts), UI-UNIF added 0030 (user_theme_prefs), CF-27 added 0031 (failsafe: circuit_breakers, brain_mode_events, app_outbox, chat_response_cache), PIRAMIDA added 0032 (error_guardians), POTWÓR added 0033 (free_quota windows+state), ARCYDZIEŁO added 0034 (intent_app_handlers), DOWODY added 0035 (evidence presets tavily/firecrawl + evidence-brief template), POCZTA-AXUI added 0036 (ecosystem_mail_addresses), CF-14 etap 1 added 0037 (telephony calls/events/cases/pins + IVR settings), PROFIL ROZMÓWCY etap A added 0038 (telephony_cases.person_id + indeksy resolvera profilu), SILNIK SCENARIUSZY added 0039 (core_scenarios + core_scenario_signals + core_scenario_runs), E1 REJESTR NARZĘDZI added 0040 (tools + tool_rejections + tool_invocations), SKOK 1 REJESTR BRAKÓW added 0041 (capability_gaps), DOKUMENTY 0.53.0 added 0042 (generated_documents — szkice z generowania rozmową)
+      expect(files.length).toBe(43); // CF-15 added 0015, CF-16 added 0016, CF-10 added 0017-0019, CF-17 added 0020, CF-18 added 0021, CF-19 added 0022, CF-20 added 0023 (stripe_events), CF-21 added 0024 (ecosystem), CF-23 added 0025 (test plan), CF-22 added 0026 (applink tokens), CF-24 added 0027 (strategies + forecasts + context cache), CF-25 added 0028 (intent_requests), CF-26 added 0029 (model_forecasts), UI-UNIF added 0030 (user_theme_prefs), CF-27 added 0031 (failsafe: circuit_breakers, brain_mode_events, app_outbox, chat_response_cache), PIRAMIDA added 0032 (error_guardians), POTWÓR added 0033 (free_quota windows+state), ARCYDZIEŁO added 0034 (intent_app_handlers), DOWODY added 0035 (evidence presets tavily/firecrawl + evidence-brief template), POCZTA-AXUI added 0036 (ecosystem_mail_addresses), CF-14 etap 1 added 0037 (telephony calls/events/cases/pins + IVR settings), PROFIL ROZMÓWCY etap A added 0038 (telephony_cases.person_id + indeksy resolvera profilu), SILNIK SCENARIUSZY added 0039 (core_scenarios + core_scenario_signals + core_scenario_runs), E1 REJESTR NARZĘDZI added 0040 (tools + tool_rejections + tool_invocations), SKOK 1 REJESTR BRAKÓW added 0041 (capability_gaps), DOKUMENTY 0.53.0 added 0042 (generated_documents — szkice z generowania rozmową), CF-28 added 0043 (ecosystem_accounts.public_id — numer ID użytkownika)
       for (const file of files) {
         for (const statement of splitSqlStatements(readFileSync(join(migrationsDir, file), 'utf8'))) {
           await freshDb.prepare(statement).run();
@@ -8078,6 +8078,68 @@ describe('CORE CF-21 (DZIEŃ DOBRY: ecosystem registration, GUS auto-fill, conse
     const orphan = await db.prepare('SELECT id FROM ecosystem_accounts WHERE email = ?')
       .bind('axui-noletters@example.pl').first<{ id: string }>();
     expect(orphan).toBeNull();
+  }, 60_000);
+
+  it('CF-28: registration allocates a public ID from the free pool (>= 100), /me returns the same, duplicate names get different IDs', async () => {
+    const registerJan = (email: string) =>
+      api('/v1/ecosystem/register', null, {
+        method: 'POST',
+        body: JSON.stringify({
+          subject_type: 'osoba_prywatna',
+          display_name: 'Jan Identyczny',
+          email,
+          password: 'silne-haslo-cf28',
+          consents: PRIVATE_CONSENTS,
+        }),
+      });
+    const first = await registerJan('cf28-jan1@example.pl');
+    expect(first.status).toBe(201);
+    const firstAccount = first.body['account'] as { public_id: number };
+    expect(Number.isInteger(firstAccount.public_id)).toBe(true);
+    expect(firstAccount.public_id).toBeGreaterThanOrEqual(100);
+    expect(firstAccount.public_id).toBeLessThanOrEqual(999_999);
+    // /me returns exactly the same number — the ID is the account's, not per-session.
+    const me = await api('/v1/ecosystem/me', String(first.body['session_token']));
+    expect(me.status).toBe(200);
+    expect((me.body['account'] as { public_id: number }).public_id).toBe(firstAccount.public_id);
+    // The same display name is allowed — the ID is what tells the two accounts apart.
+    const second = await registerJan('cf28-jan2@example.pl');
+    expect(second.status).toBe(201);
+    const secondAccount = second.body['account'] as { public_id: number };
+    expect(secondAccount.public_id).toBeGreaterThanOrEqual(100);
+    expect(secondAccount.public_id).not.toBe(firstAccount.public_id);
+    // The number is also in the audit trail of the registration.
+    const audit = await db
+      .prepare("SELECT metadata FROM audit_logs WHERE action = 'ecosystem.register' AND entity_id = ?")
+      .bind((second.body['account'] as { id: string }).id)
+      .first<{ metadata: string }>();
+    expect(audit?.metadata).toContain(`"public_id":${secondAccount.public_id}`);
+  }, 60_000);
+
+  it('CF-28: five parallel registrations get five different public IDs (the UNIQUE index arbitrates)', async () => {
+    const results = await Promise.all(
+      ['Alfa', 'Beta', 'Gamma', 'Delta', 'Epsilon'].map((word, i) =>
+        api('/v1/ecosystem/register', null, {
+          method: 'POST',
+          body: JSON.stringify({
+            subject_type: 'osoba_prywatna',
+            // Names must differ AFTER mail-identity transliteration
+            // (digits are dropped there), so words — not numbers.
+            display_name: `Równoległy ${word}`,
+            email: `cf28-par${i + 1}@example.pl`,
+            password: 'silne-haslo-cf28',
+            consents: PRIVATE_CONSENTS,
+          }),
+        }),
+      ),
+    );
+    for (const res of results) expect(res.status).toBe(201);
+    const ids = results.map((r) => (r.body['account'] as { public_id: number }).public_id);
+    expect(new Set(ids).size).toBe(5);
+    for (const id of ids) {
+      expect(id).toBeGreaterThanOrEqual(100);
+      expect(id).toBeLessThanOrEqual(999_999);
+    }
   }, 60_000);
 
   it('login, tutorial progress and session scope: the eco token works in the PWA but is NOT admin', async () => {

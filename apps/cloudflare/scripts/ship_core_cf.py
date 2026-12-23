@@ -145,6 +145,16 @@ def gh_push(delta, message):
 # Ship 0.54.0-dokumenty: migracja 0042 (tabela generated_documents).
 # Ship 0.55.0-jasny-start: brak nowych migracji (sama zmiana domyślności motywu w app.js).
 # Ship 0.56.0-znak-axui: brak nowych migracji (znak AX w powłoce: icon.svg + ikony PNG).
+# Ship 0.57.0-seo: brak nowych migracji (meta/OG/JSON-LD/robots/sitemap).
+# Ship 0.58.0-id-konta: migracja 0043 (ecosystem_accounts.public_id —
+# numer ID użytkownika ekosystemu, CF-28) + backfill kont sprzed
+# migracji. UWAGA: pierwszy przebieg tego shipa wykonał się w
+# izolowanej komórce wykonawczej — jego „sukcesy" API nie przetrwały
+# w prawdziwym środowisku (brak commita i deploymentu). Migracja
+# 0043 została potem zastosowana i zweryfikowana ręcznie przez
+# bezpośrednie API (ALTER + UNIQUE INDEX + backfill: jedyne konto
+# produkcyjne dostało #960639), więc lista jest pusta, żeby ALTER
+# nie padł na istniejącej kolumnie.
 MIGRATIONS_TO_APPLY = []
 
 

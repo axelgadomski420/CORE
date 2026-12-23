@@ -2072,7 +2072,7 @@ function renderAccountCard() {
   if (!card || !ecoAccount) return;
   card.hidden = false;
   var links = 'CORE · SALDO · HALO · LUMLIST · LEGAL · STORE';
-  $('accountInfo').textContent = ecoAccount.display_name + ' · ' + ecoAccount.email + ' · organizacja ' + String(ecoAccount.organization_id || '').slice(0, 13) + '… · aplikacje: ' + links + ' (active)';
+  $('accountInfo').textContent = ecoAccount.display_name + ' · ' + ecoAccount.email + (ecoAccount.public_id ? ' · ID AXUI: #' + ecoAccount.public_id : '') + ' · organizacja ' + String(ecoAccount.organization_id || '').slice(0, 13) + '… · aplikacje: ' + links + ' (active)';
 }
 
 // ------------------------------------------------------------ zgody (pakiet prawny) + tryby rejestracji
