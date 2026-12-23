@@ -178,7 +178,7 @@ function isOwner() { return S.role === 'owner'; }
  * (mapowanie na wyglad-1/2/3 + wariant silnika motywu CORE).
  * Przeładowanie nigdy nie gubi wyboru. */
 const LOOKS = [
-  { id: 'concordia', name: 'Concordia', desc: 'Ciemny, premium — nowy wygląd domyślny', server: { look: 'wyglad-3', variant: 'ciemniejszy' } },
+  { id: 'concordia', name: 'PRO', desc: 'Ciemny, premium — nowy wygląd domyślny', server: { look: 'wyglad-3', variant: 'ciemniejszy' } },
   { id: 'w3-jasny', name: 'Meta Muse Apple — jasny', desc: 'Wygląd 3 w wersji jasnej', server: { look: 'wyglad-3', variant: 'jasniejszy' } },
   { id: 'w3-ciemny', name: 'Meta Muse Apple — ciemny', desc: 'Wygląd 3 w wersji ciemnej', server: { look: 'wyglad-3', variant: 'ciemniejszy' } },
   { id: 'minimalistyczny', name: 'Minimalistyczny', desc: 'Wygląd 1 — spokój i praca', server: { look: 'wyglad-1', variant: 'domyslny' } },
@@ -368,10 +368,43 @@ function retireFragmentKey() {
   }
 }
 
+/* ---------------- ceremonia znaku ----------------
+ * Jeden zachwycający moment przy wejściu: znak AX rysuje się
+ * linią sygnatury ze światłem indygo (~1,2 s), raz na sesję,
+ * pomijalna dotknięciem lub klawiszem. prefers-reduced-motion
+ * albo ustawienie „ograniczony ruch" — ceremonia nie startuje.
+ * Bez zapętlenia, bez wpływu na treść i kontrakty wykonania. */
+const CEREMONY_KEY = 'core.ceremony.v1';
+function startCeremony() {
+  const el = document.getElementById('ceremony');
+  if (!el) return;
+  let seen = false;
+  try { seen = sessionStorage.getItem(CEREMONY_KEY) === '1'; } catch (e) { /* brak storage — ceremonia i tak jednorazowa w tej karcie */ }
+  const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    || document.documentElement.getAttribute('data-motion') === 'reduced';
+  if (seen || reduced) { el.remove(); return; }
+  try { sessionStorage.setItem(CEREMONY_KEY, '1'); } catch (e) { /* jw. */ }
+  el.hidden = false;
+  requestAnimationFrame(() => el.classList.add('on'));
+  let done = false;
+  const finish = () => {
+    if (done) return;
+    done = true;
+    window.removeEventListener('keydown', finish);
+    el.classList.add('out');
+    setTimeout(() => el.remove(), 340);
+  };
+  el.addEventListener('pointerdown', finish);
+  window.addEventListener('keydown', finish);
+  setTimeout(finish, 1250);
+  setTimeout(() => { if (el.isConnected) el.remove(); }, 2800);
+}
+
 /* ---------------- boot ---------------- */
 async function bootEcosystem() {
   applyLook(currentLook());
   applyA11y();
+  startCeremony();
   retireFragmentKey();
   await migrateLegacySession();
   // Powrót z aplikacji z kontekstem sprawy: pasek + etykieta.
@@ -441,6 +474,9 @@ function saveMsgs() {
 }
 S.msgs = loadMsgs();
 
+/* Prawdziwy znak AX jako znak wodny hero (jak znak wodny na axui.pl). */
+const AX_MARK_SVG = '<svg class="hero-mark" viewBox="0 0 1324 1000" aria-hidden="true"><g fill="currentColor"><path d="M615 0 L1280 1000 L1046 1000 L623 363 L231 1000 L0 1000 Z"/><path d="M1087 170 L1323 170 L684 1000 L445 1000 Z"/></g></svg>';
+
 function renderChat() {
   const view = $('view-chat');
   view.replaceChildren();
@@ -465,6 +501,7 @@ function renderChat() {
           : h('p', { class: 'small muted', id: 'chatStatus', text: 'Połączono z Twoim kontem.' }),
     ),
   );
+  hero.insertAdjacentHTML('afterbegin', AX_MARK_SVG);
   const msgs = h('div', { class: 'msgs', id: 'chatMsgs', 'aria-live': 'polite' });
   const chip = h('button', { class: 'casechip', id: 'caseChip', type: 'button', title: 'Nazwa bieżącej sprawy — pojedzie z Tobą do aplikacji', onclick: editCaseChip });
   const composer = h('div', { class: 'composer' },
@@ -1045,7 +1082,7 @@ async function renderProfile() {
 }
 function lookCard() {
   const card = h('div', { class: 'card wide' }, h('h3', { text: 'Wygląd' }),
-    h('p', { class: 'muted', text: 'Nowy domyślny wygląd CORE to Concordia — ciemny i spokojny. Dotychczasowe wyglądy zostają do wyboru; nic nie znika. Wybór zapisuje się na tym urządzeniu' + (S.me ? ' i na Twoim koncie.' : '.') }));
+    h('p', { class: 'muted', text: 'Nowy domyślny wygląd CORE to PRO — ciemny i spokojny. Dotychczasowe wyglądy zostają do wyboru; nic nie znika. Wybór zapisuje się na tym urządzeniu' + (S.me ? ' i na Twoim koncie.' : '.') }));
   const grid = h('div', { class: 'looks' });
   for (const look of LOOKS) {
     grid.append(h('button', {

@@ -1,0 +1,101 @@
+CORE 0.67.0-dna-pro: pas wspólnego DNA wizualnego ze wzorcem axui.pl + wygląd „PRO" + ceremonia znaku
+
+Werdykt właściciela z 2026-12-23 17:06: „moje ui jest tylko na
+axui.pl reszta wymieszana" — warstwa wykonania Systemu UI AXUI była
+wdrożona wszędzie (0.66.0), ale warstwa WIZUALNA CORE nadal była
+mozaiką po fali Concordia i nie dawała natychmiastowego skojarzenia
+„to AXUI". Ten przyrost przenosi do CORE kompozycję i język form
+serwowanego axui.pl (wzorzec: ~/workspace/axui-home/index.html),
+przy zachowaniu własnej sztuki CORE i koloru podmiotu (indygo
+#3d348b). Zakres: tylko CORE — reszta aplikacji dopiero po werdykcie
+właściciela na tym przyroście. Rozszerzenie właściciela z 17:08:
+wygląd concordia nazywa się odtąd „PRO" oraz dochodzi ceremonia
+znaku przy wejściu (spektakl dla klienta).
+
+PRZENIESIONE DNA (punkt po punkcie, wartości zmierzone na wzorcu):
+1. Kompozycja nagłówka: nagłówek na pełną szerokość siatki
+   (obszary „head head / rail main"), 56 px wysokości, kryjące tło
+   (--headerbg), hairline na dole. Marka po lewej: prawdziwy znak AX
+   (SVG wariantu B, ścieżki jak w znaku ekosystemu) 24 px w kolorze
+   podmiotu + wordmark „CORE" 20 px/700/letter-spacing .04em —
+   wcześniej marka była kafelkiem z literami „AX" w szynie i znikała
+   na telefonie. Obok tytuł widoku (15 px/600), po prawej akcje
+   sesji — jak linki i akcje w nagłówku wzorca. Marka jest linkiem
+   do rozmowy (odpowiednik linku do strony głównej na axui.pl).
+2. Linia sygnatury: stopka strony przebudowana do kompozycji
+   stopki axui.pl — wyśrodkowana, 13 px, dwa wiersze, padding
+   48 px/56 px: wiersz aplikacji zaczyna znak AX 15 px w indygo,
+   dalej CORE · SALDO · HALO · LENS · LEGAL · CONCORDIA · AXUI
+   (linki), drugi wiersz: kontakt axui@axui.pl i „RODO i prawo"
+   (nadal data-navlink do widoku prawnego). Stopka szyny
+   zredukowana do samego kontaktu (nie duplikuje listy aplikacji).
+3. Geometria kart i okien jak realnie użyta na wzorcu: token
+   karty --radius 16→20 px, token okna --radius-window 20→24 px;
+   karty padding 18→24 px; w wyglądzie PRO karta jest płaską
+   powierzchnią-2 z obrysem linii i cieniem karty wzorca
+   (0 10px 26px rgba(0,0,0,.30)), a hero jest oknem: promień 24 px,
+   padding 34/30/26 px, cień okna (0 18px 44px rgba(0,0,0,.38)).
+   Hero dostało znak wodny AX przy dolnej krawędzi okna — jak
+   znak wodny hero na axui.pl (w PRO pełne indygo #3d348b).
+4. Skala typografii: nagłówek hero w rytmie wzorca — clamp
+   28–40 px, waga 700, line-height 1.15, letter-spacing −0.01em
+   (było 27 px/1.2); wordmark marki jak na wzorcu (20/700/.04em).
+5. Nawigacja: kompozycja nagłówka marka-lewo/akcje-prawo jak na
+   wzorcu; szyna i dok CORE zostają kontraktem Systemu UI §4.2
+   (aplikacja z szyną nie ma odpowiednika pigułek nawigacji sekcji
+   strony — granica nazwana świadomie, nie luka).
+   Poświaty sceny w PRO przyjęły geometrię warstw tła wzorca
+   (te same pozycje i zasięgi gradientów, wartości w indygo CORE).
+
+„PRO" (rozszerzenie właściciela 17:08): wyświetlana nazwa wyglądu
+o identyfikatorze `concordia` to odtąd „PRO" — w tablicy LOOKS
+(app.js), w tekście karty wyglądu w Profilu i w motywy.json.
+Identyfikator wewnętrzny, klucze zapisu (axui.look.core) i zapis
+serwerowy bez zmian; wygląd nadal jest domyślny. Stringi o GRZE
+Concordia (ekosystem, samouczek) nietknięte — to nazwa gry, nie
+wyglądu.
+
+CEREMONIA ZNAKU (spektakl): przy wejściu do aplikacji znak AX
+rysuje się linią sygnatury (obrys SVG, pathLength, kreska po
+kresce) ze światłem w kolorze podmiotu (drop-shadow w akcencie),
+pod spodem pojawia się wordmark CORE; całość ok. 1,2 s. Raz na
+sesję (sessionStorage core.ceremony.v1), pomijalna dotknięciem
+lub klawiszem, twardy bezpiecznik usunięcia po 2,8 s.
+prefers-reduced-motion oraz ustawienie „ograniczony ruch"
+(data-motion=reduced) wyłączają ceremonię całkowicie. Bez
+zapętlenia, bez autoplay treści, bez wpływu na kontrakty
+wykonania. Markup ceremonii jest statyczny w index.html (CSP
+script-src 'self' bez zmian — aktywacja wyłącznie z app.js).
+
+NAPRAWIONE PRZY OKAZJI (pomiary §8 Systemu UI):
+- Przelewanie poziome na telefonie: produkcyjne 0.66 miało na
+  390 px scrollWidth 461 px (szyna i pudło sesji wypychały siatkę
+  min-contentem). Dodani strażnicy min-width:0 (dzieci siatki,
+  main, widoki, dzieci hero, linia kompozytora), dok mobilny
+  przewijany poziomo zamiast rozciągania strony, tytuł widoku
+  ukryty ≤860 px, w nagłówku ≤480 px sam znak AX. Pomiar po:
+  scrollWidth == innerWidth na 360/390/430 i 1280 px dla widoków
+  rozmowa/ekosystem/profil (przed: 461 przy 390).
+- Hero kurczyło się w kolumnie flex widoku i ucinało własną
+  treść (overflow:hidden zeruje automatyczne minimum rozmiaru
+  flex, a wyższe hero po zmianie typografii przekroczyło próg):
+  .hero ma flex:none; pomiar po: hero pokazuje pełną treść.
+
+KONTRAKTY BEZ ZMIAN: backend/API/Stripe/Zadarma/SSO nietknięte;
+pasek sprawy 8 s; ładowanie 10 s z ponowieniem; klucz wyglądu
+axui.look.core z fallbackiem; pięć wyglądów zostaje (pozostałe
+cztery bez przebudowy palet i sztuki — wspólna geometria tokenów
+obejmuje je jako kompozycja, zgodnie z §3 Systemu UI); własne
+grafiki CORE zostają; zero generycznych grafik.
+
+WERSJA I DOWODY: APP_VERSION 0.67.0-dna-pro; cache powłoki
+core-shell-v32-dna-pro. Testy: pełny zestaw 3008/3008 zielonych
+(30 plików), w tym zaktualizowane piny powierzchni (nazwa „PRO",
+cache v32, geometria 20/24). Zrzuty przed/po tych samych widoków
+(rozmowa, ekosystem, profil; 390 px i desktop) oraz kadr ceremonii:
+~/workspace/axui-ui-system/dna-core/ (przed-*.png = produkcja
+0.66, po-*.png = ten przyrost, po-ceremonia-390.png = ceremonia
+w trakcie rysowania). Postęp: PROGRESS-dna-core.md w tym samym
+katalogu. Niczego nie nazywamy finalnym — werdykt należy do
+właściciela na zrzutach; dopiero po nim ten sam pas DNA idzie do
+pozostałych aplikacji.

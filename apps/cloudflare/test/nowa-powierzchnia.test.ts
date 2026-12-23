@@ -62,13 +62,13 @@ describe('0.64 powłoka: motyw Concordia domyślny, dawne wyglądy zostają', ()
     expect(js).toContain("const LEGACY_LOOK_KEY = 'core.look.v1'");
     expect(js).toContain('localStorage.setItem(LOOK_KEY');
     expect(js).toContain("api('/v1/theme', { method: 'PUT'");
-    for (const name of ['Concordia', 'Meta Muse Apple — jasny', 'Meta Muse Apple — ciemny', 'Minimalistyczny', 'Gamingowy']) {
+    for (const name of ['PRO', 'Meta Muse Apple — jasny', 'Meta Muse Apple — ciemny', 'Minimalistyczny', 'Gamingowy']) {
       expect(js).toContain(name);
     }
   });
 
   it('service worker ma nową nazwę cache z rodziny core-shell', () => {
-    expect(pub('sw.js')).toContain("core-shell-v31-system-ui");
+    expect(pub('sw.js')).toContain("core-shell-v32-dna-pro");
   });
 });
 
@@ -184,8 +184,8 @@ describe('0.66 System UI AXUI: wspólne kontrakty wykonania CORE', () => {
 
   it('tokeny geometrii i cele dotykowe są zgodne z systemem', () => {
     const css = pub('style.css');
-    expect(css).toContain('--radius: 16px');
-    expect(css).toContain('--radius-window: 20px');
+    expect(css).toContain('--radius: 20px');
+    expect(css).toContain('--radius-window: 24px');
     expect(css).toContain('--touch-min: 44px');
     expect(css).toContain('min-height: var(--touch-min)');
     expect(css).toContain('.skeleton-card');

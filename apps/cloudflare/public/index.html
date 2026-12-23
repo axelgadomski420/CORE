@@ -54,20 +54,33 @@
 <link rel="stylesheet" href="/style.css">
 </head>
 <body>
+<div class="ceremony" id="ceremony" aria-hidden="true" hidden>
+  <svg class="ceremony-mark" viewBox="0 0 1324 1000" aria-hidden="true">
+    <g fill="none" stroke="currentColor" stroke-width="26">
+      <path pathLength="100" d="M615 0 L1280 1000 L1046 1000 L623 363 L231 1000 L0 1000 Z"/>
+      <path class="p2" pathLength="100" d="M1087 170 L1323 170 L684 1000 L445 1000 Z"/>
+    </g>
+    <g class="ceremony-fill" fill="currentColor">
+      <path d="M615 0 L1280 1000 L1046 1000 L623 363 L231 1000 L0 1000 Z"/>
+      <path d="M1087 170 L1323 170 L684 1000 L445 1000 Z"/>
+    </g>
+  </svg>
+  <div class="ceremony-word">CORE</div>
+</div>
 <div class="stage-bg" aria-hidden="true"></div>
 <div class="app">
-  <aside class="rail">
-    <div class="brand">
-      <span class="seal" aria-hidden="true">AX</span>
-      <span><span class="word">CORE</span><span class="sub">ekosystem AXUI</span></span>
-    </div>
-    <nav class="nav" id="mainNav" aria-label="Widoki CORE"></nav>
-    <div class="foot">CORE · SALDO · HALO · LENS · LEGAL · CONCORDIA<br>Kontakt: <a href="mailto:axui@axui.pl">axui@axui.pl</a></div>
-  </aside>
   <header class="topbar">
+    <a class="brand" href="/" aria-label="CORE — wróć do rozmowy">
+      <svg class="axmark" viewBox="0 0 1324 1000" aria-hidden="true"><g fill="currentColor"><path d="M615 0 L1280 1000 L1046 1000 L623 363 L231 1000 L0 1000 Z"/><path d="M1087 170 L1323 170 L684 1000 L445 1000 Z"/></g></svg>
+      <span class="word">CORE</span>
+    </a>
     <strong id="viewTitle">Rozmowa</strong>
     <div class="who" id="whoBox"></div>
   </header>
+  <aside class="rail">
+    <nav class="nav" id="mainNav" aria-label="Widoki CORE"></nav>
+    <div class="foot">Kontakt: <a href="mailto:axui@axui.pl">axui@axui.pl</a></div>
+  </aside>
   <main id="mainScroll">
     <div class="casebar" id="caseBar" role="status"></div>
 
@@ -90,7 +103,19 @@
     <section class="view" id="view-help" aria-label="Pomoc"></section>
     <section class="view" id="view-legal" aria-label="RODO i prawo"></section>
 
-    <p class="pagefoot">CORE — mózg ekosystemu AXUI · <a href="#" data-navlink="legal">RODO i prawo</a> · Kontakt: <a href="mailto:axui@axui.pl">axui@axui.pl</a></p>
+    <footer class="pagefoot">
+      <div class="sig-apps">
+        <svg class="axmark" viewBox="0 0 1324 1000" aria-hidden="true"><g fill="currentColor"><path d="M615 0 L1280 1000 L1046 1000 L623 363 L231 1000 L0 1000 Z"/><path d="M1087 170 L1323 170 L684 1000 L445 1000 Z"/></g></svg>
+        <a href="https://core.axui.pl/">CORE</a><span aria-hidden="true">·</span>
+        <a href="https://saldo.axui.pl/">SALDO</a><span aria-hidden="true">·</span>
+        <a href="https://halo.axui.pl/">HALO</a><span aria-hidden="true">·</span>
+        <a href="https://lens.axui.pl/">LENS</a><span aria-hidden="true">·</span>
+        <a href="https://legal.axui.pl/">LEGAL</a><span aria-hidden="true">·</span>
+        <a href="https://concordia.axui.pl/">CONCORDIA</a><span aria-hidden="true">·</span>
+        <a href="https://axui.pl/">AXUI</a>
+      </div>
+      <div class="sig-row2">Kontakt: <a href="mailto:axui@axui.pl">axui@axui.pl</a> · <a href="#" data-navlink="legal">RODO i prawo</a></div>
+    </footer>
   </main>
 </div>
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
