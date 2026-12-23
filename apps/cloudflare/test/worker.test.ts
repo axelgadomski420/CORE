@@ -4865,7 +4865,12 @@ describe('CORE CF-11 (talking assistant in the CF edition)', () => {
     expect(home.status).toBe(200);
     const html = await home.text();
     expect(html).toContain('<title>CORE — mózg ekosystemu AXUI</title>');
-    expect(html).toContain('btnBarge');
+    // 0.64 (nowa powierzchnia): dok głosowy z btnBarge nie wraca —
+    // zasłaniał treść (audyt 2026-12-23, błąd nr 8). Szkielet niesie
+    // widok rozmowy, pasek sprawy i domyślny motyw Concordia.
+    expect(html).toContain('id="view-chat"');
+    expect(html).toContain('id="caseBar"');
+    expect(html).toContain('data-look="concordia"');
     expect(html).toContain('Rozmowa');
     // CF-9: the cockpit logic moved from the embedded shell to the
     // real public/app.js file — speechSynthesis (browser voice +
@@ -6004,7 +6009,7 @@ describe('CF-9 DREAMS + Mission Control + PWA + approvals', () => {
     const manifest = (await manifestRes.json()) as Record<string, unknown>;
     expect(manifest['name']).toBe('CORE');
     expect(manifest['display']).toBe('standalone');
-    expect(manifest['theme_color']).toBe('#0b0e13');
+    expect(manifest['theme_color']).toBe('#0d0b20'); // 0.64: granat motywu Concordia
     const sw = await worker.fetch('http://radar.local/sw.js');
     const swText = await sw.text();
     expect(swText).toContain('core-shell');
@@ -6014,18 +6019,23 @@ describe('CF-9 DREAMS + Mission Control + PWA + approvals', () => {
     expect(appJs.status).toBe(200);
     const appText = await appJs.text();
     expect(appText).toContain('speechSynthesis');
-    expect(appText).toContain('wakeLock');
     expect(appText).toContain('/v1/approvals');
-    expect(appText).toContain('/v1/mission-control');
+    // 0.64: Mission Control — widok-pułapka na klucz API — nie wraca;
+    // zamiast niego ekosystem na prawdziwej sesji i pasek sprawy.
+    expect(appText).not.toContain('/v1/mission-control');
+    expect(appText).toContain('showCaseBar');
     const css = await worker.fetch('http://radar.local/style.css');
     expect(css.status).toBe(200);
     expect(await css.text()).toContain('--acc');
     const home = await worker.fetch('http://radar.local/');
     const html = await home.text();
-    expect(html).toContain('Mission Control');
-    expect(html).toContain('Potwierdzenia');
-    expect(html).toContain('appKeySel');
-    expect(html).toContain('subjectSel');
+    expect(html).toContain('id="view-approvals"');
+    expect(html).toContain('id="view-ecosystem"');
+    // Audyt 2026-12-23, błąd nr 1: żadnych pól kluczy API w UI.
+    expect(html).not.toContain('Mission Control');
+    expect(html).not.toContain('appKeySel');
+    expect(html).not.toContain('subjectSel');
+    expect(appText).not.toContain('appKeySel');
   }, 60_000);
 
   it('pending approvals: a gated integration parks, approve executes through the gate, reject executes nothing', async () => {
@@ -6496,11 +6506,12 @@ describe('CF-13 LUMEN (visual identity layer)', () => {
     // high-contrast toggle lived in Settings until 0.61 removed the
     // settings view (owner rule: no settings screen) — contrast now
     // flips via the conversation chip (setContrast in app.js).
-    expect(html).toContain('sigChat');
-    expect(html).toContain('sigMission');
-    expect(html).toContain('sigChatState');
-    expect(html).toContain('apprSeal');
-    expect(html).toContain('dreamSeal');
+    // 0.64: kanwy sygnału i pieczęcie widoków-pułapek (Mission
+    // Control, Sny) odeszły ze starą powłoką. Znak AX (.seal) zostaje,
+    // a tożsamość powłoki niesie domyślny motyw Concordia.
+    expect(html).toContain('data-look="concordia"');
+    expect(html).toContain('class="seal"');
+    expect(html).not.toContain('sigChat');
     expect(html).not.toContain('hcChk');
     const css = await (await worker.fetch('http://radar.local/style.css')).text();
     expect(css).toContain('--glow');
@@ -6514,69 +6525,22 @@ describe('CF-13 LUMEN (visual identity layer)', () => {
     expect(icon).toContain('M615 0'); // the AX sign (variant B), not the old signal polyline
     expect(icon).toContain('#3d348b'); // CORE indigo tile
     const sw = await (await worker.fetch('http://radar.local/sw.js')).text();
-    expect(sw).toContain('core-shell-v29-komfortowe-przejscia'); // 0.62 bumped the shell cache for the subscription-registration build (0.61.1: v27-start-w3, 0.61: v26-porzadki)
+    expect(sw).toContain('core-shell-v30-nowa-powierzchnia'); // 0.64: cache nowej powierzchni (0.63: v29-komfortowe-przejscia)
   }, 60_000);
 
-  it('buildSignalShape: seeded Mission Control data draws a real deterministic line; no data stays flat', async () => {
+  it('0.64: buildSignalShape odszedł razem z Mission Control; ekosystem pokazuje prawdziwe dane sesji, nigdy wymyślonej fali', async () => {
     const worker = await mf.getWorker();
     const appText = await (await worker.fetch('http://radar.local/app.js')).text();
-    expect(appText).toContain('buildSignalShape');
-    expect(appText).toContain('refreshSignal');
-    expect(appText).toContain('prefers-reduced-motion');
-    expect(appText).toContain('core_hc');
-    // Evaluate the exact function source shipped to the browser.
-    const begin = appText.indexOf('// LUMEN-SIGNAL-BEGIN');
-    const end = appText.indexOf('// LUMEN-SIGNAL-END');
-    expect(begin).toBeGreaterThan(-1);
-    expect(end).toBeGreaterThan(begin);
-    const src = appText.slice(begin, end);
-    type Shape = { hasData: boolean; points: number[]; activity: number; accuracy: number | null };
-    const buildSignalShape = new Function(`${src}; return buildSignalShape;`)() as (mc: unknown) => Shape;
-
-    const seeded = {
-      pyramid: { has_data: true, missions_in_progress: 2, findings_open: 5, steps_waiting_approval: 1 },
-      forecasts: {
-        has_data: true,
-        open: 3,
-        settled: 12,
-        accuracy: { by_task_type: [{ task_type: 'probe', settled_count: 12, mean_brier_score: 0.1 }] },
-      },
-      core: { has_data: true, sessions_24h: 4 },
-      fortress: { has_data: true },
-      watch: { has_data: false },
-    };
-    const a = buildSignalShape(seeded);
-    expect(a.hasData).toBe(true);
-    expect(a.points).toHaveLength(48);
-    // A real wave, not a flat line, and always inside the canvas.
-    expect(Math.max(...a.points) - Math.min(...a.points)).toBeGreaterThan(0.05);
-    for (const p of a.points) {
-      expect(p).toBeGreaterThanOrEqual(0);
-      expect(p).toBeLessThanOrEqual(1);
-    }
-    expect(a.activity).toBeGreaterThan(0);
-    // Forecast quality feeds the shape: 1 - mean Brier = 0.9.
-    expect(a.accuracy).toBeCloseTo(0.9, 6);
-    // Deterministic: the same aggregate draws the same line.
-    expect(buildSignalShape(seeded)).toEqual(a);
-    // Different activity draws a visibly different line.
-    const calmer = buildSignalShape({ ...seeded, pyramid: { ...seeded.pyramid, missions_in_progress: 0, findings_open: 0 } });
-    expect(calmer.points).not.toEqual(a.points);
-    expect(calmer.activity).toBeLessThan(a.activity);
-
-    // No data anywhere: flat, dim, zero activity — never a fake wave.
-    const empty = buildSignalShape({
-      pyramid: { has_data: false },
-      forecasts: { has_data: false },
-      core: { has_data: false },
-      fortress: { has_data: false },
-      watch: { has_data: false },
-    });
-    expect(empty.hasData).toBe(false);
-    expect(empty.activity).toBe(0);
-    expect(new Set(empty.points).size).toBe(1);
-    expect(empty.points[0]).toBe(0.5);
-    expect(buildSignalShape(null).hasData).toBe(false);
+    // Linia sygnału żyła z widoku-pułapki na klucz API (gość widział
+    // surowy błąd klucza zamiast danych). Nowa powierzchnia jej nie
+    // ma: widok ekosystemu renderuje to, co zwraca sesja konta, a
+    // gość dostaje ludzki komunikat (humanMsg/humanError).
+    expect(appText).not.toContain('buildSignalShape');
+    expect(appText).not.toContain('refreshSignal');
+    expect(appText).toContain('renderEcosystem');
+    expect(appText).toContain('humanError');
+    const css = await (await worker.fetch('http://radar.local/style.css')).text();
+    expect(css).toContain('prefers-reduced-motion');
   }, 60_000);
 });
 
@@ -6909,19 +6873,21 @@ describe('CORE CF-16 (admin console: prompts + credential vault)', () => {
     expect(short.status).toBe(400);
   }, 120_000);
 
-  it('the PWA serves the admin view: prompt console and the Zadarma paste window', async () => {
+  it('the PWA serves the admin view: prompt console and the Zadarma credential status (0.64: no paste window — values never return to the screen)', async () => {
     const worker = await mf.getWorker();
     const home = await worker.fetch('http://radar.local/');
     const html = await home.text();
-    expect(html).toContain('data-view="admin"');
     expect(html).toContain('id="view-admin"');
-    expect(html).toContain('id="adminPrompt"');
-    expect(html).toContain('id="zadarmaKey"');
-    expect(html).toContain('id="zadarmaSecret"');
+    expect(html).toContain('id="adminPromptsBox"');
+    expect(html).toContain('id="adminZadarmaBox"');
     const appJs = await (await worker.fetch('http://radar.local/app.js')).text();
     expect(appJs).toContain('refreshAdmin');
     expect(appJs).toContain('/v1/admin/prompts');
     expect(appJs).toContain('/v1/admin/credentials/zadarma');
+    // 0.64: dawne okno wklejania kluczy Zadarma zastąpił sam status
+    // poświadczeń — wartości sekretów nie wracają na ekran.
+    expect(appJs).not.toContain('zadarmaSecret');
+    expect(appJs).not.toContain('zadarmaKey');
   }, 60_000);
 
   it('admin routes require the core scopes AND the admin scope (CF-20)', async () => {
@@ -7312,18 +7278,19 @@ describe('CORE CF-19 (LUMEN ULTIMATE voice commands + owner voice profile)', () 
     expect(alien.body['recognized']).toBe(false);
   });
 
-  it('PWA: the LUMEN ULTIMATE dock ships in the shell (orb, halo, no-cover design)', async () => {
+  it('PWA 0.64: dok głosowy NIE wraca (zasłaniał treść — audyt, błąd nr 8); głos to odczyt odpowiedzi w widoku rozmowy', async () => {
     const worker = await mf.getWorker();
     const res = await worker.fetch('http://radar.local/');
     const html = await res.text();
-    expect(html).toContain('id="voiceDock"');
-    expect(html).toContain('id="dockOrb"');
-    expect(html).toContain('rozmowa bez zakrywania aplikacji');
-    expect(html).toContain('Profil głosowy właściciela');
+    expect(html).not.toContain('id="voiceDock"');
+    expect(html).not.toContain('id="dockOrb"');
+    const appJs = await (await worker.fetch('http://radar.local/app.js')).text();
+    // Kompozytor rozmowy jest częścią widoku, nie pływającym dokiem:
+    expect(appJs).toContain('composerSend');
+    // Odczyt odpowiedzi CORE na głos zostaje (speechSynthesis):
+    expect(appJs).toContain('speechSynthesis');
     const css = await (await worker.fetch('http://radar.local/style.css')).text();
-    expect(css).toContain('LUMEN ULTIMATE');
-    expect(css).toContain('halo-breathe');
-    expect(css).toContain('data-state="listening"');
+    expect(css).not.toContain('LUMEN ULTIMATE');
   });
 });
 
@@ -7638,81 +7605,49 @@ describe('CORE CF-20 (single-cron DREAMS + ULTRA shell)', () => {
     }
   }, 120_000);
 
-  it('the served shell is the CF-20 ULTRA build (cache name + help view present)', async () => {
+  it('the served shell is the 0.64 build (nowa powierzchnia: cache v30, pomoc i RODO jako widoki, motyw Concordia domyślny)', async () => {
     const worker = await mf.getWorker();
     const sw = await (await worker.fetch('http://radar.local/sw.js')).text();
-    expect(sw).toContain('core-shell-v29-komfortowe-przejscia');
+    expect(sw).toContain('core-shell-v30-nowa-powierzchnia');
     const html = await (await worker.fetch('http://radar.local/')).text();
     expect(html).toContain('id="view-help"');
-    expect(html).toContain('data-view="help"');
+    expect(html).toContain('id="view-legal"');
+    expect(html).toContain('RODO i prawo');
+    expect(html).toContain('axui@axui.pl');
+    expect(html).toContain('data-look="concordia"');
     const css = await (await worker.fetch('http://radar.local/style.css')).text();
-    expect(css).toContain('ULTRA UBER PRO');
-    // CF-20 zero-typing history; CF-33 (FAZA 0): the #key start
-    // link is RETIRED as a login path — the fragment is scrubbed
-    // and never adopted (retireFragmentKey), and the numbers
-    // settings save on change.
+    // Pięć wyglądów jako motywy data-look: Concordia domyślny, a
+    // dotychczasowe (jasny i ciemny Wygląd 3, minimalistyczny,
+    // gamingowy) zostają jako opcje — decyzja właściciela 2026-12-23.
+    for (const look of ['concordia', 'w3-jasny', 'w3-ciemny', 'minimalistyczny', 'gamingowy']) {
+      expect(css).toContain(`data-look="${look}"`);
+    }
+    expect(css).toContain('.casebar');
+    // CF-33 (FAZA 0): link #key jako droga logowania jest na
+    // emeryturze — fragment jest czyszczony i nigdy nie adoptowany.
     const appJs = await (await worker.fetch('http://radar.local/app.js')).text();
     expect(appJs).toContain('retireFragmentKey');
     expect(appJs).not.toContain('adoptFragmentKey');
     expect(appJs).toContain('history.replaceState');
-    expect(appJs).toContain('saveNumSettings');
-    expect(css).toContain('font: 16px/1.55');
-    // KOMBAJN surface: the start view stays calm — chat, the
-    // phone button, quick-question chips; advanced views live
-    // behind the single "Więcej" entry.
-    expect(html).toContain('id="btnMore"');
-    expect(html).toContain('id="navExtra"');
-    expect(html).toContain('Więcej');
-    expect(html).toContain('id="btnCall"');
-    expect(html).toContain('Zadzwoń do CORE');
-    expect(html).toContain('data-chip="balance"');
-    expect(html).toContain('data-chip="approvals"');
-    expect(html).toContain('data-chip="learn"');
-    expect(html).toContain('data-chip="contrast"');
-    // The call screen: live background transcript, typing row,
-    // the silence ring, the mute and end controls.
-    expect(html).toContain('id="callScreen"');
-    expect(html).toContain('id="callLog"');
-    expect(html).toContain('id="callInput"');
-    expect(html).toContain('id="silenceRing"');
-    expect(html).toContain('id="btnCallEnd"');
-    expect(html).toContain('id="btnCallMute"');
-    expect(html).toContain('id="typingNote"');
-    // Call mode + typing awareness in the client logic.
-    expect(appJs).toContain('CALL_SILENCE_MS = 5000');
-    expect(appJs).toContain('Rozłączam się — cisza.');
-    expect(appJs).toContain('function startCall()');
-    expect(appJs).toContain('function ownerIsTyping()');
-    expect(appJs).toContain('function callLogAdd(');
-    expect(appJs).toContain('expandNav');
-    // RODO i prawo: the single legal tab (in "Więcej") with all
-    // four package documents as in-app views + consent controls.
-    expect(html).toContain('data-view="legal"');
-    expect(html).toContain('RODO i prawo');
-    expect(html).toContain('id="legalDoc"');
-    expect(html).toContain('id="btnConsentSave"');
-    expect(html).toContain('axui@axui.pl');
-    expect(appJs).toContain('function showLegalDoc(');
+    // Rozmowa to główna powierzchnia: kompozytor w układzie widoku
+    // i pasek kontekstu sprawy (innowacja 2026-12-23).
+    expect(html).toContain('id="view-chat"');
+    expect(html).toContain('id="caseBar"');
+    expect(appJs).toContain('composerSend');
+    expect(appJs).toContain('showCaseBar');
+    // RODO i prawo: dokumenty pakietu w aplikacji + sanityzator,
+    // który publicznie nie pokazuje not redakcyjnych ani miejsc
+    // [DO UZUPEŁNIENIA] (audyt, błąd nr 10).
+    expect(appJs).toContain('sanitizeLegalHtml');
     const legalJs = await (await worker.fetch('http://radar.local/legal.js')).text();
     expect(legalJs).toContain('Polityka prywatności');
     expect(legalJs).toContain('Regulamin');
     expect(legalJs).toContain('Klauzula');
-    // UI_SYSTEM v1.0 alignment: light variant + theme choice, the
-    // one thing of the day, the shared .lumen-seal, ultimate-vt-*
-    // transitions, the §4 number-light scale. (0.61: the theme
-    // choice moved from the removed Settings view's themeSel to
-    // the profile's lookSel.)
-    expect(html).toContain('id="lookSel"');
-    expect(html).toContain('id="dayThing"');
-    expect(html).toContain('lumen-seal');
-    expect(css).toContain('html[data-theme="light"]');
-    expect(css).toContain('forced-colors');
-    expect(css).toContain('ultimate-vt-in');
-    expect(css).toContain('clamp(36px, 8vw, 60px)');
-    expect(appJs).toContain('function applyTheme()');
-    expect(appJs).toContain('startViewTransition');
-    expect(appJs).toContain("showView('more')");
-    expect(html).toContain('id="view-more"');
+    // Wybór wyglądu żyje w Profilu i zapisuje się (lokalnie oraz
+    // na koncie przez /v1/theme) — bez ekranu ustawień.
+    expect(appJs).toContain('applyLook');
+    expect(appJs).toContain('core.look.v1');
+    expect(appJs).toContain('/v1/theme');
   }, 60_000);
 });
 
@@ -8260,7 +8195,10 @@ describe('CORE CF-21 (DZIEŃ DOBRY: ecosystem registration, GUS auto-fill, conse
   it('the served shell is the CF-21 build: welcome, register (two modes), login and tutorial views', async () => {
     const worker = await mf.getWorker();
     const html = await (await worker.fetch('http://radar.local/')).text();
-    for (const marker of ['id="view-welcome"', 'id="view-register"', 'id="view-login"', 'id="view-tutorial"', 'id="view-greeting"', 'id="greetingMoment"', 'id="btnModeFirma"', 'id="btnModeOsoba"', 'id="privateFields"', 'id="entityFields"', 'id="regPesel"', 'Samouczek']) {
+    // 0.64: powitanie, logowanie i rejestrację (dwa tryby podmiotu,
+    // pola osoby i firmy) renderuje app.js w widoku Profilu; statyczny
+    // szkielet niesie widoki rozmowy, samouczka i profilu.
+    for (const marker of ['id="view-chat"', 'id="view-tutorial"', 'id="view-profile"', 'Samouczek']) {
       expect(html).toContain(marker);
     }
     const appJs = await (await worker.fetch('http://radar.local/app.js')).text();
@@ -8493,19 +8431,20 @@ describe('CORE CF-30 (EPICKA REJESTRACJA: model dwuetapowy, epicki profil, /p/<I
     expect(page2).toContain(`#${publicId}`);
   }, 60_000);
 
-  it('powłoka CF-30: kreator, ceremonia, profil i oferta są w serwowanym HTML, a app.js ma ceremonię i nowy samouczek', async () => {
+  it('powłoka CF-30 po 0.64: profil i oferta abonamentu w widoku Profilu, powitanie po rejestracji w rozmowie, nowy samouczek', async () => {
     const worker = await mf.getWorker();
     const html = await (await worker.fetch('http://radar.local/')).text();
-    for (const marker of ['id="view-ceremony"', 'id="cerId"', 'id="view-profile"', 'id="profileId"', 'id="view-offer"', 'id="btnOfferBuy"', 'data-regstep="1"', 'data-regstep="2"', 'data-regstep="3"', 'id="btnRegNext"', 'id="btnGoProfile"']) {
-      expect(html).toContain(marker);
-    }
+    // 0.64: ceremonia jako osobny widok nie wraca — powitanie po
+    // rejestracji dzieje się wprost w rozmowie (showGreeting), a
+    // kreator, profil i ofertę abonamentu renderuje widok Profilu.
+    expect(html).toContain('id="view-profile"');
     const appJs = await (await worker.fetch('http://radar.local/app.js')).text();
-    expect(appJs).toContain('showCeremony');
+    expect(appJs).toContain('showGreeting');
     expect(appJs).toContain('renderProfile');
-    expect(appJs).toContain('renderOffer');
+    expect(appJs).toContain('renderTutorial');
     expect(appJs).toContain('/v1/ecosystem/rejestracja/checkout');
     expect(appJs).toContain('/v1/ecosystem/registration-config');
-    expect(appJs).toContain('startTutorialReplay');
+    expect(appJs).toContain('abonament 15 zł miesięcznie');
   }, 60_000);
 
   it('ZADARMA: przy wyłączonej automatyce provisioning jest uczciwym no-opem (disabled) i nie tworzy zamówienia', async () => {
@@ -8919,27 +8858,27 @@ describe('CORE CF-23 (test plan 15 PLN, top-up 5 PLN, monthly minute renewal, WO
     await api(`/v1/core/sessions/${sessionId}/end`, KEY_TEST_HTTP, { method: 'POST', body: '{}' });
   }, 60_000);
 
-  it('PWA: the test card, the renewal copy, the number guide and the WOW overlay ship in the shell', () => {
-    // The served shell is generated from public/ by
-    // scripts/build-public.mjs into src/public-assets.ts — the
-    // sources and the generated module are asserted together.
+  it('PWA 0.64: oferta testu i minuty żyją w nowej powierzchni (Pomoc + Profil); martwy widok zakupu testu nie wraca', () => {
+    // 0.64.0-nowa-powierzchnia (decyzja właściciela 2026-12-23:
+    // powierzchnia CORE od zera): dawny widok zakupu testu
+    // (btnBuyTest/btnTopup/WOW) był jedną z atrap starej powłoki
+    // i nie wraca. Kontrakt, który zostaje: oferta okresu
+    // testowego jest nazwana w Pomocy, a minuty i ich pule są
+    // pokazywane z prawdziwego endpointu salda w Profilu.
+    // Endpointy backendu testu (/v1/core/test*) bez zmian —
+    // pilnują ich testy API w tym samym describe.
     const html = readFileSync(join(appDir, 'public', 'index.html'), 'utf8');
     const appJs = readFileSync(join(appDir, 'public', 'app.js'), 'utf8');
     const css = readFileSync(join(appDir, 'public', 'style.css'), 'utf8');
     const served = readFileSync(join(appDir, 'src', 'public-assets.ts'), 'utf8');
-    expect(html).toContain('id="btnBuyTest"');
-    expect(html).toContain('id="testLearnConsent"');
-    expect(html).toContain('id="btnTopup"');
-    expect(html).toContain('id="wowNumber"');
-    expect(html).toContain('Pule minut agentów odnawiają się co miesiąc');
-    expect(html).toContain('Numer telefonu — jak działać');
-    expect(appJs).toContain('maybeCelebrateNumbers');
-    expect(appJs).toContain('core.celebratedNumbers');
-    expect(appJs).toContain('/v1/core/test');
+    expect(html).toContain('id="view-chat"');
+    expect(html).toContain('data-look="concordia"');
+    expect(appJs).toContain('okres testowy 15 zł za 30 dni');
+    expect(appJs).toContain('/v1/core/balance');
+    expect(appJs).toContain('pulami minut');
+    expect(appJs).not.toContain('btnBuyTest');
     expect(css).toContain('prefers-reduced-motion');
-    expect(css).toContain('wowDigit');
-    expect(served).toContain('wowNumber');
-    expect(served).toContain('btnBuyTest');
+    expect(served).toContain('view-chat');
   });
 });
 
@@ -9002,17 +8941,17 @@ describe('CORE CF-22 (FINALNE UI v2: rejestr LUMEN X, AppLink na żywo, WOW, try
     expect(css).not.toContain('#39d0c4');
     expect(css).not.toContain('#7df0e4');
     expect(icon).toContain('#3d348b'); // 0.56: the AX sign tile is registry indigo; #a5a0ff stays the UI accent (css above)
-    // CF-22 surfaces ship in the shell.
+    // Powierzchnie CF-22 (ceremonia powitalna, tryb wideo,
+    // konstelacja misji) zastąpiła powierzchnia 0.64
+    // (decyzja właściciela 2026-12-23: CORE od zera, motyw
+    // Concordia). Kontrakt, który zostaje: widok ekosystemu,
+    // przejścia AppLink i pasek kontekstu sprawy.
     expect(html).toContain('id="view-ecosystem"');
-    expect(html).toContain('class="greet-anim"');
-    expect(html).toContain('id="btnCallVideo"');
-    expect(html).toContain('id="callVideo"');
-    expect(html).toContain('id="missionConstellation"');
+    expect(html).toContain('data-look="concordia"');
+    expect(html).toContain('id="caseBar"');
     expect(appJs).toContain('/v1/applink/tokens');
-    expect(appJs).toContain('getUserMedia');
-    expect(appJs).toContain('maybeLearnImpulse');
-    expect(appJs).toContain('maybeConstellation');
-    expect(appJs).toContain("classList.add('play')");
+    expect(appJs).toContain("get('sprawa')");
+    expect(appJs).toContain('Jesteś tu w sprawie:');
   });
 
   it('AppLink unit: without APPLINK_SECRET the issue is honestly applink_unconfigured', async () => {
@@ -9956,11 +9895,12 @@ describe('CORE CF-31 (PORZĄDKI: nazwy ekosystemu, komunikaty bez logowania, bra
     const html = await (await worker.fetch('http://radar.local/')).text();
     expect(html).not.toContain('LUMLIST');
     expect(html).not.toContain('STORE');
-    expect(html).toContain('LENS (przeglądarka i poczta)');
     expect(html).toContain('SALDO · HALO · LENS · LEGAL · CONCORDIA');
     const appJs = await (await worker.fetch('http://radar.local/app.js')).text();
     expect(appJs).not.toContain('LUMLIST');
     expect(appJs).toContain('CORE · SALDO · HALO · LENS · LEGAL · CONCORDIA');
+    // Nazwy i role aplikacji renderuje widok ekosystemu w app.js:
+    expect(appJs).toContain('przeglądarka i poczta');
   }, 60_000);
 
   it('served shell: no settings view; telephony/numbers cards live in the admin view; look switcher lives in the profile', async () => {
@@ -9975,36 +9915,37 @@ describe('CORE CF-31 (PORZĄDKI: nazwy ekosystemu, komunikaty bez logowania, bra
     expect(html).toContain('id="numbersBox"');
     expect(html.indexOf('id="numbersBox"')).toBeGreaterThan(html.indexOf('id="view-admin"'));
     expect(html.indexOf('id="numbersBox"')).toBeLessThan(html.indexOf('id="view-help"'));
-    // Przełącznik wyglądu w profilu: 4 opcje wg modelu właściciela.
-    expect(html).toContain('id="lookSel"');
-    expect(html).toContain('value="w3-jasny"');
-    expect(html).toContain('value="w3-ciemny"');
-    expect(html).toContain('value="minimalistyczny"');
-    expect(html).toContain('value="gamingowy-ciemny"');
+    // Przełącznik wyglądu w profilu: 0.64 — pięć wyglądów z rejestru
+    // LOOKS w app.js (Concordia domyślny + dotychczasowe jako opcje);
+    // wybór stosuje i zapisuje applyLook (lokalnie i przez /v1/theme).
     const appJs = await (await worker.fetch('http://radar.local/app.js')).text();
     expect(appJs).not.toContain("showView('settings')");
-    expect(appJs).toContain('syncLookSel');
-    expect(appJs).toContain('currentLookChoice');
+    expect(appJs).toContain('applyLook');
+    for (const lookId of ['concordia', 'w3-jasny', 'w3-ciemny', 'minimalistyczny', 'gamingowy']) {
+      expect(appJs).toContain(`id: '${lookId}'`);
+    }
+    expect(appJs).toContain('/v1/theme');
   }, 60_000);
 
   it('served app.js: unauthenticated surfaces speak human Polish, never raw API auth text', async () => {
     const worker = await mf.getWorker();
     const appJs = await (await worker.fetch('http://radar.local/app.js')).text();
-    // Zachęta zgodna z modelem rejestracji (darmowe ID + samouczek, pełne konto 15 zł):
-    expect(appJs).toContain('Te dane zobaczysz po zalogowaniu');
+    // 0.64: komunikaty gościa produkuje filtr humanMsg/humanError —
+    // zawsze po ludzku, z drogą logowania i darmowego konta (model
+    // rejestracji: ID + samouczek za darmo, pełne konto 15 zł/mies.):
+    expect(appJs).toContain('Ta część działa po zalogowaniu kontem AXUI');
     expect(appJs).toContain('Załóż darmowe konto');
-    expect(appJs).toContain('pełne konto z dostępem do aplikacji włączysz po samouczku za 15 zł');
-    // Sanitizacja 401 w errText:
+    expect(appJs).toContain('abonament 15 zł miesięcznie');
+    // Sanitizacja błędów: status 401 zamienia się w komunikat o sesji,
+    // a surowy tekst o kluczu API nie ma prawa dotrzeć do ekranu:
     expect(appJs).toContain("status === 401");
-    expect(appJs).toContain('wymaga zalogowania');
-    // Dok głosowy bez logowania: ludzki komunikat zamiast surowego błędu sesji:
-    expect(appJs).toContain('rozmowa głosowa działa po zalogowaniu');
-    // Domyślny start motywu powłoki: jasny (Wygląd 3 jasny), zapisany wybór wygrywa:
-    expect(appJs).toContain("localStorage.getItem('core_theme') || 'light'");
-    // 0.61.1: powierzchnia startuje w Wyglądzie 3 także bez profilu
-    // motywu (odwiedzający bez klucza) — applyTheme ustawia domyślne
-    // data-look, a zapisany wybór z profilu nadpisuje je po wczytaniu:
-    expect(appJs).toContain("setAttribute('data-look', 'wyglad-3')");
+    expect(appJs).toContain('humanError');
+    expect(appJs).not.toContain('API key required');
+    // Domyślny start motywu powłoki 0.64: Concordia (ciemny) —
+    // decyzja właściciela 2026-12-23 13:44; zapisany wybór wygrywa:
+    // applyLook czyta core.look.v1, a po zalogowaniu lustro /v1/theme.
+    expect(appJs).toContain('core.look.v1');
+    expect(appJs).toContain('applyLook');
   }, 60_000);
 });
 

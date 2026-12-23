@@ -1,1159 +1,496 @@
-/* CORE PWA — LUMEN, FINALNE UI v2 (CF-22). The owner's house
- * style from SALDO ("light passing through a ledger") adapted to
- * CORE: light instead of colour on a graphite base, numbers set
- * like sculpture, glass depth over the data, motion with light
- * physics. CF-22 makes the LUMEN X identity registry
- * (src/identity.ts, canonical in the SALDO repo) the token
- * source: CORE's accent is its registered COSMIC INDIGO —
- * accentDark #a5a0ff on graphite, accentLight #3d348b on paper —
- * replacing the unregistered sea teal the pre-CF-22 builds shared
- * with HALO (reconciliation decision in docs/UI_SYSTEM.md §10;
- * HALO has its own rose identity in the registry now). The same
- * tokens govern every artifact CORE emits (docs/UI_SYSTEM.md
- * §12): screens, document views, notifications, the /applink
- * page. Text contrast stays >= 4.5:1; glow is decorative only.
+/* ============================================================
+ * CORE — nowa powierzchnia (0.64.0, przepisana od zera).
  *
- * Accessibility is part of the style, not an afterthought:
- *  - prefers-reduced-motion: view transitions and the signal
- *    pulse are off (the line is drawn statically, once);
- *  - high contrast (Settings toggle -> body.hc, and the
- *    prefers-contrast media query): glow is replaced by thicker
- *    lines and outlines. */
+ * System motywów: atrybut data-look na <html> wybiera jeden
+ * z pięciu wyglądów. Domyślny jest „concordia" — ciemny,
+ * premium, w języku Concordii przełożonym na indygo CORE.
+ * Pozostałe to dotychczasowe wyglądy rodziny, zachowane jako
+ * opcje: w3-jasny, w3-ciemny, minimalistyczny, gamingowy.
+ * Wybór żyje w Profilu (nigdy w ekranie ustawień) i zapisuje
+ * się lokalnie oraz — po zalogowaniu — na koncie (PUT /v1/theme).
+ *
+ * Zasady twarde: kontrast tekstu ≥ 4,5:1 w każdym motywie;
+ * żaden element pływający nie zasłania treści (dok głosowy
+ * nie istnieje — kompozytor rozmowy jest częścią układu);
+ * długie widoki są kartami; ruch znika przy
+ * prefers-reduced-motion i wariancie „mniej ruchu".
+ * ============================================================ */
+
+/* ---------- tokeny wspólne ---------- */
 :root {
-  color-scheme: dark;
-  --bg: #0b0e13;
-  --panel: #12161d;
-  --panel2: #171c26;
-  --line: #2b3648;
-  --txt: #eef3f9;
-  --mut: #a9b6c6;
   --acc: #a5a0ff;
-  --acc-ink: #241d5e;
-  --bad: #ff6b6b;
-  --warn: #ffb454;
-  /* LUMEN tokens: light, glass, the warm alert flash. */
-  --glow: rgba(165, 160, 255, 0.55);
-  --light: #c9c4ff;
-  --edge: rgba(170, 225, 255, 0.16);
-  --glass-hi: rgba(255, 255, 255, 0.05);
-  --glass-lo: rgba(255, 255, 255, 0.015);
-  --warm-glow: rgba(255, 180, 84, 0.5);
+  --radius: 18px;
+  --radius-s: 12px;
+  --font: "Avenir Next", "Segoe UI", system-ui, -apple-system, "Helvetica Neue", Arial, sans-serif;
+  --nav-w: 236px;
+  --glow: 0 0 24px rgba(165, 160, 255, 0.35);
+  --seal-size: 44px;
 }
+
+/* ---------- motyw: concordia (DOMYŚLNY, ciemny) ---------- */
+html[data-look="concordia"] {
+  --bg: #0d0b20;
+  --bg-2: #141126;
+  --surface: #1a1733;
+  --surface-2: #221e42;
+  --line: #37316b;
+  --line-soft: #2a2650;
+  --ink: #f0eeff;
+  --ink-2: #c6c1ee;
+  --ink-3: #a49ed6;
+  --acc: #a5a0ff;
+  --acc-strong: #c0bcff;
+  --acc-ink: #171233;
+  --acc-soft: rgba(165, 160, 255, 0.14);
+  --gold: #d9b45b;
+  --ok: #5fd68b;
+  --warn: #f2c14e;
+  --bad: #ff8a8a;
+  --glow: 0 0 28px rgba(165, 160, 255, 0.4);
+  --hero-1: #241d5e;
+  --hero-2: #0d0b20;
+  --shadow: 0 18px 44px rgba(2, 0, 16, 0.55);
+  color-scheme: dark;
+}
+
+/* ---------- motyw: Wygląd 3 jasny (Meta Muse Apple) ---------- */
+html[data-look="w3-jasny"] {
+  --bg: #f4f3fa;
+  --bg-2: #eceaf5;
+  --surface: #ffffff;
+  --surface-2: #f4f2fc;
+  --line: #d9d5ec;
+  --line-soft: #e6e3f2;
+  --ink: #1c1838;
+  --ink-2: #453f75;
+  --ink-3: #5d5691;
+  --acc: #3d348b;
+  --acc-strong: #2c2569;
+  --acc-ink: #241d5e;
+  --acc-soft: rgba(61, 52, 139, 0.09);
+  --gold: #856800;
+  --ok: #0a6e4f;
+  --warn: #8a6100;
+  --bad: #a31621;
+  --glow: 0 0 18px rgba(61, 52, 139, 0.25);
+  --hero-1: #e3defc;
+  --hero-2: #f4f3fa;
+  --shadow: 0 14px 34px rgba(28, 24, 56, 0.12);
+  color-scheme: light;
+}
+
+/* ---------- motyw: Wygląd 3 ciemny ---------- */
+html[data-look="w3-ciemny"] {
+  --bg: #12101d;
+  --bg-2: #17142a;
+  --surface: #1d1a33;
+  --surface-2: #262142;
+  --line: #3b3670;
+  --line-soft: #2c2852;
+  --ink: #efedff;
+  --ink-2: #c9c4ef;
+  --ink-3: #a8a2d8;
+  --acc: #a5a0ff;
+  --acc-strong: #c2beff;
+  --acc-ink: #171233;
+  --acc-soft: rgba(165, 160, 255, 0.13);
+  --gold: #d9b45b;
+  --ok: #5fd68b;
+  --warn: #f2c14e;
+  --bad: #ff8a8a;
+  --glow: 0 0 22px rgba(165, 160, 255, 0.35);
+  --hero-1: #2c2569;
+  --hero-2: #12101d;
+  --shadow: 0 16px 40px rgba(0, 0, 8, 0.5);
+  color-scheme: dark;
+}
+
+/* ---------- motyw: minimalistyczny (Wygląd 1 — spokój i praca) ---------- */
+html[data-look="minimalistyczny"] {
+  --bg: #fafaf8;
+  --bg-2: #f1f0ec;
+  --surface: #ffffff;
+  --surface-2: #f7f6f2;
+  --line: #ddd9cf;
+  --line-soft: #e9e6dd;
+  --ink: #23211c;
+  --ink-2: #4c483e;
+  --ink-3: #6b665a;
+  --acc: #3d348b;
+  --acc-strong: #2c2569;
+  --acc-ink: #241d5e;
+  --acc-soft: rgba(61, 52, 139, 0.07);
+  --gold: #856800;
+  --ok: #0a6e4f;
+  --warn: #8a6100;
+  --bad: #a31621;
+  --glow: none;
+  --hero-1: #efeee9;
+  --hero-2: #fafaf8;
+  --shadow: 0 6px 18px rgba(35, 33, 28, 0.08);
+  --radius: 10px;
+  --radius-s: 8px;
+  color-scheme: light;
+}
+
+/* ---------- motyw: gamingowy (Wygląd 2 — energia i gry) ---------- */
+html[data-look="gamingowy"] {
+  --bg: #07070f;
+  --bg-2: #0c0c1c;
+  --surface: #101024;
+  --surface-2: #171732;
+  --line: #2e2e5e;
+  --line-soft: #1e1e42;
+  --ink: #f2f2ff;
+  --ink-2: #c9c9ef;
+  --ink-3: #a3a3d8;
+  --acc: #a5a0ff;
+  --acc-strong: #cfccff;
+  --acc-ink: #171233;
+  --acc-soft: rgba(165, 160, 255, 0.16);
+  --gold: #ffd23e;
+  --ok: #4dff9d;
+  --warn: #ffd23e;
+  --bad: #ff6b81;
+  --glow: 0 0 30px rgba(165, 160, 255, 0.55);
+  --hero-1: #1d1d4d;
+  --hero-2: #07070f;
+  --shadow: 0 0 0 1px rgba(165, 160, 255, 0.12), 0 18px 44px rgba(0, 0, 0, 0.6);
+  color-scheme: dark;
+}
+
+/* ---------- baza ---------- */
 * { box-sizing: border-box; }
+html, body { height: 100%; }
 body {
   margin: 0;
-  /* A faint shaft of light from the top of the graphite base. */
-  background:
-    radial-gradient(120% 340px at 50% -80px, rgba(201, 196, 255, 0.07), rgba(11, 14, 19, 0) 70%),
-    var(--bg);
-  color: var(--txt);
-  /* CF-20 readability first: 16px base, generous line height. */
-  font: 16px/1.55 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
-}
-header {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  padding: 12px 16px;
-  border-bottom: 1px solid var(--edge);
-  position: sticky;
-  top: 0;
-  background: rgba(11, 14, 19, 0.88);
-  backdrop-filter: blur(10px);
-  z-index: 5;
-}
-.logo { width: 30px; height: 30px; filter: drop-shadow(0 0 6px var(--glow)); }
-h1 { font-size: 17px; margin: 0; letter-spacing: 0.14em; }
-.pill {
-  margin-left: auto;
-  font-size: 13.5px;
-  color: var(--mut);
-  border: 1px solid var(--line);
-  border-radius: 999px;
-  padding: 3px 10px;
-  background: var(--glass-lo);
-}
-.pill + .pill { margin-left: 0; }
-.pill b { color: var(--txt); }
-/* Provider status as a point of light: dim = idle, bright = the
- * provider serving now, warm = this turn arrived via failover. */
-.pill .dot {
-  display: inline-block;
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: #3a4353;
-  margin-right: 6px;
-  vertical-align: 1px;
-}
-.pill .dot.live { background: var(--light); box-shadow: 0 0 8px var(--glow), 0 0 2px var(--light); }
-.pill .dot.failover { background: var(--warn); box-shadow: 0 0 8px var(--warm-glow), 0 0 2px var(--warn); }
-/* Warm flash for things that need the owner's eye: low minutes,
- * approvals waiting. */
-.pill.alert {
-  color: #ffd9a0;
-  border-color: rgba(255, 180, 84, 0.6);
-  box-shadow: 0 0 12px rgba(255, 180, 84, 0.22);
-}
-.pill .badge {
-  background: var(--bad);
-  color: #fff;
-  border-radius: 999px;
-  padding: 0 7px;
-  font-weight: 700;
-}
-nav { display: flex; gap: 6px; padding: 10px 16px 0; flex-wrap: wrap; }
-nav button {
-  background: var(--panel);
-  color: var(--mut);
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  padding: 10px 16px;
-  min-height: 44px;
-  cursor: pointer;
-  font-size: 15px;
-  transition: box-shadow 0.25s ease, border-color 0.25s ease, color 0.25s ease;
-}
-nav button.on {
-  color: var(--txt);
-  border-color: var(--acc);
-  box-shadow: 0 0 10px rgba(165, 160, 255, 0.28);
-}
-main { padding: 14px 16px 30px; max-width: 900px; margin: 0 auto; }
-.view { display: none; }
-/* View changes move like a beam shifting: fast, slightly elastic,
- * no slides. Disabled wholesale under prefers-reduced-motion. */
-.view.on { display: block; animation: lumen-in 0.45s cubic-bezier(0.22, 1.35, 0.36, 1); }
-@keyframes lumen-in {
-  from { opacity: 0; transform: translateX(14px); filter: brightness(1.7); }
-  60% { filter: brightness(1.12); }
-  to { opacity: 1; transform: translateX(0); filter: brightness(1); }
-}
-.card {
-  /* Glass over the data: a translucent layer with a lit top edge. */
-  background: linear-gradient(180deg, var(--glass-hi), var(--glass-lo) 42%, var(--panel));
-  border: 1px solid var(--line);
-  border-top-color: var(--edge);
-  border-radius: 12px;
-  padding: 14px;
-  margin-bottom: 12px;
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04), 0 12px 32px rgba(0, 0, 0, 0.35);
-  backdrop-filter: blur(8px);
-}
-/* A card that carries an alert (governor at >= 90%) flashes warm. */
-.card.alert-glow {
-  border-color: rgba(255, 180, 84, 0.55);
-  box-shadow: 0 0 18px rgba(255, 180, 84, 0.22), inset 0 1px 0 rgba(255, 255, 255, 0.04);
-}
-.card h2 { font-size: 16.5px; margin: 0 0 8px; }
-/* CF-20: exactly one clear heading per view, set large. */
-.view-title { font-size: 21px; font-weight: 650; letter-spacing: 0.01em; margin: 2px 0 12px; }
-.row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
-input, textarea, select {
-  background: var(--panel2);
-  color: var(--txt);
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  padding: 11px 13px;
-  min-height: 44px;
-  font: inherit;
+  font-family: var(--font);
+  background: var(--bg);
+  color: var(--ink);
   font-size: 16px;
-}
-input:focus, textarea:focus, select:focus { outline: 2px solid var(--acc); outline-offset: 0; }
-button.act {
-  background: var(--acc);
-  color: var(--acc-ink);
-  border: 0;
-  border-radius: 8px;
-  padding: 10px 17px;
-  min-height: 44px;
-  font-size: 15.5px;
-  font-weight: 600;
-  cursor: pointer;
-  box-shadow: 0 0 12px rgba(165, 160, 255, 0.3);
-  transition: box-shadow 0.2s ease, transform 0.12s ease;
-}
-button.act:hover { box-shadow: 0 0 18px rgba(165, 160, 255, 0.5); }
-button.act:active { transform: scale(0.98); }
-button.ghost {
-  background: transparent;
-  color: var(--txt);
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  padding: 10px 15px;
-  min-height: 44px;
-  font-size: 15px;
-  cursor: pointer;
-  transition: box-shadow 0.2s ease, border-color 0.2s ease;
-}
-button.ghost:hover { border-color: var(--edge); box-shadow: 0 0 10px rgba(201, 196, 255, 0.15); }
-button.danger {
-  background: transparent;
-  color: var(--bad);
-  border: 1px solid var(--bad);
-  border-radius: 8px;
-  padding: 10px 15px;
-  min-height: 44px;
-  font-size: 15px;
-  cursor: pointer;
-}
-button:disabled { opacity: 0.45; cursor: default; }
-#msgs { display: flex; flex-direction: column; gap: 9px; min-height: 220px; }
-.msg { max-width: 86%; padding: 9px 13px; border-radius: 13px; white-space: pre-wrap; word-break: break-word; }
-.msg.user { align-self: flex-end; background: #1e1a3d; }
-.msg.assistant {
-  align-self: flex-start;
-  background: linear-gradient(180deg, var(--glass-hi), var(--panel2));
-  border: 1px solid var(--line);
-  border-top-color: var(--edge);
-}
-.msg.tool { align-self: flex-start; background: transparent; border: 1px dashed var(--line); color: var(--mut); font-size: 13px; }
-.meta { font-size: 14px; color: var(--mut); }
-#filler { color: var(--acc); font-style: italic; min-height: 20px; }
-/* LUMEN numbers: large, light, tabular — the figure IS the panel,
- * the label steps back. */
-.big {
-  font-size: 56px;
-  font-weight: 200;
-  line-height: 1.05;
-  letter-spacing: -0.01em;
-  font-variant-numeric: tabular-nums;
-  color: #f2fbff;
-  text-shadow: 0 0 24px rgba(201, 196, 255, 0.28);
-}
-.bar { height: 6px; background: var(--panel2); border-radius: 99px; overflow: hidden; }
-.bar > div {
-  height: 100%;
-  background: linear-gradient(90deg, #574bd6, var(--light));
-  box-shadow: 0 0 10px var(--glow);
-  transition: width 0.6s cubic-bezier(0.22, 1.4, 0.36, 1);
-}
-.bar > div.low {
-  background: linear-gradient(90deg, #c47b1e, var(--warn));
-  box-shadow: 0 0 12px var(--warm-glow);
-}
-table { width: 100%; border-collapse: collapse; font-size: 14.5px; }
-td, th { border-bottom: 1px solid var(--line); padding: 6px 8px; text-align: left; vertical-align: top; }
-.err { color: var(--bad); }
-.warn { color: var(--warn); }
-label { font-size: 14.5px; color: var(--mut); display: block; margin: 8px 0 3px; }
-label.inline { display: inline-flex; align-items: center; gap: 6px; margin: 0; }
-textarea { width: 100%; min-height: 64px; }
-.grow { flex: 1; min-width: 180px; }
-.grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 12px; }
-.kv { display: flex; justify-content: space-between; gap: 10px; padding: 3px 0; border-bottom: 1px dotted var(--line); }
-.kv:last-child { border-bottom: 0; }
-.kv b { font-weight: 600; font-variant-numeric: tabular-nums; }
-.empty { color: var(--mut); font-style: italic; }
-
-/* ------------------------------------------------------------ LUMEN signal
- * The living brain-signal line: drawn by app.js from REAL Mission
- * Control aggregates (buildSignalShape). No data = a flat, dim
- * line and a named empty state under it — never a fake wave. */
-.sig-wrap { padding: 8px 2px 2px; }
-canvas.sig { display: block; width: 100%; height: 56px; }
-.sig-state { font-size: 12px; color: var(--mut); min-height: 16px; }
-
-/* The light seal: shown on an action the owner has just decided
- * (approval resolved, DREAMS proposal decided) — the decision is
- * already in the audit chain; the seal makes that visible. */
-.seal, .lumen-seal {
-  margin-top: 10px;
-  padding: 8px 12px;
-  border: 1px solid rgba(201, 196, 255, 0.5);
-  border-radius: 10px;
-  color: #e6e2ff;
-  background: rgba(165, 160, 255, 0.08);
-  box-shadow: 0 0 16px rgba(165, 160, 255, 0.25);
-  font-size: 13px;
-}
-.seal.flash { animation: seal-flash 1.2s ease-out; }
-@keyframes seal-flash {
-  from { box-shadow: 0 0 36px rgba(165, 160, 255, 0.7); }
-  to { box-shadow: 0 0 16px rgba(165, 160, 255, 0.25); }
-}
-
-/* ------------------------------------------------------------ reduced motion */
-@media (prefers-reduced-motion: reduce) {
-  *, *::before, *::after {
-    animation-duration: 0.001s !important;
-    animation-iteration-count: 1 !important;
-    transition-duration: 0.001s !important;
-    scroll-behavior: auto !important;
-  }
-  .view.on { animation: none; }
-  .seal.flash { animation: none; }
-}
-
-/* ------------------------------------------------------------ high contrast
- * Glow is replaced by weight: thicker lines, solid contours, no
- * shadows. Applied by the Settings toggle (body.hc, persisted in
- * localStorage) and mirrored for the OS-level preference. */
-body.hc { --line: #57687e; --mut: #aeb9c6; --edge: #57687e; }
-body.hc .card {
-  background: var(--panel);
-  border: 2px solid var(--line);
-  box-shadow: none;
-  backdrop-filter: none;
-}
-body.hc header { background: var(--bg); backdrop-filter: none; }
-body.hc .big { text-shadow: none; font-weight: 350; }
-body.hc .bar > div, body.hc .bar > div.low { box-shadow: none; }
-body.hc button.act, body.hc button.ghost:hover, body.hc nav button.on,
-body.hc .pill.alert, body.hc .seal, body.hc .logo { box-shadow: none; filter: none; }
-body.hc .pill .dot { box-shadow: none; outline: 1px solid var(--txt); }
-body.hc .card.alert-glow { border: 2px solid var(--warn); box-shadow: none; }
-@media (prefers-contrast: more) {
-  .card { border-width: 2px; box-shadow: none; backdrop-filter: none; }
-  .big { text-shadow: none; }
-  .bar > div, button.act, .seal, .lumen-seal { box-shadow: none; }
-  .pill .dot.live, .pill .dot.failover { box-shadow: none; outline: 1px solid var(--txt); }
-}
-
-/* ------------------------------------------------------------ LUMEN ULTIMATE (CF-19)
-   The ownable layer on top of LUMEN: the voice halo + the light
-   dock. The halo's state IS the conversation state — idle
-   breathing, listening pulse, speaking flow — driven by
-   data-state on #voiceDock, set only from the real recognition /
-   playback state in app.js. */
-body { padding-bottom: 96px; }
-#voiceDock {
-  position: fixed; left: 50%; transform: translateX(-50%);
-  bottom: calc(10px + env(safe-area-inset-bottom));
-  width: min(680px, calc(100vw - 20px));
-  display: flex; align-items: center; gap: 12px;
-  padding: 10px 14px; border-radius: 20px; z-index: 60;
-  background: linear-gradient(160deg, rgba(24,30,42,0.82), rgba(12,15,21,0.88));
-  border: 1px solid rgba(190, 185, 255, 0.22);
-  box-shadow: 0 12px 40px rgba(0,0,0,0.45), inset 0 1px 0 rgba(255,255,255,0.08);
-  backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px);
-  color: #e8edf6;
-}
-#dockOrb {
-  position: relative; flex: 0 0 auto; width: 52px; height: 52px;
-  border-radius: 50%; border: none; cursor: pointer; background: transparent; padding: 0;
-}
-#dockOrb .orb-core {
-  position: absolute; inset: 14px; border-radius: 50%;
-  background: radial-gradient(circle at 35% 35%, #e6e2ff, #a5a0ff 55%, #3d348b);
-  box-shadow: 0 0 18px rgba(96,165,250,0.55);
-  transition: transform 0.25s ease, box-shadow 0.25s ease;
-}
-#dockOrb .halo {
-  position: absolute; inset: 0; border-radius: 50%;
-  border: 1.5px solid rgba(147,197,253,0.5);
-  animation: halo-breathe 3.6s ease-in-out infinite;
-}
-@keyframes halo-breathe { 0%,100% { transform: scale(0.92); opacity: 0.45; } 50% { transform: scale(1.05); opacity: 0.9; } }
-#voiceDock[data-state="listening"] .halo { animation: halo-listen 1.1s ease-in-out infinite; border-color: rgba(125,211,252,0.95); }
-@keyframes halo-listen { 0%,100% { transform: scale(1.0); opacity: 1; } 50% { transform: scale(1.18); opacity: 0.55; } }
-#voiceDock[data-state="listening"] .orb-core { transform: scale(1.12); box-shadow: 0 0 26px rgba(125,211,252,0.8); }
-#voiceDock[data-state="speaking"] .halo { animation: halo-speak 0.9s linear infinite; border-color: rgba(167,243,208,0.9); }
-@keyframes halo-speak { 0% { transform: scale(0.95) rotate(0deg); opacity: 0.9; } 50% { transform: scale(1.12) rotate(180deg); opacity: 0.5; } 100% { transform: scale(0.95) rotate(360deg); opacity: 0.9; } }
-#voiceDock[data-state="speaking"] .orb-core { background: radial-gradient(circle at 35% 35%, #efeaff, #8f86ff 55%, #2c2470); box-shadow: 0 0 22px rgba(52,211,153,0.6); }
-.dock-text { flex: 1 1 auto; min-width: 0; }
-#dockLine { font-size: 14px; line-height: 1.35; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-#dockSub { font-size: 11px; opacity: 0.65; }
-@media (prefers-reduced-motion: reduce) {
-  #dockOrb .halo { animation: none; }
-}
-html[data-contrast="high"] #voiceDock { background: #000; border-color: #fff; }
-
-/* ------------------------------------------------------------ ULTRA UBER PRO (CF-20)
-   The finish layer over LUMEN ULTIMATE: type and spacing rhythm,
-   honest loading/empty states, finer micro-interactions. The
-   owner's CF-20 rule sits above this layer: READABILITY WINS over
-   decoration wherever the two fight — 16px base text, strong
-   contrast in the default theme too, 44px touch targets, one
-   clear heading per view, room to breathe. Pure presentation —
-   no selector here changes what the views do, and the global
-   reduced-motion block above still flattens every animation
-   introduced below. */
-::selection { background: rgba(165, 160, 255, 0.35); color: #f2fbff; }
-html { scroll-behavior: smooth; }
-body {
-  font-size: 16px;
+  line-height: 1.55;
   -webkit-font-smoothing: antialiased;
-  text-rendering: optimizeLegibility;
 }
-::-webkit-scrollbar { width: 10px; height: 10px; }
-::-webkit-scrollbar-thumb { background: #26303f; border-radius: 99px; border: 2px solid var(--bg); }
-::-webkit-scrollbar-track { background: transparent; }
-
-header { padding: 13px 18px; }
-h1 { font-size: 18px; letter-spacing: 0.22em; font-weight: 650; }
-.pill { backdrop-filter: blur(8px); padding: 4px 12px; font-variant-numeric: tabular-nums; }
-main { max-width: 960px; padding: 18px 18px 34px; }
-
-nav { gap: 7px; padding: 12px 18px 2px; max-width: 960px; margin: 0 auto; }
-nav button { border-radius: 999px; padding: 10px 17px; backdrop-filter: blur(6px); }
-nav button:hover { color: var(--txt); border-color: var(--edge); transform: translateY(-1px); }
-nav button:focus-visible, button:focus-visible, #dockOrb:focus-visible {
-  outline: 2px solid var(--light); outline-offset: 2px;
+body.big { font-size: 19px; }
+body.hc {
+  --ink-2: var(--ink);
+  --ink-3: var(--ink);
 }
+a { color: var(--acc-strong); }
+button { font: inherit; }
+:focus-visible { outline: 2px solid var(--acc); outline-offset: 2px; border-radius: 6px; }
+.num, .tnum { font-variant-numeric: tabular-nums; }
 
-.card { padding: 17px 18px 15px; margin-bottom: 14px; border-radius: 14px; }
-.card > b, .card h2 { font-size: 15.5px; letter-spacing: 0.015em; }
-.grid { gap: 14px; }
-.grid .card { margin-bottom: 0; }
-.kv { padding: 5px 0; }
-
-input, textarea, select { transition: border-color 0.2s ease, box-shadow 0.2s ease; }
-input:focus, textarea:focus, select:focus {
-  outline: none; border-color: var(--acc);
-  box-shadow: 0 0 0 3px rgba(165, 160, 255, 0.18), 0 0 14px rgba(165, 160, 255, 0.12);
-}
-button.ghost:active, nav button:active { transform: translateY(0) scale(0.98); }
-button.danger { transition: box-shadow 0.2s ease, background 0.2s ease; }
-button.danger:hover { background: rgba(255, 107, 107, 0.1); box-shadow: 0 0 10px rgba(255, 107, 107, 0.2); }
-
-th {
-  font-size: 11.5px; text-transform: uppercase; letter-spacing: 0.08em;
-  color: var(--mut); font-weight: 600;
-}
-tbody tr { transition: background 0.15s ease; }
-tbody tr:hover { background: rgba(201, 196, 255, 0.04); }
-
-.msg { animation: msg-in 0.35s cubic-bezier(0.22, 1.2, 0.36, 1); }
-@keyframes msg-in { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: translateY(0); } }
-/* The filler line is the chat's real loading state (a model turn
- * is in flight): a soft breathing pulse instead of static italics. */
-#filler:not(:empty) { animation: filler-pulse 1.6s ease-in-out infinite; }
-@keyframes filler-pulse { 0%, 100% { opacity: 0.55; } 50% { opacity: 1; } }
-
-.empty {
-  display: block; padding: 10px 12px;
-  border: 1px dashed var(--line); border-radius: 10px;
-  background: rgba(255, 255, 255, 0.015);
-}
-canvas.sig { height: 64px; }
-.big { font-size: 60px; }
-
-/* The dock, finished: a larger, calmer orb, weightier line, and a
- * lit rim that reads as one object with the halo. */
-#voiceDock { padding: 12px 16px; border-radius: 22px; gap: 14px; }
-#dockOrb { width: 56px; height: 56px; }
-#dockOrb .orb-core { inset: 15px; }
-#dockLine { font-size: 15px; font-weight: 500; letter-spacing: 0.005em; }
-#dockSub { letter-spacing: 0.04em; text-transform: uppercase; font-size: 10.5px; }
-
-@media (max-width: 640px) {
-  nav { flex-wrap: nowrap; overflow-x: auto; padding-bottom: 8px; scrollbar-width: none; }
-  nav::-webkit-scrollbar { display: none; }
-  nav button { flex: 0 0 auto; }
-  main { padding: 14px 12px 30px; }
-  .card { padding: 14px; }
-  .big { font-size: 44px; }
-  /* Wide data tables must fold into the card, never spill out of
-   * it: tighter cells and break-anywhere values on small screens. */
-  table { font-size: 13.5px; }
-  td, th { padding: 5px 6px; overflow-wrap: anywhere; }
-  header { flex-wrap: wrap; row-gap: 6px; }
-  .pill { margin-left: 0; }
-  #dockLine { white-space: normal; }
-}
-body.hc nav button:hover { transform: none; }
-body.hc input:focus, body.hc textarea:focus, body.hc select:focus {
-  box-shadow: none; outline: 2px solid var(--acc);
-}
-
-/* ------------------------------------------------------------ KOMBAJN (CF-20)
-   The owner's product philosophy as CSS: a harvester of enormous
-   power that nobody sees as clutter. The start surface is chat +
-   the phone button + the signal line; everything advanced lives
-   behind the single "Więcej" entry. Readability still outranks
-   decoration (16px base, 44px targets — set in the layers above). */
-.nav-extra { display: contents; }
-.nav-extra[hidden] { display: none; }
-#btnMore { border-style: dashed; }
-
-/* The phone hero: one big, unmistakable call button. */
-.call-hero { display: flex; gap: 16px; align-items: center; }
-.call-orb-btn {
-  flex: 0 0 auto; width: 84px; height: 84px; border-radius: 50%;
-  border: 1px solid rgba(201, 196, 255, 0.45); cursor: pointer;
-  display: flex; align-items: center; justify-content: center;
-  color: #241d5e;
-  background: radial-gradient(circle at 35% 32%, #e9e6ff, #a5a0ff 58%, #3d348b);
-  box-shadow: 0 0 26px rgba(165, 160, 255, 0.4), inset 0 1px 0 rgba(255, 255, 255, 0.5);
-  transition: transform 0.15s ease, box-shadow 0.2s ease;
-}
-.call-orb-btn:hover { transform: translateY(-1px); box-shadow: 0 0 34px rgba(165, 160, 255, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.5); }
-.call-orb-btn:active { transform: scale(0.97); }
-
-/* Quick-action chips: tap instead of typing. */
-.chips { margin-bottom: 10px; }
-.chip {
-  background: var(--glass-lo); color: var(--txt);
-  border: 1px solid var(--line); border-radius: 999px;
-  padding: 10px 15px; min-height: 44px; font-size: 14.5px; cursor: pointer;
-  transition: border-color 0.2s ease, box-shadow 0.2s ease;
-}
-.chip:hover { border-color: var(--acc); box-shadow: 0 0 10px rgba(165, 160, 255, 0.22); }
-
-/* The call screen: a phone call, inside the app. */
-#callScreen {
-  position: fixed; inset: 0; z-index: 90;
-  display: flex; align-items: center; justify-content: center;
-  padding: 22px 16px calc(22px + env(safe-area-inset-bottom));
+/* Tło sceny: poświata i konstelacja punktów (czysty CSS). */
+.stage-bg {
+  position: fixed; inset: 0; z-index: -1; pointer-events: none;
   background:
-    radial-gradient(90% 420px at 50% -60px, rgba(201, 196, 255, 0.1), rgba(11, 14, 19, 0) 70%),
-    var(--bg);
+    radial-gradient(900px 480px at 85% -10%, var(--acc-soft), transparent 60%),
+    radial-gradient(700px 500px at -10% 110%, var(--acc-soft), transparent 55%),
+    linear-gradient(180deg, var(--bg-2), var(--bg));
 }
-#callScreen[hidden] { display: none; }
-.call-inner { text-align: center; max-width: 540px; width: 100%; }
-.call-orb { position: relative; width: 132px; height: 132px; margin: 12px auto 6px; }
-.call-orb .orb-core {
-  position: absolute; inset: 34px; border-radius: 50%;
-  background: radial-gradient(circle at 35% 35%, #e6e2ff, #a5a0ff 55%, #3d348b);
-  box-shadow: 0 0 26px rgba(165, 160, 255, 0.55);
-  transition: transform 0.25s ease, box-shadow 0.25s ease, background 0.25s ease;
+.stage-bg::after {
+  content: ""; position: absolute; inset: 0; opacity: 0.5;
+  background-image:
+    radial-gradient(1.5px 1.5px at 12% 22%, var(--ink-3) 50%, transparent 51%),
+    radial-gradient(1px 1px at 32% 68%, var(--ink-3) 50%, transparent 51%),
+    radial-gradient(1.5px 1.5px at 57% 14%, var(--ink-3) 50%, transparent 51%),
+    radial-gradient(1px 1px at 74% 44%, var(--ink-3) 50%, transparent 51%),
+    radial-gradient(1.5px 1.5px at 88% 76%, var(--ink-3) 50%, transparent 51%),
+    radial-gradient(1px 1px at 45% 88%, var(--ink-3) 50%, transparent 51%);
 }
-.call-orb .halo {
-  position: absolute; inset: 0; border-radius: 50%;
-  border: 1.5px solid rgba(201, 196, 255, 0.5);
-  animation: halo-breathe 3.6s ease-in-out infinite;
-}
-#callScreen[data-state="listening"] .halo { animation: halo-listen 1.1s ease-in-out infinite; border-color: rgba(201, 196, 255, 0.95); }
-#callScreen[data-state="listening"] .orb-core { transform: scale(1.12); box-shadow: 0 0 34px rgba(201, 196, 255, 0.8); }
-#callScreen[data-state="speaking"] .halo { animation: halo-speak 0.9s linear infinite; border-color: rgba(201, 196, 255, 0.9); }
-#callScreen[data-state="speaking"] .orb-core { background: radial-gradient(circle at 35% 35%, #efeaff, #8f86ff 55%, #2c2470); box-shadow: 0 0 30px rgba(143, 134, 255, 0.6); }
-.call-status { font-size: 19px; font-weight: 600; min-height: 29px; margin-top: 8px; }
-.call-timer { font-size: 46px; font-weight: 200; line-height: 1.1; font-variant-numeric: tabular-nums; color: #f2fbff; }
-.call-note { max-width: 440px; margin: 10px auto 0; }
-.call-actions { display: flex; gap: 16px; justify-content: center; align-items: center; margin-top: 20px; flex-wrap: wrap; }
-.end-wrap { position: relative; display: inline-flex; }
-.silence-ring {
-  position: absolute; inset: -6px; border-radius: 999px; pointer-events: none;
-  border: 2px solid var(--warn);
-  opacity: var(--p, 1);
-}
-#callTranscript { margin-top: 16px; min-height: 21px; }
-@media (prefers-reduced-motion: reduce) {
-  .call-orb .halo { animation: none; }
-}
-body.hc .call-orb-btn, body.hc .chip:hover { box-shadow: none; }
+html[data-look="w3-jasny"] .stage-bg::after,
+html[data-look="minimalistyczny"] .stage-bg::after { opacity: 0.25; }
 
-/* The call's live background transcript (CF-20 steer): what was
-   said and what CORE is doing, visible the whole time. */
-.call-log {
-  margin: 16px auto 0; max-width: 540px; max-height: 30vh; overflow-y: auto;
-  text-align: left; font-size: 14.5px; line-height: 1.5;
-  background: var(--glass-lo); border: 1px solid var(--line);
-  border-radius: var(--radius); padding: 10px 14px;
+/* ---------- układ aplikacji ---------- */
+.app {
+  display: grid;
+  grid-template-columns: var(--nav-w) 1fr;
+  grid-template-rows: auto 1fr;
+  grid-template-areas: "rail head" "rail main";
+  height: 100dvh;
 }
-.call-log:empty { display: none; }
-.log-line { padding: 3px 0; overflow-wrap: anywhere; }
-.log-line b { color: var(--acc); }
-.log-user b { color: #f5d67b; }
-.log-tool { color: var(--mut); }
-.log-tool b { color: var(--mut); }
-.call-type { margin: 12px auto 0; max-width: 540px; }
-.call-type input { flex: 1; }
-#typingNote { color: var(--acc); }
+.topbar {
+  grid-area: head;
+  display: flex; align-items: center; gap: 14px;
+  padding: 12px 22px;
+  border-bottom: 1px solid var(--line-soft);
+}
+.topbar .who { margin-left: auto; display: flex; align-items: center; gap: 10px; }
+.rail {
+  grid-area: rail;
+  display: flex; flex-direction: column; gap: 4px;
+  padding: 18px 14px;
+  border-right: 1px solid var(--line-soft);
+  background: linear-gradient(180deg, var(--bg-2), var(--bg));
+}
+.brand { display: flex; align-items: center; gap: 12px; padding: 2px 8px 16px; }
+.brand .word { font-size: 21px; font-weight: 800; letter-spacing: 0.14em; }
+.brand .sub { display: block; font-size: 11.5px; font-weight: 600; letter-spacing: 0.08em; color: var(--ink-3); text-transform: uppercase; }
+main {
+  grid-area: main;
+  overflow-y: auto;
+  padding: 22px;
+  scroll-behavior: smooth;
+}
+.view { max-width: 880px; margin: 0 auto; display: none; flex-direction: column; gap: 16px; }
+.view.on { display: flex; animation: view-in 0.3s ease both; }
+@keyframes view-in { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
 
-/* RODO i prawo: the legal documents as readable in-app views. */
-.legal-doc { font-size: 15.5px; line-height: 1.65; max-height: 62vh; overflow-y: auto; padding-right: 6px; }
-.legal-doc h3 { font-size: 19px; margin: 18px 0 8px; }
-.legal-doc h4 { font-size: 17px; margin: 16px 0 6px; }
-.legal-doc h5 { font-size: 15.5px; margin: 14px 0 6px; }
-.legal-doc p { margin: 8px 0; }
-.legal-doc ul, .legal-doc ol { margin: 8px 0 8px 22px; }
-.legal-doc li { margin: 4px 0; }
-.legal-doc blockquote { border-left: 3px solid var(--acc); padding: 4px 0 4px 12px; margin: 10px 0; color: var(--mut); }
-.legal-doc .tblwrap { overflow-x: auto; }
-.legal-doc table { font-size: 14px; }
-#legalTabs { margin-bottom: 12px; }
-#legalTabs .chip.on { border-color: var(--acc); color: var(--acc); box-shadow: 0 0 10px rgba(165, 160, 255, 0.25); }
-
-/* ------------------------------------------------------------ UI_SYSTEM v1.0 alignment (shared SALDO x CORE)
-   Tokens and scales from docs/UI_SYSTEM.md: the number-light
-   typography scale (§4), the light variant and forced-colors
-   (§3), the ultimate-vt-* view transitions (§3), the shared
-   .lumen-seal name (§3/§5). */
-.big { font-size: clamp(36px, 8vw, 60px); font-weight: 320; }
-.call-timer { font-size: clamp(28px, 6vw, 44px); font-weight: 320; }
-.day-thing { font-size: 17px; color: var(--mut); margin: 0 0 12px; }
-.day-thing b { color: var(--txt); }
-.day-thing:empty { display: none; }
-.seal.flash, .lumen-seal.flash { animation: seal-flash 1.2s ease-out; }
-::view-transition-old(root) { animation: ultimate-vt-out 0.18s ease-out; }
-::view-transition-new(root) { animation: ultimate-vt-in 0.22s ease-out; }
-@keyframes ultimate-vt-out { to { opacity: 0; transform: translateY(4px); } }
-@keyframes ultimate-vt-in { from { opacity: 0; transform: translateY(-4px); } }
-@media (prefers-reduced-motion: reduce) {
-  ::view-transition-old(root), ::view-transition-new(root) { animation: none; }
-}
-html[data-theme="light"] {
-  color-scheme: light;
-  --bg: #edf0f4; --panel: #ffffff; --panel2: #f2f5f9; --line: #bfcbda;
-  --txt: #13212f; --mut: #48596c; --acc: #3d348b; --acc-ink: #ffffff; --bad: #c62f3b; --warn: #96600a;
-  --glow: rgba(61, 52, 139, 0.35); --light: #3d348b; --edge: rgba(19, 33, 47, 0.14);
-  --glass-hi: rgba(19, 33, 47, 0.05); --glass-lo: rgba(19, 33, 47, 0.02);
-  --warm-glow: rgba(150, 96, 10, 0.35);
-}
-html[data-theme="light"] body {
-  background:
-    radial-gradient(120% 340px at 50% -80px, rgba(61, 52, 139, 0.09), rgba(237, 240, 244, 0) 70%),
-    var(--bg);
-}
-html[data-theme="light"] header { background: rgba(255, 255, 255, 0.9); }
-html[data-theme="light"] .big, html[data-theme="light"] .call-timer { color: #171233; }
-html[data-theme="light"] .seal, html[data-theme="light"] .lumen-seal { color: #2c2470; background: rgba(61, 52, 139, 0.08); }
-html[data-theme="light"] #callScreen {
-  background:
-    radial-gradient(90% 420px at 50% -60px, rgba(61, 52, 139, 0.1), rgba(237, 240, 244, 0) 70%),
-    var(--bg);
-}
-@media (forced-colors: active) {
-  * { box-shadow: none !important; text-shadow: none !important; }
-  .card, button, input, select, textarea, .pill, .chip, .seal, .lumen-seal { border: 1px solid ButtonText; }
-  .silence-ring { border-color: Highlight; }
-  .logo, .orb-core, .halo { filter: none !important; }
-}
-
-/* ------------------------------------------------------------ minimal start (owner correction 2026-12-15)
-   The signal line stands alone on the start screen; the Więcej
-   menu is a calm list of big rows. */
-.sig-solo { padding: 6px 2px 0; }
-.more-list { display: flex; flex-direction: column; gap: 10px; margin-top: 14px; }
-.more-list button {
-  display: flex; justify-content: space-between; align-items: baseline; gap: 14px;
-  width: 100%; min-height: 56px; padding: 14px 18px; text-align: left;
-  font-size: 18px; font-weight: 550;
-}
-.more-list button span { color: var(--mut); font-size: 15px; font-weight: 400; text-align: right; }
-
-/* ------------------------------------------------------------ WOW: number materialization (CF-23, UI_SYSTEM §11)
-   On a REAL number assignment the number materializes on the CORE
-   signal line: the line draws itself, then the digits appear one
-   by one and the line settles under them. Short, once per
-   purchase, pure CSS/SVG. Reduced motion = the static version. */
-#wowNumber {
-  position: fixed; left: 50%; transform: translateX(-50%);
-  top: calc(env(safe-area-inset-top, 0px) + 64px);
-  width: min(560px, calc(100vw - 24px)); z-index: 60;
-  padding: 14px 18px 12px; border-radius: 16px;
-  background: linear-gradient(180deg, var(--glass-hi), var(--panel));
-  border: 1px solid var(--line);
-  box-shadow: 0 12px 40px rgba(0,0,0,.45), 0 0 24px var(--glow);
-  text-align: center;
-}
-#wowNumber svg { width: 100%; height: 44px; display: block; }
-#wowNumber svg path {
-  stroke: var(--acc); stroke-width: 2.5;
-  stroke-dasharray: 640; stroke-dashoffset: 640;
-  filter: drop-shadow(0 0 6px var(--glow));
-}
-#wowNumber.show svg path { animation: wowDraw 1.1s ease-out forwards; }
-@keyframes wowDraw { to { stroke-dashoffset: 0; } }
-#wowDigits {
-  font-size: clamp(26px, 6vw, 38px); font-weight: 320; letter-spacing: .06em;
-  font-variant-numeric: tabular-nums; color: var(--txt); line-height: 1.15;
-  margin-top: -26px; min-height: 1.15em;
-}
-.wow-digit { opacity: 0; display: inline-block; transform: translateY(8px); }
-#wowNumber.show .wow-digit { animation: wowDigit .45s ease-out forwards; }
-@keyframes wowDigit { to { opacity: 1; transform: translateY(0); } }
-#wowCaption { color: var(--mut); font-size: 15px; margin-top: 4px; }
-@media (prefers-reduced-motion: reduce) {
-  #wowNumber svg path { stroke-dashoffset: 0; }
-  #wowNumber.show svg path, #wowNumber.show .wow-digit { animation: none; }
-  .wow-digit { opacity: 1; transform: none; }
-}
-
-/* ------------------------------------------------------------ CF-22 FINALNE UI v2
-   The registry-driven finish (src/identity.ts): the greeting
-   constellation, the Ekosystem view, the mission constellation,
-   the LEARN impulse and the in-app video mode. Motion follows
-   the WOW catalogue rules (docs/UI_SYSTEM.md §11): short,
-   one-time, only on real events, on the signature shapes;
-   prefers-reduced-motion renders the final state statically
-   (the global block above flattens these animations too). */
-
-/* --- Moment 1: powitanie po rejestracji — linia łączy SALDO · CORE · HALO */
-.greet-anim { display: block; width: min(520px, 100%); margin: 6px auto 2px; }
-.greet-anim .g-axis { stroke: var(--line); stroke-width: 1.5; }
-.greet-anim .g-link { stroke: var(--acc); stroke-width: 2; fill: none; stroke-dasharray: 640; stroke-dashoffset: 0; filter: drop-shadow(0 0 5px var(--glow)); }
-.greet-anim .g-node { fill: var(--panel); stroke-width: 2.5; }
-.greet-anim .g-label { fill: var(--txt); font-size: 12.5px; font-weight: 650; text-anchor: middle; letter-spacing: 0.1em; }
-.greet-anim .g-sub { fill: var(--mut); font-size: 10px; text-anchor: middle; }
-.greet-anim .g-dot { fill: var(--light); filter: drop-shadow(0 0 6px var(--glow)); }
-#greetingMoment.play .g-link { stroke-dashoffset: 640; animation: greet-draw 1.15s ease-out 0.1s forwards; }
-#greetingMoment.play .g-node { animation: greet-node 0.5s ease-out both; }
-#greetingMoment.play .g-node.n1 { animation-delay: 0.15s; }
-#greetingMoment.play .g-node.n2 { animation-delay: 0.6s; }
-#greetingMoment.play .g-node.n3 { animation-delay: 1.05s; }
-@keyframes greet-draw { to { stroke-dashoffset: 0; } }
-@keyframes greet-node { from { opacity: 0.25; } to { opacity: 1; } }
-
-/* --- Ekosystem (Więcej): mapa aplikacji + przejścia AppLink (moment 12) */
-.eco-map { display: block; width: min(520px, 100%); margin: 4px auto; }
-.eco-map .g-axis { stroke: var(--line); stroke-width: 1.5; }
-.eco-map .g-node { fill: var(--panel); stroke-width: 2.5; }
-.eco-map .g-label { fill: var(--txt); font-size: 12.5px; font-weight: 650; text-anchor: middle; letter-spacing: 0.1em; }
-#ecoDot { fill: var(--light); opacity: 0; filter: drop-shadow(0 0 6px var(--glow)); }
-.eco-app { display: flex; gap: 14px; align-items: flex-start; }
-.eco-ico { flex: 0 0 auto; font-size: 24px; line-height: 1.2; }
-.eco-app .grow { min-width: 0; }
-.eco-state { font-size: 14px; color: var(--mut); }
-.dot-core { color: #a5a0ff; } .dot-saldo { color: #93d4ff; } .dot-halo { color: #ff9eb5; }
-html[data-theme="light"] .dot-core { color: #3d348b; }
-html[data-theme="light"] .dot-saldo { color: #0b4fa8; }
-html[data-theme="light"] .dot-halo { color: #c2185b; }
-
-/* --- Moment 9: konstelacja ukończonej misji (Mission Control) */
-.constellation { display: block; width: 100%; height: auto; }
-.constellation .c-link { stroke: var(--acc); stroke-width: 1.6; opacity: 0.75; }
-.constellation .c-star { fill: var(--light); filter: drop-shadow(0 0 5px var(--glow)); }
-.constellation .c-label { fill: var(--mut); font-size: 11px; text-anchor: middle; }
-.constellation .c-title { fill: var(--txt); font-size: 12.5px; font-weight: 650; }
-
-/* --- Moment 8: impuls LEARN — jeden impuls świetlny na linii sygnału */
-.sig-wrap.learn-impulse { animation: learn-glow 1.6s ease-out 1; border-radius: 10px; }
-@keyframes learn-glow {
-  0% { box-shadow: 0 0 0 rgba(165, 160, 255, 0); }
-  25% { box-shadow: 0 0 22px rgba(165, 160, 255, 0.4); }
-  100% { box-shadow: 0 0 0 rgba(165, 160, 255, 0); }
-}
-
-/* --- Tryb wideo na ekranie połączenia (UI_SYSTEM §10) */
-.call-video { position: relative; margin: 14px auto 0; max-width: 420px; }
-.call-video video {
-  width: 100%; border-radius: 14px; display: block;
-  border: 1px solid var(--acc); background: #000;
-  box-shadow: 0 0 22px var(--glow);
-}
-.cam-ind {
-  position: absolute; top: 10px; left: 10px;
-  display: inline-flex; align-items: center; gap: 7px;
-  background: rgba(5, 6, 10, 0.72); color: #fff;
-  font-size: 12.5px; font-weight: 600; letter-spacing: 0.02em;
-  padding: 5px 10px; border-radius: 999px;
-}
-.cam-dot { width: 9px; height: 9px; border-radius: 50%; background: #ff5d5d; box-shadow: 0 0 8px rgba(255, 93, 93, 0.9); animation: cam-blink 1.6s ease-in-out infinite; }
-@keyframes cam-blink { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
-#videoStatus { max-width: 440px; margin: 10px auto 0; }
-button.ghost[aria-pressed="true"] { border-color: var(--acc); color: var(--acc); box-shadow: 0 0 10px var(--glow); }
-
-/* --- Czat jako wizytówka finalnego UI (steer właściciela 2026-12-15)
-   The main screen is the showpiece: the signal line in a lit
-   frame, the conversation set like a stage. Same components,
-   finished to the registry standard — no separate "show" skin. */
-#view-chat .sig-solo {
-  border: 1px solid var(--line); border-top-color: var(--edge);
-  border-radius: 14px; padding: 10px 12px 6px; margin-bottom: 14px;
-  background: linear-gradient(180deg, var(--glass-hi), var(--glass-lo) 45%, transparent);
-}
-#view-chat .call-hero { border-top: 3px solid var(--acc); }
-.msg.assistant { border-left: 3px solid var(--acc); }
-
-/* CF-25: pasek intencji — smukły, zwijalny, na tokenach UI_SYSTEM v2.
-   Jedna linia, gdy zwinięty; karta planu tylko po wysłaniu zdania. */
-.intent-bar { margin-top: 12px; border: 1px solid var(--line); border-radius: 14px; overflow: hidden; }
-.intent-toggle { width: 100%; min-height: 44px; display: flex; align-items: center; justify-content: space-between; gap: 10px; background: transparent; color: inherit; border: 0; padding: 10px 14px; font-size: 16px; cursor: pointer; text-align: left; }
-.intent-toggle:focus-visible { outline: 2px solid var(--acc); outline-offset: -2px; }
-.intent-badge { background: var(--acc); color: var(--acc-ink); border-radius: 999px; padding: 2px 10px; font-size: 14px; font-weight: 600; white-space: nowrap; }
-.intent-panel { padding: 12px 14px 14px; border-top: 1px solid var(--line); }
-.intent-panel input { font-size: 16px; min-height: 44px; }
-.intent-panel .act, .intent-panel .ghost, .intent-panel .danger { min-height: 44px; }
-.intent-result { margin-top: 10px; font-size: 16px; }
-.intent-result:empty { margin-top: 0; }
-.intent-effect { border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; margin: 8px 0; }
-.intent-effect b { display: block; margin-bottom: 4px; }
-.intent-proof { border-left: 3px solid var(--acc); padding: 6px 10px; margin: 8px 0; }
-.intent-note { opacity: .8; font-size: 14px; margin-top: 6px; }
-@media (prefers-reduced-motion: reduce) { .intent-bar * { transition: none !important; animation: none !important; } }
-
-/* UI-UNIF: Nakładka Jednego UI — profile motywu z profilu CORE
- * (src/theme.ts). Zmienne --* ustawia applyThemeDto() z GET /v1/theme;
- * atrybuty body sterują profilami pakietu: duży druk (D5), statyka przy
- * zredukowanym ruchu (D7) i tryb ruchu (D6: jedna sprawa, cele ≥ 72 px). */
-body[data-font="large"] { font-size: 20px; }
-body[data-font="large"] .view-title { font-size: 26px; }
-body[data-font="large"] input, body[data-font="large"] select, body[data-font="large"] button { font-size: 18px; }
-body[data-motion="reduced"] *, body[data-motion="reduced"] *::before, body[data-motion="reduced"] *::after { transition: none !important; animation: none !important; }
-body[data-motion-mode="on"] { font-size: 18px; }
-body[data-motion-mode="on"] button, body[data-motion-mode="on"] input, body[data-motion-mode="on"] select { min-height: 72px; }
-
-/* ================================================================
- * AETHER (2026-12-16): warstwa „systemu operacyjnego AI" na żywym
- * motywie LUMEN — bez nowej palety: akcentem zostaje indygo rejestru
- * (--acc), tekst bez zmian (kontrast >= 4.5:1), a głębia powstaje
- * z warstw światła i szkła, nie z dodatkowych kolorów.
- *  - deck centrum dowodzenia: szkło + hairline, liczby tabelaryczne;
- *  - ceremonia: pełnoekranowa sygnatura świetlna (WebGPU w app.js),
- *    tylko start i decyzja — poza tym spokój;
- *  - wejście widoku: jeden krótki ruch (zanik + uniesienie 6 px),
- *    wyłącznie przy braku preferencji zredukowanego ruchu.
- * ================================================================ */
-@media (prefers-reduced-motion: no-preference) {
-  .view.on { animation: aether-view-in 0.22s ease-out; }
-}
-@keyframes aether-view-in {
-  from { opacity: 0; transform: translateY(6px); }
-  to { opacity: 1; transform: none; }
-}
-
-/* ---- centrum dowodzenia (deck na czacie) ---- */
-.aether-deck {
-  margin: 0 0 12px;
-  padding: 12px 14px 6px;
-  border: 1px solid var(--edge);
+/* Znak AX — pieczęć podmiotu (seal). */
+.seal {
+  width: var(--seal-size); height: var(--seal-size); flex: none;
+  display: inline-grid; place-items: center;
   border-radius: 14px;
-  background:
-    linear-gradient(180deg, var(--glass-hi), var(--glass-lo)),
-    var(--panel);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04), 0 10px 30px rgba(0, 0, 0, 0.25);
+  background: linear-gradient(145deg, var(--acc), var(--hero-1));
+  color: #fff; font-weight: 900; letter-spacing: 0.04em;
+  box-shadow: var(--glow);
 }
-.deck-head {
-  display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap;
-  padding-bottom: 8px; border-bottom: 1px solid var(--edge);
-}
-.deck-title {
-  font-size: 12.5px; font-weight: 700; letter-spacing: 0.16em;
-  text-transform: uppercase; color: var(--light);
-}
-.deck-meta { margin-left: auto; font-size: 12.5px; color: var(--mut); font-variant-numeric: tabular-nums; }
-.deck-grid {
-  display: grid; grid-template-columns: repeat(auto-fit, minmax(148px, 1fr));
-  gap: 10px; margin: 10px 0 4px;
-}
-.deck-tile {
-  background: linear-gradient(180deg, var(--glass-hi), transparent), var(--panel2);
-  border: 1px solid var(--edge); border-radius: 10px;
-  padding: 10px 14px 12px; min-height: 64px;
-}
-.deck-tile .k {
-  display: block; font-size: 11.5px; letter-spacing: 0.1em;
-  text-transform: uppercase; color: var(--mut); margin-bottom: 3px;
-}
-.deck-tile .v { display: block; font-size: 16.5px; font-weight: 650; color: var(--txt); font-variant-numeric: tabular-nums; overflow-wrap: break-word; }
-.deck-tile .s { display: block; font-size: 12.5px; color: var(--mut); margin-top: 1px; }
-/* Alert idzie zmienną --warn: ciemny bursztyn w jasnym motywie,
- * jasny w ciemnym — kontrast trzyma się w obu (lekcja ze zrzutów). */
-.deck-tile.alert { box-shadow: inset 0 0 0 1px var(--warn); }
-.deck-tile.alert .v { color: var(--warn); }
-.deck-empty { background: var(--panel); padding: 12px 14px; color: var(--mut); font-size: 14px; }
-@media (max-width: 560px) {
-  .deck-grid { grid-template-columns: repeat(auto-fit, minmax(128px, 1fr)); }
-  .deck-tile .v { font-size: 15.5px; }
-}
+.seal.sm { --seal-size: 34px; border-radius: 10px; font-size: 13px; }
+.seal.lg { --seal-size: 76px; border-radius: 22px; font-size: 30px; }
 
-/* ---- ceremonia startu / decyzji ---- */
-#aetherCeremony {
-  position: fixed; inset: 0; z-index: 70;
-  background:
-    radial-gradient(90% 520px at 50% 38%, rgba(165, 160, 255, 0.13), rgba(11, 14, 19, 0) 70%),
-    var(--bg);
-  display: flex; align-items: center; justify-content: center;
-  opacity: 1; transition: opacity 0.45s ease;
-  cursor: pointer;
+/* ---------- nawigacja ---------- */
+.nav { display: flex; flex-direction: column; gap: 4px; }
+.nav button {
+  display: flex; align-items: center; gap: 11px;
+  padding: 11px 13px; border: 1px solid transparent; border-radius: var(--radius-s);
+  background: transparent; color: var(--ink-2); cursor: pointer; text-align: left;
+  font-weight: 600; font-size: 15px;
 }
-#aetherCeremony[hidden] { display: none; }
-#aetherCeremony.out { opacity: 0; pointer-events: none; }
-#aetherCanvas { position: absolute; inset: 0; width: 100%; height: 100%; }
-.aether-label {
-  position: relative; text-align: center; pointer-events: none;
-  color: var(--txt);
+.nav button:hover { background: var(--surface); color: var(--ink); }
+.nav button[aria-current="page"] {
+  background: var(--surface); color: var(--ink);
+  border-color: var(--line); box-shadow: var(--shadow);
 }
-.aether-label span { display: block; font-size: 15px; letter-spacing: 0.5em; color: var(--mut); }
-.aether-label b { display: block; font-size: 34px; font-weight: 700; letter-spacing: 0.34em; color: var(--light); text-shadow: 0 0 22px var(--glow); margin-top: 4px; }
-.aether-skip {
-  position: absolute; bottom: 26px; left: 0; right: 0; text-align: center;
-  font-size: 13px; color: var(--mut); pointer-events: none;
+.nav button .ic { width: 21px; text-align: center; flex: none; }
+.nav .badge {
+  margin-left: auto; min-width: 22px; height: 22px; padding: 0 6px;
+  display: inline-grid; place-items: center;
+  border-radius: 999px; background: var(--acc); color: var(--acc-ink);
+  font-size: 12.5px; font-weight: 800;
+  animation: alert-glow 2.2s ease-in-out infinite;
 }
-@media (prefers-reduced-motion: reduce) {
-  #aetherCeremony { transition: none; }
+@keyframes alert-glow {
+  0%, 100% { box-shadow: 0 0 0 0 var(--acc-soft); }
+  50% { box-shadow: 0 0 0 6px var(--acc-soft); }
 }
+.rail .foot { margin-top: auto; padding: 10px 8px 0; color: var(--ink-3); font-size: 12.5px; line-height: 1.5; }
 
-/* ============================================================
-   WYGLĄD (0.33) — domknięcie wizualne WSZYSTKICH ekranów na
-   bazie AETHER. Bramka zrzutów (28 widoków: pełne/puste,
-   desktop/mobile) wykryła m.in.: gołe elementy <button> bez
-   stylu bazowego renderowały się jako szare przyciski
-   przeglądarki (całe menu „Więcej", „Nowa sesja", „Zapisz
-   zgody"), pola formularzy 260 px w szerokich kartach, źle
-   zawijające się wartości .kv i łamane w pół słowa
-   identyfikatory modeli w decku. Ta warstwa jest ostatnia
-   w pliku i domyka te klasy usterek spójnie dla obu motywów.
-   ============================================================ */
-
-/* 1. Bazowy przycisk — żaden <button> nie wygląda już jak
-   domyślny przycisk przeglądarki. Klasy .act/.ghost/.danger/
-   /.chip i reguły nawigacji mają wyższą specyficzność i
-   zachowują swoje style. */
-button {
-  font: inherit; color: var(--txt);
-  background: var(--panel2);
-  border: 1px solid var(--line); border-radius: 10px;
-  padding: 9px 14px; cursor: pointer;
-  transition: border-color .15s ease, background .15s ease, transform .1s ease;
+/* ---------- pasek kontekstu sprawy ---------- */
+.casebar {
+  max-width: 880px; margin: 0 auto 14px;
+  display: none; align-items: center; gap: 12px;
+  padding: 11px 16px;
+  border: 1px solid var(--acc); border-radius: var(--radius-s);
+  background: var(--surface); box-shadow: var(--glow);
+  font-size: 14.5px;
 }
-button:hover { border-color: var(--glow); background: rgba(165, 160, 255, .08); }
-button:active { transform: translateY(1px); }
-button:disabled { opacity: .45; cursor: default; transform: none; }
-/* Okrągłe przyciski głosowe mają własną geometrię — bez paddingu. */
-#voiceDock #dockOrb, .call-orb { padding: 0; }
+.casebar.on { display: flex; animation: view-in 0.3s ease both; }
+.casebar .lbl { color: var(--ink-2); }
+.casebar .name { font-weight: 700; }
+.casebar .spacer { margin-left: auto; }
 
-/* 2. Menu „Więcej" — wiersze jak karty nawigacji, nie przyciski
-   systemowe: pełna szerokość, opis po prawej, strzałka kierunku. */
-.more-list { gap: 8px; }
-.more-list button {
-  display: flex; align-items: center; justify-content: space-between; gap: 14px;
-  width: 100%; text-align: left;
-  background: linear-gradient(180deg, rgba(255, 255, 255, .045), rgba(255, 255, 255, .015));
-  border: 1px solid var(--line); border-radius: 14px;
-  padding: 15px 18px; font-size: 16px; font-weight: 650; color: var(--ink);
+/* ---------- karty ---------- */
+.cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); gap: 14px; }
+.card {
+  background: linear-gradient(180deg, var(--surface), var(--surface-2));
+  border: 1px solid var(--line-soft);
+  border-radius: var(--radius);
+  padding: 18px;
+  box-shadow: var(--shadow);
 }
-.more-list button span { color: var(--mut); font-size: 13px; font-weight: 400; text-align: right; }
-.more-list button::after { content: "›"; color: var(--glow); font-size: 20px; line-height: 1; flex: none; }
-.more-list button:hover {
-  border-color: var(--glow);
-  background: linear-gradient(180deg, rgba(165, 160, 255, .10), rgba(165, 160, 255, .03));
-  transform: translateX(2px);
-}
-html[data-theme="light"] .more-list button { background: #fff; }
-html[data-theme="light"] .more-list button:hover { background: #f4f2ff; }
-@media (prefers-reduced-motion: reduce) { .more-list button:hover { transform: none; } }
-
-/* 3. Formularze — pola wypełniają kartę zamiast gubić się przy
-   260 px. Wiersze .row (czat, zakupy) i pary .kv zachowują
-   swój układ przez reguły o wyższej specyficzności poniżej. */
-.card input:not([type="checkbox"]):not([type="radio"]),
-.card select, .card textarea { width: min(460px, 100%); }
-.card textarea { width: min(680px, 100%); }
-.card .row input, .card .row select { width: auto; }
-.card .kv input, .card .kv select { width: auto; }
-
-/* 4. Pary klucz–wartość: etykieta dostaje elastyczną przestrzeń,
-   wartość zawija się u siebie (koniec ściskania etykiet
-   w Mission Control). */
-.kv { gap: 16px; }
-.kv > span { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
-.kv > b { flex: none; max-width: 55%; text-align: right; overflow-wrap: anywhere; }
-
-/* 5. Chipy statusów w tabelach (pamięć, logi) — status czyta się
-   kształtem i kolorem, nie gołym tekstem. */
-.st {
+.card.wide { grid-column: 1 / -1; }
+.card h2, .card h3 { margin: 0 0 8px; line-height: 1.3; }
+.card h2 { font-size: 20px; }
+.card h3 { font-size: 16.5px; }
+.card p { margin: 6px 0; }
+.muted { color: var(--ink-2); }
+.small { font-size: 13.5px; }
+.tiny { font-size: 12.5px; }
+.tag {
   display: inline-block; padding: 2px 9px; border-radius: 999px;
-  border: 1px solid var(--line); font-size: 12px; font-weight: 650;
-  letter-spacing: .02em; white-space: nowrap; color: var(--mut);
+  border: 1px solid var(--line); color: var(--ink-2);
+  font-size: 12px; font-weight: 700; letter-spacing: 0.03em;
 }
-.st-ok, .st-active { color: var(--glow); border-color: rgba(165, 160, 255, .45); background: rgba(165, 160, 255, .08); }
-.st-warn, .st-proposed { color: var(--warn); border-color: rgba(240, 180, 84, .45); background: rgba(240, 180, 84, .07); }
-.st-bad, .st-error, .st-failed { color: #ff9d9d; border-color: rgba(255, 120, 120, .4); background: rgba(255, 120, 120, .07); }
-html[data-theme="light"] .st-ok, html[data-theme="light"] .st-active { color: var(--deep); }
-html[data-theme="light"] .st-warn, html[data-theme="light"] .st-proposed { color: #8a5a00; }
-html[data-theme="light"] .st-bad, html[data-theme="light"] .st-error, html[data-theme="light"] .st-failed { color: #b3261e; }
+.tag.ok { color: var(--ok); border-color: var(--ok); }
+.tag.warn { color: var(--warn); border-color: var(--warn); }
+.tag.acc { color: var(--acc-strong); border-color: var(--acc); }
 
-/* 6. Checkboxy i radio w akcencie podmiotu, czytelny rozmiar. */
-input[type="checkbox"], input[type="radio"] { accent-color: #7a74e8; width: 16px; height: 16px; flex: none; }
-
-/* 7. Deck AETHER: długie identyfikatory (model czatu) zawijają
-   się w całości u siebie; na mobile mniejsza skala wartości
-   i nagłówek decku od lewej. */
-.aether-tile .v { overflow-wrap: anywhere; }
-@media (max-width: 640px) {
-  .aether-tile .v { font-size: 16px; }
-  .aether-deck-head { justify-content: flex-start; }
+/* ---------- przyciski i pola ---------- */
+.btn {
+  display: inline-flex; align-items: center; gap: 8px;
+  padding: 10px 18px; border-radius: 999px;
+  border: 1px solid var(--acc); background: var(--acc); color: var(--acc-ink);
+  font-weight: 700; cursor: pointer; text-decoration: none; font-size: 15px;
+}
+.btn:hover { background: var(--acc-strong); border-color: var(--acc-strong); }
+.btn.ghost { background: transparent; color: var(--acc-strong); }
+.btn.ghost:hover { background: var(--acc-soft); }
+.btn.plain { background: var(--surface); border-color: var(--line); color: var(--ink); }
+.btn.plain:hover { border-color: var(--acc); }
+.btn.danger { background: transparent; border-color: var(--bad); color: var(--bad); }
+.btn[disabled] { opacity: 0.55; cursor: wait; }
+.btn.sm { padding: 7px 13px; font-size: 13.5px; }
+.row { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
+.field { display: flex; flex-direction: column; gap: 6px; margin: 10px 0; }
+.field label { font-weight: 600; font-size: 14px; }
+.field input, .field select, .field textarea {
+  padding: 11px 13px; border-radius: var(--radius-s);
+  border: 1px solid var(--line); background: var(--bg-2); color: var(--ink);
+  font: inherit; width: 100%;
+}
+.field input:focus, .field select:focus, .field textarea:focus { border-color: var(--acc); outline: none; box-shadow: var(--glow); }
+.check { display: flex; gap: 10px; align-items: flex-start; margin: 10px 0; font-size: 14.5px; }
+.check input { width: 19px; height: 19px; margin-top: 2px; accent-color: var(--acc); flex: none; }
+.err {
+  border: 1px solid var(--bad); color: var(--bad);
+  border-radius: var(--radius-s); padding: 10px 14px; font-size: 14.5px;
+}
+.note {
+  border: 1px solid var(--line); border-left: 4px solid var(--acc);
+  border-radius: var(--radius-s); padding: 10px 14px; font-size: 14.5px;
+  background: var(--surface);
+}
+.empty {
+  border: 1px dashed var(--line); border-radius: var(--radius);
+  padding: 22px; text-align: center; color: var(--ink-2);
 }
 
-/* 8. Tabele: wyrównanie do góry (przyciski decyzji nie „wiszą"
-   w środku wiersza) i miękki hover już istniejący dostaje
-   przejście. */
-td { vertical-align: top; }
-tbody tr { transition: background .12s ease; }
+/* ---------- hero startu ---------- */
+.hero {
+  position: relative; overflow: hidden;
+  border-radius: calc(var(--radius) + 6px);
+  border: 1px solid var(--line);
+  background:
+    radial-gradient(560px 260px at 88% -30%, var(--acc-soft), transparent 60%),
+    linear-gradient(135deg, var(--hero-1), var(--hero-2));
+  padding: 26px;
+  display: flex; gap: 20px; align-items: center;
+  box-shadow: var(--shadow);
+}
+.hero h1 { margin: 0 0 6px; font-size: 27px; line-height: 1.2; }
+.hero p { margin: 4px 0; color: var(--ink-2); max-width: 52ch; }
 
-/* 9. AXUI (2026-12-18): karta decyzji wariant A „Wniosek na górze"
-   (wybór sędziego CORE z pokazu AXUI) — wniosek pogrubiony na górze
-   karty, szczegóły pod nim, decyzja na dole. */
-.decision-card { border: 1px solid var(--border, #2a2f3a); border-radius: 12px; padding: 12px 14px; margin: 0 0 10px; }
-.decision-card .decision-conclusion { font-size: 1.05em; font-weight: 600; margin: 0.15em 0 0.35em; }
-.decision-card p { margin: 0.25em 0; }
+/* ---------- rozmowa ---------- */
+.view.chatview { height: 100%; }
+.chat-wrap { display: flex; flex-direction: column; height: 100%; min-height: 0; }
+.msgs { display: flex; flex-direction: column; gap: 12px; overflow-y: auto; padding: 4px 2px 14px; flex: 1; min-height: 180px; }
+.msg { max-width: 86%; padding: 12px 16px; border-radius: var(--radius); line-height: 1.55; overflow-wrap: anywhere; }
+.msg.user { align-self: flex-end; background: var(--acc); color: var(--acc-ink); border-bottom-right-radius: 6px; font-weight: 550; }
+.msg.core { align-self: flex-start; background: var(--surface); border: 1px solid var(--line-soft); border-bottom-left-radius: 6px; box-shadow: var(--shadow); }
+.msg .src { display: block; margin-top: 8px; font-size: 12px; color: var(--ink-3); }
+.msg.user .src { color: inherit; opacity: 0.75; }
+.msg .acts { display: flex; gap: 8px; margin-top: 10px; flex-wrap: wrap; }
+.composer { border-top: 1px solid var(--line-soft); padding-top: 12px; display: flex; flex-direction: column; gap: 9px; }
+.composer .line { display: flex; gap: 10px; align-items: flex-end; }
+.composer textarea {
+  flex: 1; resize: none; max-height: 130px; min-height: 48px;
+  padding: 12px 14px; border-radius: var(--radius-s);
+  border: 1px solid var(--line); background: var(--bg-2); color: var(--ink); font: inherit;
+}
+.composer textarea:focus { border-color: var(--acc); outline: none; box-shadow: var(--glow); }
+.casechip {
+  display: inline-flex; align-items: center; gap: 8px;
+  padding: 5px 12px; border-radius: 999px;
+  border: 1px solid var(--line); background: var(--surface);
+  font-size: 13px; color: var(--ink-2); cursor: pointer;
+}
+.casechip b { color: var(--ink); }
+.casechip:hover { border-color: var(--acc); }
+.typing { display: inline-flex; gap: 5px; padding: 14px 16px; }
+.typing i { width: 7px; height: 7px; border-radius: 50%; background: var(--ink-3); animation: blink 1.2s infinite; }
+.typing i:nth-child(2) { animation-delay: 0.2s; }
+.typing i:nth-child(3) { animation-delay: 0.4s; }
+@keyframes blink { 0%, 80%, 100% { opacity: 0.3; } 40% { opacity: 1; } }
 
-/* 10. Wygląd 3 „Meta Muse Apple" (AETHER §13, decyzja właściciela
-   2026-12-22) — motyw główny i domyślny rodziny. Muse = struktura
-   rozmowy (miękkie dymki, oddech), Meta = kształty społeczne (piguły,
-   awatary, pływający dock), Apple = wykończenie (przygaszona aura
-   wyłącznie za treścią, szkło blur+saturacja z krawędzią 1 px,
-   typografia systemowa z ciasnym trackingiem, siatka 8 pt).
-   Aktywny przez html[data-look="wyglad-3"] z silnika motywu CORE;
-   tokeny (--aura/--glass/--dock/--acc…) pochodzą z profilu, nie stąd.
-   Kontrast tekstu liczy się na kryjącej warstwie szkła
-   (--glass-strong = --panel), zweryfikowanej w test/theme.test.ts. */
-html[data-look="wyglad-3"] body {
-  letter-spacing: var(--font-tracking, -0.02em);
+/* ---------- samouczek ---------- */
+.tut-progress { height: 8px; border-radius: 99px; background: var(--surface-2); border: 1px solid var(--line-soft); overflow: hidden; }
+.tut-progress i { display: block; height: 100%; background: var(--acc); border-radius: 99px; transition: width 0.35s ease; }
+
+/* ---------- ekosystem ---------- */
+.appcard .app-head { display: flex; align-items: center; gap: 12px; margin-bottom: 6px; }
+.appcard .seal { background: linear-gradient(145deg, var(--app-acc, var(--acc)), var(--hero-1)); }
+.appcard p { color: var(--ink-2); font-size: 14.5px; }
+
+/* ---------- wygląd: siatka wyborów ---------- */
+.looks { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 12px; }
+.look {
+  border: 2px solid var(--line-soft); border-radius: var(--radius-s);
+  padding: 12px; cursor: pointer; background: var(--surface); text-align: left; color: var(--ink);
 }
-html[data-look="wyglad-3"] body::before {
-  /* Aura: przygaszony gradient-mesh w tonacji podmiotu, tylko za
-     treścią (z-index ujemny), nigdy jako tło pracy pod tekstem. */
-  content: "";
-  position: fixed;
-  inset: 0;
-  background: var(--aura);
-  pointer-events: none;
-  z-index: -1;
+.look[aria-pressed="true"] { border-color: var(--acc); box-shadow: var(--glow); }
+.look .sw { height: 44px; border-radius: 8px; margin-bottom: 9px; border: 1px solid var(--line-soft); }
+.look .nm { font-weight: 700; font-size: 14px; display: block; }
+.look .ds { font-size: 12.5px; color: var(--ink-2); }
+.sw-concordia { background: linear-gradient(135deg, #241d5e, #0d0b20); }
+.sw-w3-jasny { background: linear-gradient(135deg, #ffffff, #e3defc); }
+.sw-w3-ciemny { background: linear-gradient(135deg, #2c2569, #12101d); }
+.sw-minimalistyczny { background: linear-gradient(135deg, #ffffff, #efeee9); }
+.sw-gamingowy { background: linear-gradient(135deg, #1d1d4d, #07070f); }
+
+/* ---------- dokumenty prawne ---------- */
+.legal-tabs { display: flex; gap: 8px; flex-wrap: wrap; }
+.legal-doc { font-size: 15px; }
+.legal-doc h2 { font-size: 21px; }
+.legal-doc h3 { font-size: 17px; margin-top: 22px; }
+.legal-doc h4 { font-size: 15.5px; margin-top: 18px; }
+.legal-doc blockquote {
+  margin: 12px 0; padding: 10px 14px;
+  border-left: 4px solid var(--gold); background: var(--surface-2);
+  border-radius: 0 var(--radius-s) var(--radius-s) 0;
 }
-html[data-look="wyglad-3"] .card {
-  background: var(--glass);
-  -webkit-backdrop-filter: var(--glass-blur);
-  backdrop-filter: var(--glass-blur);
-  border: 1px solid var(--glass-edge);
-  border-radius: var(--radius-card, 24px);
-  padding: 16px;
-  margin-bottom: 16px;
-  box-shadow: 0 8px 32px rgba(10, 8, 30, 0.18);
+.legal-doc table { border-collapse: collapse; width: 100%; }
+.legal-doc td, .legal-doc th { border: 1px solid var(--line); padding: 6px 9px; text-align: left; }
+
+/* ---------- listy ---------- */
+.list { display: flex; flex-direction: column; gap: 10px; }
+.item {
+  display: flex; gap: 12px; align-items: flex-start;
+  border: 1px solid var(--line-soft); border-radius: var(--radius-s);
+  padding: 13px 15px; background: var(--surface);
 }
-html[data-look="wyglad-3"] .view-title {
-  letter-spacing: var(--font-tracking, -0.02em);
-  margin: 8px 0 16px;
+.item .grow { flex: 1; min-width: 0; }
+.kv { display: grid; grid-template-columns: auto 1fr; gap: 4px 16px; font-size: 14.5px; }
+.kv dt { color: var(--ink-3); }
+.kv dd { margin: 0; font-weight: 600; overflow-wrap: anywhere; }
+
+/* ---------- stopka ---------- */
+.pagefoot { max-width: 880px; margin: 8px auto 0; color: var(--ink-3); font-size: 13px; text-align: center; }
+
+/* ---------- toast (nad treścią, chwilowy, nie zasłania na stałe) ---------- */
+.toast {
+  position: fixed; left: 50%; bottom: 22px; transform: translateX(-50%) translateY(20px);
+  background: var(--surface); color: var(--ink);
+  border: 1px solid var(--acc); border-radius: 999px;
+  padding: 10px 18px; font-size: 14px; box-shadow: var(--shadow);
+  opacity: 0; pointer-events: none; transition: opacity 0.25s ease, transform 0.25s ease;
+  z-index: 60; max-width: min(92vw, 560px); text-align: center;
 }
-html[data-look="wyglad-3"] body { padding-bottom: 96px; }
-html[data-look="wyglad-3"] nav {
-  /* Pływający dock zamiast sztywnego paska: piguła szkła unosząca
-     się nad aurą przy dolnej krawędzi; treść ma pod nią margines
-     bezpieczeństwa (padding-bottom body powyżej). */
-  position: fixed;
-  bottom: 16px;
-  left: 50%;
-  transform: translateX(-50%);
-  width: fit-content;
-  max-width: calc(100% - 32px);
-  margin: 16px auto 0;
-  padding: 8px;
-  gap: 8px;
-  flex-wrap: nowrap;
-  overflow-x: auto;
-  background: var(--dock);
-  -webkit-backdrop-filter: var(--glass-blur);
-  backdrop-filter: var(--glass-blur);
-  border: 1px solid var(--glass-edge);
-  border-radius: var(--radius-pill, 999px);
-  box-shadow: 0 16px 40px rgba(10, 8, 30, 0.28);
-  z-index: 40;
+.toast.on { opacity: 1; transform: translateX(-50%); }
+
+/* ---------- telefon: szyna staje się dolnym paskiem w układzie ---------- */
+@media (max-width: 860px) {
+  .app { grid-template-columns: 1fr; grid-template-rows: auto 1fr auto; grid-template-areas: "head" "main" "rail"; }
+  .rail { flex-direction: row; align-items: center; padding: 8px 10px calc(8px + env(safe-area-inset-bottom)); border-right: none; border-top: 1px solid var(--line-soft); }
+  .rail .brand, .rail .foot { display: none; }
+  .nav { flex-direction: row; flex: 1; justify-content: space-around; gap: 2px; }
+  .nav button { flex-direction: column; gap: 3px; padding: 7px 6px; font-size: 11px; border: none; box-shadow: none; position: relative; }
+  .nav button .badge { position: absolute; margin: 0; transform: translate(14px, -8px); }
+  .topbar { padding: 10px 14px; }
+  main { padding: 14px; }
+  .hero { flex-direction: column; align-items: flex-start; padding: 20px; }
+  .msg { max-width: 94%; }
+  .cards { grid-template-columns: 1fr; }
 }
-html[data-look="wyglad-3"] nav button {
-  border-radius: var(--radius-pill, 999px);
-  border-color: transparent;
-  background: transparent;
-  white-space: nowrap;
-}
-html[data-look="wyglad-3"] nav button.on {
-  /* Aktywna destynacja: wypełnienie kolorem głównym podmiotu
-     z tekstem wg P-4; etykieta przycisku zostaje widoczna (P-6). */
-  background: var(--acc);
-  color: var(--acc-ink);
-  border-color: transparent;
-  box-shadow: none;
-  font-weight: 650;
-}
-html[data-look="wyglad-3"] button.act {
-  border-radius: var(--radius-pill, 999px);
-}
-html[data-look="wyglad-3"] #msgs { gap: 16px; }
-html[data-look="wyglad-3"] .msg {
-  /* Miękkie dymki rozmowy: wypowiedź użytkownika niesie kolor
-     podmiotu (tekst wg P-4), asystent = neutralne szkło. */
-  border-radius: 24px;
-  padding: 12px 16px;
-}
-html[data-look="wyglad-3"] .msg.user {
-  background: var(--acc);
-  color: var(--acc-ink);
-  border-bottom-right-radius: 8px;
-}
-html[data-look="wyglad-3"] .msg.assistant {
-  background: var(--glass);
-  -webkit-backdrop-filter: var(--glass-blur);
-  backdrop-filter: var(--glass-blur);
-  border: 1px solid var(--glass-edge);
-  border-bottom-left-radius: 8px;
-}
-html[data-look="wyglad-3"] .msg.tool {
-  border: 1px dashed var(--glass-edge);
-  border-radius: 16px;
-}
-html[data-look="wyglad-3"] .pill { border-radius: var(--radius-pill, 999px); }
-html[data-look="wyglad-3"] main { padding-bottom: 32px; }
+
+/* ---------- ruch i kontrast: preferencje systemowe ---------- */
 @media (prefers-reduced-motion: reduce) {
-  html[data-look="wyglad-3"] body::before { background: var(--aura); }
+  *, *::before, *::after { animation-duration: 0.001s !important; transition-duration: 0.001s !important; }
+  main { scroll-behavior: auto; }
 }
-
-/* 0.46: pas uczenia w rozmowie + kotwica powrotu do miejsca.
-   Tokeny Wyglądu 3 (glass/acc/line), animacja jednorazowa,
-   prefers-reduced-motion respektowane jak reszta systemu ruchu. */
-.learning-belt {
-  margin: 12px 0 4px; padding: 12px 14px;
-  background: var(--glass-lo); border: 1px solid var(--line);
-  border-radius: 16px;
+@media (prefers-contrast: more) {
+  :root { --line: var(--ink-3); }
 }
-.learning-belt-head { display: flex; justify-content: space-between; align-items: baseline; font-weight: 650; color: var(--txt); margin-bottom: 8px; }
-.learn-card {
-  padding: 8px 10px; margin: 6px 0;
-  background: var(--glass); border: 1px solid var(--glass-edge);
-  border-radius: 12px; color: var(--txt); font-size: 14.5px;
+html[data-motion="reduced"] *, html[data-motion="reduced"] *::before, html[data-motion="reduced"] *::after {
+  animation-duration: 0.001s !important; transition-duration: 0.001s !important;
 }
-.resume-anchor { margin: 10px 0 2px; }
-@media (prefers-reduced-motion: no-preference) {
-  .learning-belt { animation: core-belt-in 0.28s ease both; }
-  .learn-card { animation: core-belt-in 0.28s ease both; }
-}
-@keyframes core-belt-in { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
-
-/* ------------------------------------------------------------ CF-30 epicka rejestracja
- * Kreator (linia postępu jak sygnatura), ceremonia powstania
- * konta (znak rysuje się kreską, numer odsłania się cyframi),
- * epicki profil (NUMER / ZNAK / warstwy) i oferta pełnego konta.
- * Cały ruch jest wyłączany przez prefers-reduced-motion —
- * wtedy wszystko stoi w stanie końcowym. */
-.reg-progress { margin: 4px 2px 14px; }
-.reg-line { width: 100%; height: 12px; display: block; }
-.reg-line-bg { stroke: var(--line); stroke-width: 3; stroke-linecap: round; }
-.reg-line-fill { stroke: #3d348b; stroke-width: 3; stroke-linecap: round; stroke-dasharray: 100; stroke-dashoffset: 100; transition: stroke-dashoffset 0.7s ease; }
-.reg-steps-labels { display: flex; justify-content: space-between; gap: 8px; margin-top: 4px; font-size: 12.5px; color: var(--muted, #6d6d72); }
-.reg-steps-labels span.on { color: var(--txt); font-weight: 650; }
-.reg-nav { margin-top: 14px; align-items: center; gap: 10px; }
-@media (prefers-reduced-motion: no-preference) {
-  .reg-step { animation: lumen-in 0.4s cubic-bezier(0.22, 1.35, 0.36, 1); }
-  .reg-line-fill { transition: stroke-dashoffset 0.7s ease; }
-}
-@media (prefers-reduced-motion: reduce) {
-  .reg-line-fill { transition: none; }
-}
-
-.ceremony { text-align: center; padding: 28px 20px; }
-.cer-sign svg { width: 110px; height: 84px; }
-.cer-sign .cer-path { fill: #3d348b; fill-opacity: 0; stroke: #3d348b; stroke-width: 26; stroke-linejoin: round; stroke-dasharray: 100; stroke-dashoffset: 100; }
-.cer-sign.play .cer-path { animation: cer-draw 0.95s ease forwards, cer-fill 0.5s ease 0.85s forwards; }
-.cer-sign.play .cer-path:last-child { animation-delay: 0.18s, 1.03s; }
-@keyframes cer-draw { to { stroke-dashoffset: 0; } }
-@keyframes cer-fill { to { fill-opacity: 1; } }
-.cer-over { color: var(--muted, #6d6d72); font-size: 13.5px; letter-spacing: 0.06em; text-transform: uppercase; margin: 14px 0 0; }
-.cer-id { font-size: 64px; font-weight: 800; letter-spacing: -0.02em; line-height: 1.05; margin: 2px 0; }
-.cer-digit { display: inline-block; opacity: 0; transform: translateY(10px) scale(0.92); animation: cer-digit-in 0.45s cubic-bezier(0.22, 1.35, 0.36, 1) forwards; }
-@keyframes cer-digit-in { to { opacity: 1; transform: none; } }
-.cer-name { font-size: 19px; font-weight: 600; margin: 2px 0 16px; }
-.cer-rows { text-align: left; max-width: 460px; margin: 0 auto; display: grid; gap: 10px; }
-.cer-row { display: grid; gap: 2px; padding: 10px 12px; background: var(--glass-lo); border: 1px solid var(--line); border-radius: 12px; font-size: 14.5px; }
-.cer-row b { font-size: 13px; letter-spacing: 0.02em; }
-@media (prefers-reduced-motion: reduce) {
-  .cer-sign .cer-path { stroke-dashoffset: 0; fill-opacity: 1; animation: none; }
-  .cer-sign.play .cer-path { animation: none; }
-  .cer-digit { opacity: 1; transform: none; animation: none; }
-}
-
-.profile-hero { text-align: center; padding: 26px 20px; }
-.profile-id { font-size: 52px; font-weight: 800; letter-spacing: -0.02em; line-height: 1.05; margin-top: 10px; }
-.profile-name { font-size: 19px; font-weight: 600; margin: 2px 0 4px; }
-.profile-app, .profile-row { display: flex; justify-content: space-between; gap: 12px; padding: 7px 0; border-bottom: 1px dashed var(--line); font-size: 14.5px; }
-.profile-app span, .profile-row span { color: var(--muted, #6d6d72); text-align: right; }
-.accent-row { display: flex; gap: 10px; margin-top: 8px; }
-.accent-swatch { width: 38px; height: 38px; border-radius: 12px; border: 2px solid transparent; cursor: pointer; padding: 0; }
-.accent-swatch.on { border-color: var(--txt); box-shadow: 0 0 0 2px var(--glass) inset; }
-
-.offer-item { display: grid; gap: 3px; padding: 10px 0; border-bottom: 1px dashed var(--line); font-size: 14.5px; }
-.offer-item:last-child { border-bottom: none; }
-.offer-item span { color: var(--muted, #6d6d72); }
-.offer-price { text-align: center; }
-.offer-amount { font-size: 44px; font-weight: 800; letter-spacing: -0.02em; }

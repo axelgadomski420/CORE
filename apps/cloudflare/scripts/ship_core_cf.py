@@ -173,7 +173,7 @@ def gh_push(delta, message):
 # migracja 0047 (ecosystem_accounts.role + ecosystem_sessions.
 # admin_unlocked_at). Bindingi bez zmian — EXTRA_PLAIN_BINDINGS
 # zostają jak przy 0.62 (id ceny to nie sekret).
-MIGRATIONS_TO_APPLY = ["0047_ecosystem_session.sql"]
+MIGRATIONS_TO_APPLY = []
 
 # Dodatkowe bindingi plain_text dokładane przy deployu tego shipa
 # (id ceny to nie sekret — wzorzec STRIPE_PRICE_* z panelu właściciela).

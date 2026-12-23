@@ -60,29 +60,25 @@ describe('bramka uruchomienia CORE (lekcja LUMLIST 2026-12-16)', () => {
     expect(embedded).toBe(readPublic(name));
   });
 
-  // AETHER (2026-12-16): deck centrum dowodzenia i ceremonia sygnatury
-  // muszą istnieć w serwowanych plikach, a ciągi WGSL — mieć komplet
-  // punktów wejścia i zbilansowane nawiasy klamrowe (zepsuty shader
-  // nie może po cichu zabić ceremonii przy zielonej reszcie suity).
-  it('AETHER: deck i ceremonia są w serwowanym HTML/JS', () => {
-    expect(PUBLIC_INDEX_HTML).toContain('id="aetherDeck"');
-    expect(PUBLIC_INDEX_HTML).toContain('id="aetherCeremony"');
-    expect(PUBLIC_INDEX_HTML).toContain('id="aetherCanvas"');
-    expect(PUBLIC_APP_JS).toContain('refreshAetherDeck');
-    expect(PUBLIC_STYLE_CSS).toContain('.aether-deck');
+  // 0.64.0-nowa-powierzchnia (2026-12-23): deck AETHER i ceremonia
+  // startu były częścią starej powłoki. Audyt właściciela wykazał
+  // niespójny ekran startowy (karta powitalna znikała po
+  // przeładowaniu), więc nowa powierzchnia ma JEDEN przewidywalny
+  // start: widok rozmowy renderowany zawsze tak samo. Bramka
+  // pilnuje teraz tego kontraktu zamiast ceremonii.
+  it('0.64: start jest deterministyczny — widok rozmowy i hero, bez ceremonii', () => {
+    expect(PUBLIC_INDEX_HTML).toContain('id="view-chat"');
+    expect(PUBLIC_INDEX_HTML).toContain('data-look="concordia"');
+    expect(PUBLIC_INDEX_HTML).not.toContain('aetherCeremony');
+    expect(PUBLIC_INDEX_HTML).not.toContain('aetherDeck');
+    expect(PUBLIC_APP_JS).toContain('function renderChat');
+    expect(PUBLIC_APP_JS).toContain('function bootEcosystem');
+    expect(PUBLIC_STYLE_CSS).toContain('.hero');
   });
 
-  it('AETHER: WGSL ceremonii ma punkty wejścia cs/vs/fs i zbilansowane klamry', () => {
-    for (const name of ['AETHER_COMPUTE_WGSL', 'AETHER_RENDER_WGSL']) {
-      const start = PUBLIC_APP_JS.indexOf('var ' + name);
-      expect(start).toBeGreaterThan(-1);
-      const block = PUBLIC_APP_JS.slice(start, PUBLIC_APP_JS.indexOf("].join('\\n');", start));
-      const open = (block.match(/\{/g) || []).length;
-      const close = (block.match(/\}/g) || []).length;
-      expect(close).toBe(open);
-    }
-    expect(PUBLIC_APP_JS).toContain('fn cs(');
-    expect(PUBLIC_APP_JS).toContain('fn vs(');
-    expect(PUBLIC_APP_JS).toContain('fn fs(');
+  it('0.64: serwowany app.js nie ma martwych atrap starej powłoki', () => {
+    expect(PUBLIC_APP_JS).not.toContain('AETHER_COMPUTE_WGSL');
+    expect(PUBLIC_APP_JS).not.toContain('refreshAetherDeck');
+    expect(PUBLIC_APP_JS).not.toContain('CENTRUM DOWODZENIA');
   });
 });
