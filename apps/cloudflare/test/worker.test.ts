@@ -6514,7 +6514,7 @@ describe('CF-13 LUMEN (visual identity layer)', () => {
     expect(icon).toContain('M615 0'); // the AX sign (variant B), not the old signal polyline
     expect(icon).toContain('#3d348b'); // CORE indigo tile
     const sw = await (await worker.fetch('http://radar.local/sw.js')).text();
-    expect(sw).toContain('core-shell-v26-porzadki'); // 0.61 bumped the shell cache for the no-settings cleanup build (0.60: v25-epicka)
+    expect(sw).toContain('core-shell-v27-start-w3'); // 0.61.1 bumped the shell cache for the W3-default-start build (0.61: v26-porzadki)
   }, 60_000);
 
   it('buildSignalShape: seeded Mission Control data draws a real deterministic line; no data stays flat', async () => {
@@ -7641,7 +7641,7 @@ describe('CORE CF-20 (single-cron DREAMS + ULTRA shell)', () => {
   it('the served shell is the CF-20 ULTRA build (cache name + help view present)', async () => {
     const worker = await mf.getWorker();
     const sw = await (await worker.fetch('http://radar.local/sw.js')).text();
-    expect(sw).toContain('core-shell-v26-porzadki');
+    expect(sw).toContain('core-shell-v27-start-w3');
     const html = await (await worker.fetch('http://radar.local/')).text();
     expect(html).toContain('id="view-help"');
     expect(html).toContain('data-view="help"');
@@ -9802,5 +9802,9 @@ describe('CORE CF-31 (PORZĄDKI: nazwy ekosystemu, komunikaty bez logowania, bra
     expect(appJs).toContain('rozmowa głosowa działa po zalogowaniu');
     // Domyślny start motywu powłoki: jasny (Wygląd 3 jasny), zapisany wybór wygrywa:
     expect(appJs).toContain("localStorage.getItem('core_theme') || 'light'");
+    // 0.61.1: powierzchnia startuje w Wyglądzie 3 także bez profilu
+    // motywu (odwiedzający bez klucza) — applyTheme ustawia domyślne
+    // data-look, a zapisany wybór z profilu nadpisuje je po wczytaniu:
+    expect(appJs).toContain("setAttribute('data-look', 'wyglad-3')");
   }, 60_000);
 });

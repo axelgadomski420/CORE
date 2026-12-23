@@ -1776,6 +1776,12 @@ function applyTheme() {
     t = localStorage.getItem('core_theme') || 'light';
   } catch (e) { /* storage unavailable */ }
   document.documentElement.dataset.theme = t;
+  // 0.61.1: domyślny start powierzchni to Wygląd 3 (decyzja
+  // właściciela: Wygląd 3 jasny domyślnie wszędzie) — także dla
+  // odwiedzającego bez klucza, któremu loadTheme nie dowiezie
+  // profilu motywu. Zapisany wybór z profilu CORE (applyThemeDto)
+  // nadpisuje ten domyślny start, gdy tylko się wczyta.
+  if (!document.documentElement.getAttribute('data-look')) document.documentElement.setAttribute('data-look', 'wyglad-3');
   if ($('themeSel')) $('themeSel').value = t;
   drawSignals();
 }

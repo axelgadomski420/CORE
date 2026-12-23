@@ -1,0 +1,20 @@
+CORE 0.61.1-start-w3-jasny — domyślny start powierzchni w Wyglądzie 3 także dla odwiedzającego bez klucza (domknięcie paczki 0.61)
+
+Weryfikacja serwowanej wersji 0.61.0 wykazała lukę względem decyzji
+właściciela z 2026-12-23 03:22 (Wygląd 3 jasny domyślnie WSZĘDZIE):
+applyTheme() ustawiał jasny motyw (data-theme=light z localStorage,
+domyślnie 'light'), ale atrybut powierzchni data-look ustawiał tylko
+applyThemeDto po wczytaniu profilu motywu z /v1/theme — a ten wymaga
+klucza. Odwiedzający bez klucza (strona startowa ekosystemu) widział
+więc jasne malowanie bazowe bez warstwy powierzchni Wyglądu 3.
+
+Naprawa (jedna zasada, bez nowego stanu): applyTheme() ustawia
+data-look='wyglad-3', gdy atrybut nie jest jeszcze ustawiony. Zapisany
+wybór użytkownika nadal wygrywa: profil motywu CORE (applyThemeDto)
+nadpisuje wartość po wczytaniu, a przełącznik wyglądu w profilu
+(0.61) działa jak dotąd. Efekt: każdy start bez zapisanej preferencji
+= Wygląd 3 jasny, także przed zalogowaniem.
+
+Cache powłoki: core-shell-v27-start-w3 (piny w testach zaktualizo-
+wane). Test CF-31 rozszerzony o kotwicę domyślnego data-look.
+Bez migracji, bez zmian cen, bez zmian w pozostałym zakresie 0.61.
