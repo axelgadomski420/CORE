@@ -34,6 +34,11 @@ export interface Env {
   TURN_URL?: string;
   TURN_USERNAME?: string;
   TURN_CREDENTIAL?: string;
+  /** CF-35b: klucz konta usługi Admin SDK projektu Firebase
+   * axui-core (JSON) — bramą aktywacji weryfikacji SMS numeru
+   * (src/phone-sms.ts). Bez sekretu ścieżka SMS jest niedostępna
+   * (fail-closed); weryfikacja lekka działa niezależnie. */
+  FIREBASE_SERVICE_ACCOUNT_JSON?: string;
   // CF-6: Web Push fan-out queue (producer binding; the consumer side
   // is the queue() handler in src/index.ts delegating to
   // src/pushqueue.ts). Optional in the type for the same reason as the

@@ -65,6 +65,8 @@ export interface PhoneRegistryRow {
   status: 'declared' | 'reachable';
   created_at: string;
   verified_at: string | null;
+  /** CF-35b: moment weryfikacji numeru kodem SMS (Firebase). */
+  sms_verified_at: string | null;
   updated_at: string;
 }
 
@@ -127,7 +129,7 @@ export async function setOwnNumber(
         .prepare('INSERT INTO phone_registry_released (id, account_id, phone_e164, phone_hash, released_at, release_after) VALUES (?, ?, ?, ?, ?, ?)')
         .bind(newId(), account.id, own.phone_e164, own.phone_hash, now, releaseAfter),
       db
-        .prepare('UPDATE phone_registry SET phone_e164 = ?, phone_hash = ?, status = \'declared\', verified_at = NULL, updated_at = ? WHERE account_id = ?')
+        .prepare('UPDATE phone_registry SET phone_e164 = ?, phone_hash = ?, status = \'declared\', verified_at = NULL, sms_verified_at = NULL, updated_at = ? WHERE account_id = ?')
         .bind(phone, hash, now, account.id),
     );
   } else {
@@ -157,6 +159,8 @@ export function ownPhoneDto(row: PhoneRegistryRow | null): Record<string, unknow
     public_id_label: formatPublicId(row.public_id),
     status: row.status,
     verified_at: row.verified_at,
+    sms_verified_at: row.sms_verified_at ?? null,
+    verification: row.sms_verified_at ? 'sms' : row.verified_at ? 'test_call' : null,
     created_at: row.created_at,
     updated_at: row.updated_at,
   };

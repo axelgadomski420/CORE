@@ -188,7 +188,11 @@ def gh_push(delta, message):
 # (zweryfikowano: tabele phone_registry, phone_registry_released,
 # call_log, voice_messages istnieją na produkcji) — nie aplikować
 # ponownie.
-MIGRATIONS_TO_APPLY = []
+# Ship 0.69.0-sms (CF-35b): migracja 0051 (phone_registry.
+# sms_verified_at + tabela sms_attempts limitów) — weryfikacja
+# SMS numeru przez Firebase Phone Auth, fail-closed na sekret
+# FIREBASE_SERVICE_ACCOUNT_JSON.
+MIGRATIONS_TO_APPLY = ["0051_phone_sms.sql"]
 
 # Dodatkowe bindingi plain_text dokładane przy deployu tego shipa
 # (id ceny to nie sekret — wzorzec STRIPE_PRICE_* z panelu właściciela).

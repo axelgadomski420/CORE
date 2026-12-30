@@ -1,0 +1,56 @@
+CORE 0.69.0-sms: weryfikacja numeru kodem SMS przez Firebase Phone Auth (dodatek do bazy numerów AXUI, decyzja właściciela 2026-12-30)
+
+Opcjonalna ścieżka weryfikacji numeru przy rejestracji/profilu,
+obok weryfikacji lekkiej (połączenie testowe). Dostawca kodów:
+Firebase Phone Auth, projekt axui-core na koncie effdoa@gmail.com
+(Phone włączony w konsoli, domena core.axui.pl autoryzowana,
+reCAPTCHA Enterprise, quota startowa 10 wysłanych SMS/dobę bez
+planu Blaze i bez karty — fakty: core-baza-numerow/
+FIREBASE-KONFIG.md).
+
+Jak działa:
+- Klient aplikacji (SDK Firebase w przeglądarce) wysyła kod SMS
+  na numer użytkownika i po jego wpisaniu przekazuje serwerowi
+  ID token Firebase; przed wysyłką klient woła /v1/phone/sms-begin,
+  które zlicza i egzekwuje limity CORE (bezpiecznik puli 10/dobę:
+  10 rozpoczęć na dobę globalnie, 3 na numer, 5 na IP; próby
+  potwierdzenia: 5 na numer na godzinę; migracja 0051: tabela
+  sms_attempts po hashu numeru i IP, bez kodów i bez pełnych
+  numerów w logach).
+- Serwer weryfikuje token samodzielnie (src/phone-sms.ts):
+  podpis RS256 kluczami publicznymi Google (JWKS securetoken,
+  cache wg Cache-Control), aud = ID projektu, iss = securetoken
+  projektu, ważność i świeżość auth_time (maks. 15 minut),
+  zgodność roszczenia phone_number z numerem w rejestrze konta.
+  Sukces: phone_registry.sms_verified_at + status reachable;
+  zmiana numeru kasuje weryfikację SMS jak testową.
+- Trasy (po sesji ekosystemu): GET /v1/phone/sms-config
+  (available + publiczna konfiguracja webowa Firebase — nie
+  sekret), POST /v1/phone/sms-begin, POST /v1/phone/verify-sms.
+
+FAIL-CLOSED: ścieżka aktywuje się dopiero, gdy na Workerze jest
+sekret FIREBASE_SERVICE_ACCOUNT_JSON (klucz konta usługi Admin
+SDK projektu axui-core z konsoli Firebase). Bez niego sms-config
+zwraca available=false, a sms-begin/verify-sms odmawiają 503
+sms_not_configured; weryfikacja lekka działa niezależnie.
+Sekret wiąże weryfikację z projektem właściciela (project_id
+z klucza wyznacza oczekiwane aud/iss); podpisu tokenu nie
+wykonuje — sprawdzają go klucze publiczne Google.
+
+Klient: karta numeru w profilu pokazuje sposób weryfikacji
+(sms / połączenie testowe) i sekcję „Weryfikacja SMS
+(opcjonalna)": leniwie ładowany SDK Firebase (compat 10.12.2),
+niewidoczna reCAPTCHA, polskie komunikaty błędów Firebase,
+uczciwa zapowiedź, gdy ścieżka nie jest jeszcze włączona.
+RODO: polityka prywatności opisuje Firebase/Google jako
+dostawcę technicznego kodu SMS (numer tylko do wysyłki
+i sprawdzenia kodu; CORE zapisuje moment weryfikacji, nie kod)
+oraz prostuje zapisy rejestru po korekcie zakresu (brak
+udostępniania statusu innym użytkownikom; przekierowania
+CORE -> HALO w historii).
+
+Testy: test/phone-sms.test.ts 10/10 (prawdziwy podpis RS256
+generowaną parą kluczy + stub JWKS: aud, wygaśnięcie, starość
+tokenu, niezgodność numeru; limity globalne i na numer;
+fail-closed bez sekretu); pin liczby migracji 51; typecheck
+czysty; pełna suita repo w raporcie shipa.

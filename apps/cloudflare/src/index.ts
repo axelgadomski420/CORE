@@ -253,6 +253,7 @@ import {
   ownPhoneDto,
   setOwnNumber,
 } from './phonebook.js';
+import { beginSmsSend, confirmSmsVerification, smsClientConfig } from './phone-sms.js';
 
 export { MissionWorkflow } from './workflow.js';
 export { RateLimiter } from './ratelimit.js';
@@ -900,6 +901,29 @@ async function handleFetch(req: Request, env: Env, ctx?: ExecutionContext): Prom
       if (!env.CALL_SIGNALING) throw new HttpError(503, 'signaling_unconfigured', 'Sygnalizacja połączeń nie jest skonfigurowana na tym Workerze.');
       const result = await initiateCallViaSignaling(env, { accountId: account.id, persona: 'core', direction: 'in', kind: 'test' });
       return json({ status: result.status, call_id: result.call_id, phone_status: entry.status });
+    }
+    // CF-35b: weryfikacja SMS numeru (Firebase Phone Auth) —
+    // ścieżka opcjonalna obok połączenia testowego. Fail-closed:
+    // bez sekretu FIREBASE_SERVICE_ACCOUNT_JSON trasy zwracają
+    // 503 sms_not_configured, a klient widzi available=false.
+    if (path === '/v1/phone/sms-config' && method === 'GET') {
+      await requireEcosystemSession(env, req);
+      return json(smsClientConfig(env));
+    }
+    if (path === '/v1/phone/sms-begin' && method === 'POST') {
+      const account = await requireEcosystemSession(env, req);
+      if (!smsClientConfig(env).available) {
+        return json({ error: 'sms_not_configured', message: 'Weryfikacja SMS nie jest jeszcze skonfigurowana po stronie CORE.' }, 503);
+      }
+      const entry = await beginSmsSend(db, { accountId: account.id, ip: req.headers.get('cf-connecting-ip') });
+      return json({ ok: true, phone: entry.phone_e164 });
+    }
+    if (path === '/v1/phone/verify-sms' && method === 'POST') {
+      const account = await requireEcosystemSession(env, req);
+      const body = (await req.json().catch(() => null)) as Record<string, unknown> | null;
+      if (!body || typeof body['id_token'] !== 'string') throw new HttpError(400, 'invalid_body', 'Wymagany jest token Firebase po potwierdzeniu kodu SMS.');
+      const entry = await confirmSmsVerification(env, { accountId: account.id, idToken: body['id_token'], ip: req.headers.get('cf-connecting-ip') });
+      return json({ phone: ownPhoneDto(entry) });
     }
     if (path === '/v1/calls/config' && method === 'GET') {
       await requireEcosystemSession(env, req);

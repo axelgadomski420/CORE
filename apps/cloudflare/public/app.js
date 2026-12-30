@@ -1942,6 +1942,7 @@ function phoneRegistryCard() {
   const reg = S.me.phone_registry;
   const input = h('input', { type: 'tel', autocomplete: 'tel', placeholder: '+48 600 100 200', value: reg ? reg.number : '' });
   const status = h('p', { class: 'small muted' });
+  const smsBox = h('div', { class: 'sms-box' });
   const card = h('div', { class: 'card' },
     h('h3', { text: 'Twój numer AXUI (jak w WhatsApp)' }),
     reg
@@ -1971,9 +1972,103 @@ function phoneRegistryCard() {
       } }) : null,
     ),
     status,
-    h('p', { class: 'small muted', text: 'Zmiana numeru zwalnia stary do puli po 30 dniach karencji. Pełny numer widzisz tylko Ty; inni widzą wyłącznie, czy jesteś osiągalny, i Twoje #ID.' }),
+    h('p', { class: 'small muted', text: 'Zmiana numeru zwalnia stary do puli po 30 dniach karencji i kasuje jego weryfikację. Pełny numer widzisz tylko Ty po zalogowaniu — rejestr nie pokazuje go nikomu innemu.' }),
+    smsBox,
   );
+  buildSmsBox(smsBox, reg, status);
   return card;
+}
+
+/* CF-35b: weryfikacja numeru kodem SMS (Firebase Phone Auth) —
+ * ścieżka opcjonalna obok połączenia testowego. Dostępność mówi
+ * serwer (/v1/phone/sms-config): bez konfiguracji operatora
+ * pokazujemy tylko zapowiedź, a weryfikacja lekka działa dalej. */
+let firebaseAuthPromise = null;
+function loadFirebaseAuth(config) {
+  if (!firebaseAuthPromise) {
+    firebaseAuthPromise = (async () => {
+      const load = (src) => new Promise((resolve, reject) => {
+        const tag = document.createElement('script');
+        tag.src = src; tag.onload = resolve; tag.onerror = reject;
+        document.head.append(tag);
+      });
+      await load('https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js');
+      await load('https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js');
+      const fb = window.firebase;
+      if (!fb.apps.length) fb.initializeApp(config);
+      const auth = fb.auth();
+      auth.languageCode = 'pl';
+      return { fb, auth };
+    })();
+  }
+  return firebaseAuthPromise;
+}
+
+const SMS_ERROR_PL = {
+  'auth/too-many-requests': 'Za dużo prób wysyłki SMS. Odczekaj i spróbuj ponownie.',
+  'auth/quota-exceeded': 'Dzienny limit kodów SMS został wyczerpany. Spróbuj jutro albo potwierdź numer połączeniem testowym.',
+  'auth/invalid-phone-number': 'Firebase odrzucił numer jako nieprawidłowy.',
+  'auth/code-expired': 'Kod SMS wygasł. Wyślij nowy.',
+  'auth/invalid-verification-code': 'Nieprawidłowy kod SMS. Sprawdź i wpisz ponownie.',
+  'auth/captcha-check-failed': 'Weryfikacja antyspamowa nie przeszła. Odśwież stronę i spróbuj ponownie.',
+};
+
+function buildSmsBox(box, reg, status) {
+  box.replaceChildren();
+  if (!reg) return;
+  if (reg.sms_verified_at) {
+    box.append(h('p', { class: 'small', text: 'Numer zweryfikowany kodem SMS (' + fmtDate(reg.sms_verified_at) + ').' }));
+    return;
+  }
+  const recaptchaBox = h('div', { id: 'smsRecaptchaBox' });
+  const codeInput = h('input', { type: 'text', inputmode: 'numeric', autocomplete: 'one-time-code', placeholder: 'Kod z SMS-a' });
+  let confirmation = null;
+  const confirmRow = h('div', { class: 'row', hidden: 'hidden' },
+    h('div', { class: 'field' }, h('label', { text: 'Kod SMS' }), codeInput),
+    h('button', { class: 'btn sm', type: 'button', text: 'Potwierdź kod', onclick: async (ev) => {
+      if (!confirmation) return;
+      setButtonBusy(ev.target, 'Sprawdzam…');
+      try {
+        const cred = await confirmation.confirm(codeInput.value.trim());
+        const idToken = await cred.user.getIdToken();
+        const r = await api('/v1/phone/verify-sms', { method: 'POST', body: JSON.stringify({ id_token: idToken }) });
+        S.me.phone_registry = r.phone;
+        toast('Numer zweryfikowany SMS-em. Jest osiągalny w AXUI.');
+        renderProfile();
+      } catch (e) {
+        toast((e && e.code && SMS_ERROR_PL[e.code]) || humanError(e));
+        setButtonBusy(ev.target, false);
+      }
+    } }),
+  );
+  box.append(
+    h('h4', { text: 'Weryfikacja SMS (opcjonalna)' }),
+    h('p', { class: 'small muted', text: 'Możesz też potwierdzić numer kodem SMS (dostawca: Firebase/Google). Kod idzie na Twój numer; połączenie testowe wyżej działa niezależnie i jest darmowe zawsze.' }),
+    h('div', { class: 'row' },
+      h('button', { class: 'btn ghost sm', type: 'button', text: 'Wyślij kod SMS', onclick: async (ev) => {
+        setButtonBusy(ev.target, 'Wysyłam…');
+        try {
+          const cfg = await api('/v1/phone/sms-config');
+          if (!cfg.available) {
+            status.textContent = 'Weryfikacja SMS nie jest jeszcze włączona po stronie CORE (konfiguracja operatora). Numer potwierdź połączeniem testowym powyżej.';
+            setButtonBusy(ev.target, false);
+            return;
+          }
+          const begin = await api('/v1/phone/sms-begin', { method: 'POST', body: '{}' });
+          const { fb, auth } = await loadFirebaseAuth(cfg.firebase);
+          const verifier = new fb.auth.RecaptchaVerifier('smsRecaptchaBox', { size: 'invisible' });
+          confirmation = await auth.signInWithPhoneNumber(begin.phone, verifier);
+          confirmRow.hidden = false;
+          status.textContent = 'Kod SMS wysłany na Twój numer. Wpisz go poniżej i potwierdź.';
+        } catch (e) {
+          toast((e && e.code && SMS_ERROR_PL[e.code]) || humanError(e));
+          setButtonBusy(ev.target, false);
+        }
+      } }),
+    ),
+    confirmRow,
+    recaptchaBox,
+  );
 }
 
 /* ---------------- start ---------------- */
