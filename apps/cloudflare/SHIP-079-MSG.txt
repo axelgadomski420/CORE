@@ -1,0 +1,85 @@
+CORE 0.74.0-expurr-stream — streaming czatu Expurra po stronie CORE (POST /v1/core/expurr/chat/stream)
+
+Druga fala dopiski właściciela 2026-12-30 („Wrzucaj wszystko"),
+zaraz po 0.73.0-ocr. Klient SSE Expurra z pakietu Miśka
+(purre-expurr-streaming) był napisany pod ten kontrakt i do czasu
+endpointu uczciwie spadał do zwykłego aiChat; ten przyrost dokłada
+stronę CORE, na którą czekał.
+
+KONTRAKT (finalny, zgodny z README pakietu klienta):
+- POST /v1/core/expurr/chat/stream, klucz aplikacji
+  (requireBrain, scope core:write — ta sama autoryzacja, którą
+  backend Purre woła sesje CORE; aplikacja wynika z klucza).
+- Body: { "prompt": "…", "conversation_id": opcjonalne (id sesji
+  CORE), "user_key": opcjonalny identyfikator użytkownika
+  końcowego od backendu aplikacji, "pro": opcjonalna deklaracja
+  planu PRO od tego backendu }.
+- Odpowiedź 200, Content-Type: text/event-stream, nagłówki
+  Cache-Control: no-cache i X-Accel-Buffering: no; zdarzenia:
+  * event: token / data: {"text":"…"} — fragmenty odpowiedzi na
+    żywo (tłumaczone 1:1 ze zdarzeń delta silnika czatu 0.72.0);
+  * event: done / data: {"conversation_id", "answer_message_id"
+    (id zapisanej tury asystenta), "response" (kanoniczny pełny
+    tekst — klient zastępuje nim tekst z tokenów, więc reset
+    łańcucha dostawców w trakcie nie psuje odpowiedzi),
+    "expurr_limit": {…}, "memory_saved": false, "provider",
+    "model"};
+  * event: error / data: {"code", "message", "expurr_limit"} —
+    błąd w trakcie strumienia (m.in. CORE_TURN_FAILED,
+    CORE_TURN_INTERRUPTED, CORE_STREAM_CLOSED);
+  * heartbeat: komentarze „: ping" co 15 s.
+- Błędy PRZED strumieniem jako JSON (klient pokazuje je bez
+  fallbacku): brak/zły klucz 401/403, pusty prompt 400,
+  nieistniejące conversation_id 404, wyczerpany limit 429
+  z kodem EXPURR_DAILY_LIMIT i polem expurr_limit.
+
+LIMIT DZIENNY W CORE (nowa logika, zasady 1:1 z expurr-limit.js
+Purre): 5 darmowych pytań na dobę warszawską, PRO bez limitu.
+Licznik w D1 (migracja 0055, tabela expurr_daily_usage; klucz:
+organizacja + aplikacja + user_key; UPSERT atomowy). Naliczenie
+RAZ — przy zdarzeniu done, wyłącznie po udanej odpowiedzi
+modelu; nigdy per token, nigdy za błąd/przerwanie. Bez user_key
+licznik idzie per conversation_id, w ostateczności per klucz
+aplikacji — limit działa zawsze, zmienia się ziarnistość
+(backend Purre ma przekazywać user_key i pro; to on zna
+użytkownika i jego plan — ten sam model zaufania co reszta
+powierzchni aplikacyjnej).
+
+MASZYNA I BEZPIECZEŃSTWO:
+- ZERO drugiej maszyny czatu: trasa tworzy/ładuje sesję tym
+  samym torem co POST /v1/core/sessions i jedzie turą przez
+  istniejące transporty strumieniowe 0.72.0 (DO /turn stream
+  albo runCoreTurnD1 z onTextDelta) — ten sam strażnik pul
+  free-tier w egress, ta sama bramka polityki, ten sam zapis
+  tur. Tura biegnie pod waitUntil: urwanie strumienia przez
+  klienta nie kasuje zapisanej odpowiedzi ani naliczenia, a
+  klient po pierwszym tokenie nie ponawia wysyłki, więc
+  odpowiedź i limit nie dublują się. Wznawiania strumienia po
+  zerwaniu świadomie brak (decyzja kontraktu z README).
+- memory_saved=false w done to stan faktyczny, nie ukryta
+  degradacja: pamięć i baza wiedzy Expurra żyją w Purre
+  (architektura właściciela z 2026-12-21: CORE jest wyłącznie
+  silnikiem), CORE zapisuje tylko turę w sesji.
+- Prompt użytkownika jest treścią użytkownika — jedzie zwykłą
+  drabiną czatu z jej regułami (w tym wykluczeniem NVIDIA dla
+  treści niosących załączniki w historii sesji, jak od 0.72.0).
+
+ZMIANY:
+- src/expurr.ts (nowy): EXPURR_DAILY_LIMIT=5, komunikat blokady
+  (to samo brzmienie co w Purre), warsawDayKey, getExpurrUsage,
+  consumeExpurrQuestion (UPSERT), expurrLimitState,
+  publicExpurrLimit.
+- migrations/0055_expurr_daily_usage.sql (nowa): tabela licznika.
+- src/index.ts: trasa POST /v1/core/expurr/chat/stream
+  (tłumacz SSE silnika na kontrakt Expurra, heartbeat,
+  naliczenie przy done, answer_message_id z zapisanych tur).
+- test/expurr-stream.test.ts (nowy): 9 testów — kontrakt SSE
+  przez prawdziwy bundle w Miniflare (silnik DO), limit z 429
+  przed strumieniem, PRO, izolacja user_key, ciągłość
+  conversation_id, auth/walidacja jako JSON.
+- scripts/ship_core_cf.py: MIGRATIONS_TO_APPLY = 0055.
+- wrangler.toml: APP_VERSION 0.74.0-expurr-stream.
+
+Front czatu CORE bez zmian (trasa API-only dla aplikacji).
+Deploy drogą bez kart (ship_core_cf.py, jeden proces,
+bezpośrednie API): 0 kart.

@@ -149,6 +149,7 @@ import { refreshPoolForecasts } from './forecast.js';
 import { runScenarioSweep } from './scenarios.js';
 import { CHAT_CHAIN, chatProviderStatus, runVisionTurn, visionConfigured, visionProviderStatus } from './core-models.js';
 import { ocrImageDataUrlFromBody, performOcr } from './ocr.js';
+import { consumeExpurrQuestion, expurrLimitState, EXPURR_LIMIT_MESSAGE, publicExpurrLimit } from './expurr.js';
 import {
   computeBrainMode,
   listBrainModeEvents,
@@ -2085,6 +2086,316 @@ async function handleFetch(req: Request, env: Env, ctx?: ExecutionContext): Prom
         warnings: outcome.warnings,
         provider: outcome.provider,
         model: outcome.model,
+      });
+    }
+    // ---------------------------------------------------------- 0.74.0 Expurr streaming (kontrakt klienta Purre)
+    // Streamingowy wariant czatu Expurra: ta sama maszyna co sesje
+    // aplikacyjne (app_key "purre" / subject "expurr" — aplikacja
+    // wynika z klucza przez requireBrain, jak w core-engine.js
+    // Purre), ale w kształcie kontraktu klienta SSE z pakietu
+    // purre-expurr-streaming: zdarzenia token/done/error, heartbeat
+    // „: ping", zapis odpowiedzi i naliczenie limitu dziennego RAZ
+    // przy done. Błędy auth i limitu wracają PRZED strumieniem jako
+    // JSON (401/403/429 z kodem EXPURR_DAILY_LIMIT) — klient
+    // kontraktu pokazuje je bez fallbacku. Tura biegnie pod
+    // waitUntil istniejących transportów (DO / D1 z 0.72.0):
+    // urwanie strumienia przez klienta nie kasuje zapisanej
+    // odpowiedzi ani naliczenia, a klient po pierwszym tokenie
+    // nie ponawia wysyłki, więc nic się nie dubluje. Wznawiania
+    // strumienia po zerwaniu świadomie nie ma (decyzja kontraktu).
+    if (path === '/v1/core/expurr/chat/stream' && method === 'POST') {
+      const { key, app } = await requireBrain(env, req, 'core:write');
+      const body = (await req.json().catch(() => null)) as Record<string, unknown> | null;
+      const prompt = typeof body?.['prompt'] === 'string' ? body['prompt'].trim() : '';
+      if (!prompt) {
+        throw new HttpError(400, 'invalid_body', 'Pole prompt jest wymagane — pytanie do Expurra nie może być puste.');
+      }
+      if (prompt.length > 20_000) {
+        throw new HttpError(400, 'invalid_body', 'Pole prompt jest za długie (maks. 20 000 znaków).');
+      }
+      const conversationIdRaw =
+        typeof body?.['conversation_id'] === 'string' && body['conversation_id'] ? (body['conversation_id'] as string) : null;
+      const userKeyRaw =
+        typeof body?.['user_key'] === 'string' && (body['user_key'] as string).trim()
+          ? (body['user_key'] as string).trim().slice(0, 200)
+          : null;
+      const pro = body?.['pro'] === true;
+      const turnMode = await currentBrainMode(db, env, key.organizationId, 'core_turn');
+      if (turnMode.mode === 'off') return brainOffResponse();
+      // Limit dzienny (src/expurr.ts): 5/dobę warszawską, PRO bez
+      // limitu; blokada wraca PRZED strumieniem jako JSON 429.
+      const limitScope = {
+        organizationId: key.organizationId,
+        applicationId: app.id,
+        userKey: userKeyRaw ?? conversationIdRaw ?? `apikey:${key.keyId}`,
+      };
+      const limitBefore = await expurrLimitState(db, limitScope, pro);
+      if (limitBefore.blocked) {
+        return json(
+          {
+            error: { code: 'EXPURR_DAILY_LIMIT', message: EXPURR_LIMIT_MESSAGE },
+            code: 'EXPURR_DAILY_LIMIT',
+            expurr_limit: publicExpurrLimit(limitBefore),
+          },
+          429,
+        );
+      }
+      // Sesja rozmowy: istniejąca z conversation_id (404 JSON, gdy
+      // jej nie ma — jeszcze przed strumieniem) albo nowa, tym
+      // samym torem co POST /v1/core/sessions.
+      let sessionId: string;
+      if (conversationIdRaw) {
+        sessionId = (await loadCoreSession(db, key.organizationId, conversationIdRaw)).id;
+      } else if (env.CORE_BRAIN) {
+        const doName = newId();
+        const namedStub = env.CORE_BRAIN.getByName(doName);
+        const res = await namedStub.fetch('https://core.internal/init', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            organization_id: key.organizationId,
+            application_id: app.id,
+            api_key_id: key.keyId,
+            mode: 'text',
+            call_type: resolveCallType('text', undefined),
+            session_id: doName,
+          }),
+        });
+        const payload = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+        if (res.status >= 400) {
+          const err = (payload['error'] ?? {}) as { code?: string; message?: string };
+          throw new HttpError(res.status, err.code ?? 'core_error', err.message ?? 'CORE session init failed');
+        }
+        sessionId = String(payload['session_id']);
+      } else {
+        sessionId = (
+          await createCoreSession(db, {
+            organizationId: key.organizationId,
+            applicationId: app.id,
+            apiKeyId: key.keyId,
+            mode: 'text',
+            callType: resolveCallType('text', undefined),
+          })
+        ).id;
+      }
+      const session = await loadCoreSession(db, key.organizationId, sessionId);
+      // Strumień kontraktu: token -> done|error, heartbeat co 15 s.
+      const { readable, writable } = new TransformStream<Uint8Array, Uint8Array>();
+      const writer = writable.getWriter();
+      const enc = new TextEncoder();
+      let streamGone = false;
+      const writeRaw = async (chunk: string): Promise<void> => {
+        if (streamGone) return;
+        try {
+          await writer.write(enc.encode(chunk));
+        } catch {
+          streamGone = true; // klient zamknął strumień — tura kończy się w tle i zapisuje jak zwykle
+        }
+      };
+      const send = async (event: string, data: unknown): Promise<void> => {
+        await writeRaw(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+      };
+      let finished = false;
+      const heartbeat = (async () => {
+        while (!finished) {
+          await new Promise((resolve) => setTimeout(resolve, 15_000));
+          if (!finished) await writeRaw(': ping\n\n');
+        }
+      })();
+      void heartbeat;
+      const work = (async () => {
+        try {
+          let turnStatus: 'completed' | 'interrupted' | 'failed' = 'failed';
+          let turnText = '';
+          let turnProvider: string | undefined;
+          let turnModel: string | undefined;
+          let turnError: { code: string; message: string } | null = null;
+          const stub = coreStub(sessionId);
+          if (stub) {
+            const res = await stub.fetch('https://core.internal/turn', {
+              method: 'POST',
+              headers: { 'content-type': 'application/json' },
+              body: JSON.stringify({ text: prompt, stream: true }),
+            });
+            if (!(res.headers.get('content-type') ?? '').includes('text/event-stream') || !res.body) {
+              const payload = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+              const err = (payload['error'] ?? {}) as { code?: string; message?: string };
+              turnError = {
+                code: err.code ?? 'CORE_TURN_FAILED',
+                message: err.message ?? 'CORE nie przyjęło pytania Expurra. Spróbuj ponownie za chwilę.',
+              };
+            } else {
+              // Tłumaczenie strumienia silnika (delta/done/error,
+              // 0.72.0) na kontrakt Expurra (token/done/error).
+              // Zdarzenie reset (restart łańcucha dostawców) jest
+              // pomijane: done niesie kanoniczny response, którym
+              // klient zastępuje tekst złożony z tokenów.
+              const reader = res.body.getReader();
+              const dec = new TextDecoder();
+              let buf = '';
+              const handleEvent = async (rawEvent: string): Promise<void> => {
+                let ev = '';
+                let dataText = '';
+                for (const line of rawEvent.split('\n')) {
+                  if (line.startsWith('event:')) ev = line.slice(6).trim();
+                  else if (line.startsWith('data:')) dataText += line.slice(5).trim();
+                }
+                if (!dataText) return;
+                let data: Record<string, unknown>;
+                try {
+                  data = JSON.parse(dataText) as Record<string, unknown>;
+                } catch {
+                  return;
+                }
+                if (ev === 'delta' && typeof data['text'] === 'string' && data['text']) {
+                  await send('token', { text: data['text'] });
+                } else if (ev === 'done') {
+                  if (data['status'] === 'completed' && typeof data['reply'] === 'string') {
+                    turnStatus = 'completed';
+                    turnText = data['reply'];
+                    turnProvider = typeof data['provider'] === 'string' ? data['provider'] : undefined;
+                    turnModel = typeof data['model'] === 'string' ? data['model'] : undefined;
+                  } else if (data['status'] === 'interrupted') {
+                    turnStatus = 'interrupted';
+                  } else {
+                    turnError = {
+                      code: 'CORE_TURN_FAILED',
+                      message: 'Nie udało się uzyskać odpowiedzi Expurra (model nie odpowiedział). Spróbuj ponownie za chwilę.',
+                    };
+                  }
+                } else if (ev === 'error') {
+                  const errObj = (data['error'] ?? {}) as { code?: string; message?: string } | string;
+                  if (typeof errObj === 'string') {
+                    turnError = { code: 'CORE_TURN_FAILED', message: errObj };
+                  } else if (data['status'] === 'failed') {
+                    turnError = {
+                      code: 'CORE_TURN_FAILED',
+                      message: 'Nie udało się uzyskać odpowiedzi Expurra (model nie odpowiedział). Spróbuj ponownie za chwilę.',
+                    };
+                  } else {
+                    turnError = {
+                      code: errObj.code ?? 'CORE_TURN_FAILED',
+                      message: errObj.message ?? 'CORE nie ukończyło pytania Expurra. Spróbuj ponownie za chwilę.',
+                    };
+                  }
+                }
+              };
+              for (;;) {
+                const { done, value } = await reader.read();
+                if (done) break;
+                buf += dec.decode(value, { stream: true });
+                let idx = buf.indexOf('\n\n');
+                while (idx >= 0) {
+                  const rawEvent = buf.slice(0, idx);
+                  buf = buf.slice(idx + 2);
+                  await handleEvent(rawEvent);
+                  idx = buf.indexOf('\n\n');
+                }
+              }
+              // (rzutowanie: przypisania statusu dzieją się w domknięciu
+              // handleEvent, którego analiza przepływu TS nie śledzi)
+              if ((turnStatus as string) !== 'completed' && !turnError && (turnStatus as string) !== 'interrupted') {
+                turnError = {
+                  code: 'CORE_STREAM_CLOSED',
+                  message: 'Strumień odpowiedzi Expurra zamknął się przed zakończeniem. Spróbuj ponownie.',
+                };
+              }
+            }
+          } else {
+            const { result } = await runCoreTurnD1(env, {
+              key,
+              app,
+              session,
+              text: prompt,
+              onTextDelta: (d: string) => send('token', { text: d }),
+              onStreamReset: () => Promise.resolve(),
+              ...(ctx ? { waitUntil: (p: Promise<unknown>) => ctx.waitUntil(p) } : {}),
+            });
+            if (result.status === 'completed' && result.text) {
+              turnStatus = 'completed';
+              turnText = result.text;
+              turnProvider = result.provider;
+              turnModel = result.model;
+            } else if (result.status === 'interrupted') {
+              turnStatus = 'interrupted';
+            } else {
+              turnError = {
+                code: 'CORE_TURN_FAILED',
+                message: 'Nie udało się uzyskać odpowiedzi Expurra (model nie odpowiedział). Spróbuj ponownie za chwilę.',
+              };
+            }
+          }
+          if (turnStatus === 'completed') {
+            // Naliczenie limitu RAZ — tu, przy done, po udanej
+            // odpowiedzi (nigdy per token, nigdy za błąd).
+            let limitAfter = limitBefore;
+            if (!pro) {
+              await consumeExpurrQuestion(db, limitScope).catch(() => undefined);
+              limitAfter = await expurrLimitState(db, limitScope, pro).catch(() => limitBefore);
+            }
+            let answerMessageId: string | null = null;
+            try {
+              const turns = await listCoreTurns(db, sessionId);
+              const lastAssistant = [...turns].reverse().find((t) => t.role === 'assistant');
+              answerMessageId = lastAssistant?.id ?? null;
+            } catch {
+              answerMessageId = null;
+            }
+            await send('done', {
+              conversation_id: sessionId,
+              answer_message_id: answerMessageId,
+              response: turnText,
+              expurr_limit: publicExpurrLimit(limitAfter),
+              // Pamięć Expurra żyje w Purre (decyzja architektoniczna
+              // właściciela: CORE jest wyłącznie silnikiem) — CORE
+              // zapisuje tylko turę w sesji, więc memory_saved=false
+              // jest stanem faktycznym, nie degradacją ukrytą.
+              memory_saved: false,
+              provider: turnProvider,
+              model: turnModel,
+            });
+          } else if (turnStatus === 'interrupted') {
+            await send('error', {
+              code: 'CORE_TURN_INTERRUPTED',
+              message: 'Generowanie odpowiedzi Expurra zostało przerwane. Pytanie nie zużyło limitu.',
+              expurr_limit: publicExpurrLimit(limitBefore),
+            });
+          } else {
+            await send('error', {
+              code: turnError?.code ?? 'CORE_TURN_FAILED',
+              message: turnError?.message ?? 'Nie udało się uzyskać odpowiedzi Expurra. Spróbuj ponownie za chwilę.',
+              expurr_limit: publicExpurrLimit(limitBefore),
+            });
+          }
+        } catch (e) {
+          if (e instanceof HttpError) {
+            await send('error', { code: e.code, message: e.message, expurr_limit: publicExpurrLimit(limitBefore) });
+          } else {
+            await send('error', {
+              code: 'internal_error',
+              message: 'Wewnętrzny błąd CORE podczas odpowiedzi Expurra.',
+              expurr_limit: publicExpurrLimit(limitBefore),
+            });
+          }
+        } finally {
+          finished = true;
+          try {
+            await writer.close();
+          } catch {
+            /* strumień już zamknięty */
+          }
+        }
+      })();
+      if (ctx) ctx.waitUntil(work);
+      return new Response(readable, {
+        status: 200,
+        headers: {
+          'content-type': 'text/event-stream; charset=utf-8',
+          'cache-control': 'no-cache',
+          connection: 'keep-alive',
+          'x-accel-buffering': 'no',
+          'x-core-brain-mode': turnMode.mode,
+        },
       });
     }
     if (path === '/v1/core/balance' && method === 'GET') {
