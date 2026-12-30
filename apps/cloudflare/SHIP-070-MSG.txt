@@ -1,0 +1,23 @@
+CORE 0.68.1-numery-poprawka: ochronne zamykanie wiszących rozmów w sygnalizacji połączeń (uzupełnienie przyrostu 0.68.0-numery)
+
+Poprawka wykryta przy weryfikacji przyrostu bazy numerów:
+rozmowa głosowa z personą (CORE/HALO), która nie dostała zdarzenia
+'bye' ani zamknięcia socketu (np. awaria klienta w trakcie
+rozmowy), zostawała w pamięci obiektu trwałego sygnalizacji jako
+aktywna bez ograniczenia czasu — a konto z aktywną rozmową
+odrzuca kolejne połączenia jako zajęte.
+
+Zmiana (tylko src/do/CallSignalingDO.ts):
+- stały limit MAX_CALL_MS = 4 h: przy przejściu rozmowy w stan
+  aktywny DO ustawia alarm na createdAt + 4 h;
+- alarm zamyka ochronnie aktywną rozmowę po limicie (zdarzenie
+  caller_gone, wpis w historii jako zakończona) i powiadamia
+  aplikację (call_ended, reason: max_duration);
+- zachowanie dzwonienia bez zmian (timeout 60 s = nieodebrane).
+
+Dodatkowo komentarz w scripts/ship_core_cf.py dokumentuje, że
+migracja 0050 przyrostu 0.68.0 została zastosowana na produkcji
+jednym skryptem wsadowym przez cf_deploy.d1 zaraz po deployu
+(lista MIGRATIONS_TO_APPLY była pusta) — nie aplikować ponownie.
+
+Testy: typecheck czysty; pełna suita repo w raporcie shipa.

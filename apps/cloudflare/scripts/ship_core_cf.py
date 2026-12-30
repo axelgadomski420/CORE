@@ -182,6 +182,12 @@ def gh_push(delta, message):
 # migracje zastosowano przy shipie 0.65.
 # Ship 0.66.0-system-ui: BEZ nowych migracji — przyrost wyłącznie
 # wyrównuje warstwę wykonania powierzchni CORE do Systemu UI AXUI.
+# Ship 0.68.0-numery (CF-35): migracja 0050 (baza numerów AXUI)
+# NIE trafiła na listę tego shipa i została zastosowana ręcznie
+# jednym skryptem wsadowym przez cf_deploy.d1 zaraz po deployu
+# (zweryfikowano: tabele phone_registry, phone_registry_released,
+# call_log, voice_messages istnieją na produkcji) — nie aplikować
+# ponownie.
 MIGRATIONS_TO_APPLY = []
 
 # Dodatkowe bindingi plain_text dokładane przy deployu tego shipa

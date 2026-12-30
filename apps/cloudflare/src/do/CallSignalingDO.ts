@@ -66,6 +66,10 @@ interface ClientMessage {
 }
 
 const RING_TIMEOUT_MS = 60_000;
+/** Twardy limit trwania rozmowy w pamięci DO: po 4 h wisząca
+ * rozmowa (np. po awarii klienta bez 'bye') jest zamykana, żeby
+ * konto nie zostało na zawsze „zajęte". */
+const MAX_CALL_MS = 4 * 60 * 60_000;
 
 export class CallSignalingDO extends DurableObject<Env> {
   private calls = new Map<string, CallRecord>();
@@ -205,6 +209,7 @@ export class CallSignalingDO extends DurableObject<Env> {
     if (transition.phase === 'active') {
       await answerCallLog(this.env.DB, call.callId);
       if (call.kind === 'test') await markReachable(this.env.DB, call.accountId);
+      await this.ctx.storage.setAlarm(call.createdAt + MAX_CALL_MS).catch(() => undefined);
       return;
     }
     if (transition.outcome) {
@@ -271,13 +276,17 @@ export class CallSignalingDO extends DurableObject<Env> {
     await this.webSocketClose(ws);
   }
 
-  /** Dzwonienie bez odbioru kończy się jako nieodebrane. */
+  /** Dzwonienie bez odbioru kończy się jako nieodebrane; wisząca
+   * aktywna rozmowa po MAX_CALL_MS jest zamykana ochronnie. */
   async alarm(): Promise<void> {
     const now = Date.now();
     for (const call of [...this.calls.values()]) {
       if (call.phase === 'ringing' && now - call.createdAt > RING_TIMEOUT_MS) {
         await this.endCall(call, 'timeout');
         this.send(call.accountId, { type: 'call_ended', call_id: call.callId, reason: 'timeout' });
+      } else if (call.phase === 'active' && now - call.createdAt > MAX_CALL_MS) {
+        await this.endCall(call, 'caller_gone');
+        this.send(call.accountId, { type: 'call_ended', call_id: call.callId, reason: 'max_duration' });
       }
     }
   }
