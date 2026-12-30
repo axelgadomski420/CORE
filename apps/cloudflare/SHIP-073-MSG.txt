@@ -1,0 +1,25 @@
+CORE 0.70.1-sygnalizacja: naprawa wdrożenia bindingu CALL_SIGNALING (wykryte przy weryfikacji na żywo 0.70.0)
+
+Weryfikacja produkcyjna przyrostu numerów wykryła, że trasy
+połączeń zwracały 503 signaling_unconfigured: binding obiektu
+trwałego CALL_SIGNALING istniał w wrangler.toml, ale nie na
+żywym Workerze. Przyczyna: skrypt shipa buduje metadane
+deployu z ZACHOWANYCH bindingów żywych ustawień Workera
+(+ jawnie dokładane plain_text), więc nowy binding DO sam
+się nie dopisuje — a klasa CallSignalingDO wymaga dodatkowo
+kroku migracji DO w metadanych uploadu.
+
+Naprawa (scripts/ship_core_cf.py, deploy_bundle): gdy bindingu
+CALL_SIGNALING brakuje w żywych ustawieniach, ship dopisuje
+{name: CALL_SIGNALING, type: durable_object_namespace,
+class_name: CallSignalingDO} oraz metadata.migrations
+{old_tag: v2, new_tag: v3, steps: [{new_sqlite_classes:
+[CallSignalingDO]}]}. Po pierwszym takim deployu binding
+zachowuje się sam jak pozostałe (CORE_BRAIN, RATE_LIMITER).
+
+Bez zmian w kodzie aplikacji — to poprawka drogi wdrożenia.
+Po deployu weryfikacja na żywo: połączenie testowe, start
+rozmowy do HALO, historia i transfer mają działać bez 503.
+
+Testy: pełna suita repo w raporcie shipa (kod aplikacji bez
+zmian względem 0.70.0).

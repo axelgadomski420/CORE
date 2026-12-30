@@ -266,8 +266,26 @@ def deploy_bundle(bundle_path, version):
             # abonamentową) — samo dopisywanie brakujących to za mało.
             existing["text"] = extra_text
             log("deploy", f"binding replaced: {extra_name}")
+    # CF-35: binding DO sygnalizacji połączeń. Deploy zachowuje
+    # bindingi z żywych ustawień Workera, więc NOWY binding trzeba
+    # raz dopisać tutaj (potem sam się zachowuje). Klasa
+    # CallSignalingDO wymaga kroku migracji DO v2 -> v3
+    # (new_sqlite_classes) w metadanych uploadu — bez niego API
+    # odrzuca nowy namespace. Wykryte przy weryfikacji 0.70.0:
+    # produkcja zwracała 503 signaling_unconfigured, bo binding
+    # istniał tylko w wrangler.toml, a nie na Workerze.
+    if not any(b.get("name") == "CALL_SIGNALING" for b in bindings):
+        bindings.append({"name": "CALL_SIGNALING", "type": "durable_object_namespace",
+                         "class_name": "CallSignalingDO"})
+        log("deploy", "binding added: CALL_SIGNALING (DO CallSignalingDO, migracja v2->v3)")
+        metadata_migrations = {"old_tag": "v2", "new_tag": "v3",
+                               "steps": [{"new_sqlite_classes": ["CallSignalingDO"]}]}
+    else:
+        metadata_migrations = None
     metadata = {"main_module": "index.js", "bindings": bindings,
                 "compatibility_date": st.get("compatibility_date")}
+    if metadata_migrations:
+        metadata["migrations"] = metadata_migrations
     if st.get("compatibility_flags"):
         metadata["compatibility_flags"] = st["compatibility_flags"]
     if st.get("usage_model"):
