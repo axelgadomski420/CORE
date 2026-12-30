@@ -3215,6 +3215,55 @@ async function handleFetch(req: Request, env: Env, ctx?: ExecutionContext): Prom
         },
       });
     }
+    // 0.71.0 PANEL ADMINA (polecenie właściciela 2026-12-30
+    // 09:05–09:09): prawdziwe zużycie API i konsola klasy
+    // mainstream. Wszystkie trasy tylko do odczytu, za tą samą
+    // bramką co reszta /v1/admin/* (requireBrain + requireAdmin
+    // = klucz admina ALBO sesja ownera po step-upie). Agregaty
+    // liczy src/api-usage.ts — panel i narzędzia czatu ownera
+    // czytają DOKŁADNIE te same liczby z tego samego modułu.
+    if (path === '/v1/admin/api-usage' && method === 'GET') {
+      const { key } = await requireBrain(env, req, 'core:read');
+      requireAdmin(env, key);
+      const { apiUsageReport } = await import('./api-usage.js');
+      return json(await apiUsageReport(env.DB, env));
+    }
+    if (path === '/v1/admin/overview' && method === 'GET') {
+      const { key } = await requireBrain(env, req, 'core:read');
+      requireAdmin(env, key);
+      const { adminOverview } = await import('./api-usage.js');
+      return json(await adminOverview(env.DB, env, key.organizationId));
+    }
+    if (path === '/v1/admin/users' && method === 'GET') {
+      const { key } = await requireBrain(env, req, 'core:read');
+      requireAdmin(env, key);
+      const { adminUsers } = await import('./api-usage.js');
+      const page = Number(url.searchParams.get('page') ?? '1');
+      const pageSize = Number(url.searchParams.get('page_size') ?? '25');
+      return json(
+        await adminUsers(env.DB, {
+          q: url.searchParams.get('q') ?? '',
+          page: Number.isFinite(page) ? page : 1,
+          pageSize: Number.isFinite(pageSize) ? pageSize : 25,
+        }),
+      );
+    }
+    if (path === '/v1/admin/calls' && method === 'GET') {
+      const { key } = await requireBrain(env, req, 'core:read');
+      requireAdmin(env, key);
+      const { adminCalls } = await import('./api-usage.js');
+      const page = Number(url.searchParams.get('page') ?? '1');
+      const pageSize = Number(url.searchParams.get('page_size') ?? '25');
+      return json(
+        await adminCalls(env.DB, {
+          period: url.searchParams.get('period') === '7d' ? '7d' : 'today',
+          persona: url.searchParams.get('persona') ?? undefined,
+          missedOnly: url.searchParams.get('missed') === '1',
+          page: Number.isFinite(page) ? page : 1,
+          pageSize: Number.isFinite(pageSize) ? pageSize : 25,
+        }),
+      );
+    }
     if (path === '/v1/admin/guardians/seed' && method === 'POST') {
       const { key } = await requireBrain(env, req, 'core:write');
       requireAdmin(env, key);

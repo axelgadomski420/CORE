@@ -40,7 +40,10 @@ describe('0.64 powłoka: motyw Concordia domyślny, dawne wyglądy zostają', ()
     }
     expect(html).toContain('id="caseBar"');
     expect(html).toContain('id="telephonyBox"');
-    expect(html).toContain('id="numbersBox"');
+    // 0.71.0: panel admina w sekcjach; liczby numerów pokazuje
+    // blok „Numery i rozmowy" w sekcji Zużycie API.
+    expect(html).toContain('id="adminUsagePhonesBox"');
+    expect(html).not.toContain('id="numbersBox"');
     expect(html).not.toContain('id="view-settings"');
     expect(html).not.toContain('id="apiKey"');
     expect(html).not.toContain('id="themeLookSel"');

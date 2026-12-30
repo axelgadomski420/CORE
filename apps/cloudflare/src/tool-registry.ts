@@ -350,6 +350,62 @@ export const BUILTIN_TOOL_DEFINITIONS: ToolDefinition[] = [
     handlerRef: 'core_transfer_to_halo',
   },
   {
+    name: 'core_admin_api_usage',
+    description:
+      'TYLKO WŁAŚCICIEL PO ODBLOKOWANIU PANELU ADMINA (step-up hasłem): prawdziwe zużycie API ekosystemu CORE z tych samych liczników, które pokazuje Panel admina (karta Zużycie API) — per dostawca i per model: wywołania, tokeny wejścia/wyjścia, błędy i odmowy 429 dostawców, procent dziennego darmowego limitu. Parametr period: today | days7 | days30. Parametr provider (opcjonalny): jeden dostawca, np. groq. Parametr model (opcjonalny, wymaga provider): jeden model. Używaj, gdy właściciel pyta „ile zużyłem Groq w tym tygodniu?", „który model zużywa najwięcej?", „czy były dziś 429?". Dla kont bez odblokowanego panelu admina narzędzie nie istnieje w ofercie i handler odmawia wykonania.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        period: { type: 'string', enum: ['today', 'days7', 'days30'], description: 'Okres: dziś, ostatnie 7 dni albo ostatnie 30 dni' },
+        provider: { type: 'string', maxLength: 64, description: 'Opcjonalnie: tylko ten dostawca (np. groq, nvidia, gemini, openrouter)' },
+        model: { type: 'string', maxLength: 128, description: 'Opcjonalnie (z provider): tylko ten model' },
+      },
+      additionalProperties: false,
+    },
+    outputSchema: {
+      type: 'object',
+      properties: {
+        tool: { type: 'string', enum: ['core_admin_api_usage'] },
+        period: { type: 'string' },
+        models_since: { type: ['string', 'null'] },
+        totals: { type: 'object' },
+        providers: { type: 'array' },
+        sms: { type: 'object' },
+        phones: { type: 'object' },
+      },
+      required: ['tool', 'period'],
+      additionalProperties: false,
+    },
+    requiredScope: LEGACY_CHAT_SCOPE,
+    dailyCallLimit: 200,
+    owner: 'core',
+    handlerKind: 'internal',
+    handlerRef: 'core_admin_api_usage',
+  },
+  {
+    name: 'core_admin_today',
+    description:
+      'TYLKO WŁAŚCICIEL PO ODBLOKOWANIU PANELU ADMINA (step-up hasłem): dzisiejszy obraz ekosystemu z tych samych agregatów, które pokazuje Panel admina (Przegląd): konta (wszystkie, nowe dziś, pełne i darmowe), rozmowy dziś i minuty głosowe, zużycie API dziś i błędy 429, paczki deployów czekające na decyzję. Bez parametrów. Używaj, gdy właściciel pyta „co dziś się działo?", „ile mamy kont?", „ile było dziś rozmów?". Dla kont bez odblokowanego panelu admina narzędzie nie istnieje w ofercie i handler odmawia wykonania.',
+    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+    outputSchema: {
+      type: 'object',
+      properties: {
+        tool: { type: 'string', enum: ['core_admin_today'] },
+        accounts: { type: 'object' },
+        calls: { type: 'object' },
+        api: { type: 'object' },
+        deploy_packages_pending: { type: 'object' },
+      },
+      required: ['tool'],
+      additionalProperties: false,
+    },
+    requiredScope: LEGACY_CHAT_SCOPE,
+    dailyCallLimit: 200,
+    owner: 'core',
+    handlerKind: 'internal',
+    handlerRef: 'core_admin_today',
+  },
+  {
     name: 'evidence_extract',
     description: 'Ekstrakcja pełnej treści strony do markdown przez Firecrawl API v2 (ścieżka /v1 jest wycofana — zwraca 410). Uzupełnia szukanie Tavily: wynik wyszukiwania -> pełna treść do cytowania. Endpoint jest stały (config.endpoint_url); wymagana jest tylko NAZWA sekretu Workera z kluczem API. Pobiera wyłącznie publiczne URL-e.',
     inputSchema: { type: 'object', properties: { url: { type: 'string', minLength: 8, maxLength: 2000, description: 'Publiczny URL strony do pobrania' }, formats: { type: 'array', items: { type: 'string', enum: ['markdown'] }, description: 'Formaty wyjściowe (v1 kroku dowodowego: markdown)' } }, required: ['url'], additionalProperties: false },

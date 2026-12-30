@@ -84,7 +84,7 @@ const PROVIDER_NOTES: Record<string, string> = {
   'workers-ai': 'Podłoga awaryjna: pula neuronów konta (domyślnie 10 000/dobę), nie zapytania. Mała z definicji — niesie misje i czat tylko, gdy reszta kolektywu stoi.',
 };
 
-function providerDailyCeiling(provider: string, limits: { rpm: number | null; rpd: number | null; minIntervalMs: number }): { basis: 'rpd_cap' | 'rpm_ceiling'; requests: number } {
+export function providerDailyCeiling(provider: string, limits: { rpm: number | null; rpd: number | null; minIntervalMs: number }): { basis: 'rpd_cap' | 'rpm_ceiling'; requests: number } {
   if (limits.rpd !== null) return { basis: 'rpd_cap', requests: limits.rpd };
   const pacingPerMinute = limits.minIntervalMs > 0 ? Math.floor(60_000 / limits.minIntervalMs) : Number.POSITIVE_INFINITY;
   const perMinute = Math.min(limits.rpm ?? 0, pacingPerMinute);

@@ -1455,25 +1455,414 @@ function adminLoading(box, title) {
     h('div', { class: 'skeleton-lines', role: 'status', 'aria-live': 'polite', 'aria-busy': 'true' },
       h('span'), h('span'), h('span', { class: 'short' })));
 }
+/* ============================================================
+ * PANEL ADMINA 0.71.0 — maszynownia CORE (polecenie właściciela
+ * 2026-12-30 09:05–09:09): prawdziwe zużycie API i konsola
+ * klasy mainstream (jak aplikacja Muse, ale z żywymi danymi
+ * ekosystemu). Sekcje: Przegląd / Użytkownicy / Połączenia /
+ * Zużycie API / System. Jedno źródło danych z narzędziami
+ * czatu ownera: endpointy /v1/admin/* liczone w src/api-usage.ts.
+ * Odświeżanie na żywo co 60 s (Przegląd i Zużycie), eksport
+ * CSV/JSON bieżącego widoku, paginacja serwerowa list.
+ * ============================================================ */
+function fmtInt(n) {
+  return Number(n ?? 0).toLocaleString('pl-PL');
+}
+function fmtTime(iso) {
+  if (!iso) return '—';
+  const d = new Date(iso);
+  return Number.isNaN(d.getTime()) ? '—' : d.toLocaleTimeString('pl-PL', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+}
+function markAdminUpdated() {
+  const el = $('adminUpdatedAt');
+  if (el) el.textContent = 'Zaktualizowano: ' + new Date().toLocaleTimeString('pl-PL');
+}
+function downloadAdminFile(name, content, type) {
+  const blob = new Blob([content], { type });
+  const url = URL.createObjectURL(blob);
+  const a = h('a', { href: url, download: name });
+  document.body.append(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 5000);
+}
+function bindAdminTabs() {
+  const nav = document.querySelector('.admin-tabs');
+  if (!nav || nav.dataset.bound === '1') return;
+  nav.dataset.bound = '1';
+  nav.addEventListener('click', (ev) => {
+    const btn = ev.target.closest('[data-admin-tab]');
+    if (!btn) return;
+    loadAdminSection(btn.dataset.adminTab);
+  });
+}
+function stopAdminAutoRefresh() {
+  if (S.adminTimer) { clearInterval(S.adminTimer); S.adminTimer = null; }
+}
+function startAdminAutoRefresh() {
+  stopAdminAutoRefresh();
+  S.adminTimer = setInterval(() => {
+    if (!S.adminUnlocked || S.view !== 'admin' || document.hidden) return;
+    if (S.adminTab === 'overview') loadAdminOverview(true);
+    else if (S.adminTab === 'usage') loadAdminUsage(true);
+  }, 60000);
+}
 async function refreshAdmin() {
+  const lockBox = $('adminLockBox');
+  const shell = $('adminShell');
   if (!S.adminUnlocked) {
-    $('adminStatusBox').replaceChildren(
+    stopAdminAutoRefresh();
+    shell.hidden = true;
+    lockBox.hidden = false;
+    lockBox.replaceChildren(
       h('h3', { text: 'Panel admina jest zamknięty' }),
       h('p', { class: 'muted', text: 'Odblokujesz go w Profilu hasłem konta właściciela. Żadnych kluczy, żadnych tokenów na powierzchni.' }),
       h('button', { class: 'btn sm', type: 'button', text: 'Idź do profilu', onclick: () => showView('profile') }));
-    for (const id of ['telephonyBox', 'numbersBox', 'adminZadarmaBox', 'adminGuardiansBox', 'adminQuotaBox', 'adminPromptsBox']) {
-      $(id).replaceChildren(h('p', { class: 'muted', text: 'Zamknięte do odblokowania panelu.' }));
-    }
     return;
   }
+  lockBox.hidden = true;
+  lockBox.replaceChildren();
+  shell.hidden = false;
+  bindAdminTabs();
+  await loadAdminSection(S.adminTab || 'overview');
+  startAdminAutoRefresh();
+}
+async function loadAdminSection(name) {
+  S.adminTab = name;
+  document.querySelectorAll('.admin-tab').forEach((b) => b.classList.toggle('is-active', b.dataset.adminTab === name));
+  for (const sec of ['overview', 'users', 'calls', 'usage', 'system']) {
+    const el = $('adminSection-' + sec);
+    if (el) el.hidden = sec !== name;
+  }
+  if (name === 'overview') await loadAdminOverview();
+  else if (name === 'users') await loadAdminUsers();
+  else if (name === 'calls') await loadAdminCalls();
+  else if (name === 'usage') await loadAdminUsage();
+  else if (name === 'system') await loadAdminSystem();
+}
+
+/* ---------- Przegląd ---------- */
+function kpiCard(label, value, sub) {
+  return h('div', { class: 'kpi-card' },
+    h('div', { class: 'kpi-label', text: label }),
+    h('div', { class: 'kpi-value', text: value }),
+    h('div', { class: 'kpi-sub', text: sub || '' }));
+}
+async function loadAdminOverview(quiet) {
+  if (!quiet) {
+    $('adminKpiBox').replaceChildren(h('p', { class: 'muted', text: 'Ładuję przegląd…' }));
+    adminLoading($('adminChartBox'), 'Ostatnie 14 dni');
+    adminLoading($('adminHealthBox'), 'Zdrowie ekosystemu');
+  }
+  try {
+    const o = await api('/v1/admin/overview');
+    S.adminOverview = o;
+    const minutes = Math.round((o.calls.voice_seconds_today || 0) / 60);
+    $('adminKpiBox').replaceChildren(
+      kpiCard('Konta', fmtInt(o.accounts.total), 'Nowe dziś: ' + fmtInt(o.accounts.new_today)),
+      kpiCard('Pełne / darmowe', fmtInt(o.accounts.full) + ' / ' + fmtInt(o.accounts.free), 'Etapy kont ekosystemu'),
+      kpiCard('Rozmowy dziś', fmtInt(o.calls.today), 'Głos: ' + fmtInt(minutes) + ' min · nieodebrane: ' + fmtInt(o.calls.missed_today)),
+      kpiCard('Wywołania API dziś', fmtInt(o.api.calls_today), 'Tokeny wejścia: ' + fmtInt(o.api.tokens_in_today)),
+      kpiCard('Odmowy 429 dziś', fmtInt(o.api.rate_limited_today), o.api.last_rate_limited_at ? 'Ostatnia: ' + fmtDate(o.api.last_rate_limited_at) + ', ' + fmtTime(o.api.last_rate_limited_at) : 'Brak odmów w danych'),
+      kpiCard('Paczki deployów', fmtInt(o.deploy_packages_pending.count), o.deploy_packages_pending.count ? 'Czekają na decyzję właściciela' : 'Nic nie czeka na decyzję'));
+    renderAdminChart(o.series14 || []);
+    renderAdminHealth(o);
+    markAdminUpdated();
+  } catch (e) {
+    if (!quiet) adminCardError($('adminChartBox'), 'Przegląd', e);
+  }
+}
+function renderAdminChart(series) {
+  const box = $('adminChartBox');
+  const maxApi = Math.max(1, ...series.map((d) => d.api_calls));
+  const maxReg = Math.max(1, ...series.map((d) => d.registrations));
+  const chart = h('div', { class: 'chart14', role: 'img', 'aria-label': 'Wykres wywołań API i rejestracji z ostatnich 14 dni' });
+  for (const d of series) {
+    const dayLabel = d.day.slice(8, 10) + '.' + d.day.slice(5, 7);
+    chart.append(h('div', { class: 'chart-col', title: d.day + ': API ' + d.api_calls + ', rejestracje ' + d.registrations },
+      h('div', { class: 'chart-bars' },
+        h('span', { class: 'bar bar-api', style: 'height:' + Math.max(2, Math.round((d.api_calls / maxApi) * 100)) + '%' }),
+        h('span', { class: 'bar bar-reg', style: 'height:' + Math.max(2, Math.round((d.registrations / maxReg) * 100)) + '%' })),
+      h('div', { class: 'chart-day', text: dayLabel })));
+  }
+  box.replaceChildren(
+    h('h3', { text: 'Ostatnie 14 dni' }),
+    h('p', { class: 'small muted chart-legend' },
+      h('span', { class: 'dot dot-api' }), document.createTextNode(' wywołania API dziennie · '),
+      h('span', { class: 'dot dot-reg' }), document.createTextNode(' rejestracje dziennie')),
+    chart);
+}
+function renderAdminHealth(o) {
+  const box = $('adminHealthBox');
+  box.replaceChildren(h('h3', { text: 'Zdrowie ekosystemu' }));
+  const items = o.integrations || [];
+  if (!items.length) {
+    box.append(h('p', { class: 'muted', text: 'Brak zarejestrowanych integracji do sprawdzenia. Integracje dopisuje rozmowa z CORE.' }));
+  } else {
+    const list = h('div', { class: 'list' });
+    for (const it of items) {
+      const state = it.status !== 'active' ? 'off' : it.last_call_status === 'completed' ? 'ok' : (it.last_call_status === 'failed' || it.last_call_status === 'timeout') ? 'bad' : 'idle';
+      const stateText = it.status !== 'active' ? 'wyłączona' : it.last_call_status ? 'ostatnie wywołanie: ' + it.last_call_status + (it.last_http_status ? ' (HTTP ' + it.last_http_status + ')' : '') : 'brak wywołań';
+      list.append(h('div', { class: 'item' },
+        h('span', { class: 'health-dot health-' + state, 'aria-hidden': 'true' }),
+        h('div', { class: 'grow' },
+          h('div', { text: it.tool_name }),
+          h('div', { class: 'small muted', text: stateText + (it.last_call_at ? ' · ' + fmtDate(it.last_call_at) : '') }))));
+    }
+    box.append(list);
+  }
+  if (o.deploy_packages_pending && o.deploy_packages_pending.count > 0) {
+    const list = h('div', { class: 'list' });
+    for (const p of o.deploy_packages_pending.items) {
+      list.append(h('div', { class: 'item' },
+        h('div', { class: 'grow', text: 'Paczka deployu: ' + p.script_name }),
+        h('span', { class: 'small muted', text: fmtDate(p.created_at) })));
+    }
+    box.append(h('h4', { class: 'admin-subhead', text: 'Czekające paczki deployów' }), list);
+  }
+}
+
+/* ---------- Użytkownicy ---------- */
+async function loadAdminUsers() {
+  const box = $('adminUsersBox');
+  const page = S.adminUsersPage || 1;
+  const q = S.adminUsersQ || '';
+  box.replaceChildren(h('h3', { text: 'Użytkownicy' }), h('p', { class: 'muted', text: 'Ładuję konta…' }));
+  try {
+    const data = await api('/v1/admin/users?page=' + page + '&page_size=25' + (q ? '&q=' + encodeURIComponent(q) : ''));
+    S.adminUsers = data;
+    renderAdminUsers(data);
+  } catch (e) { adminCardError(box, 'Użytkownicy', e); }
+}
+function renderAdminUsers(data) {
+  const box = $('adminUsersBox');
+  const searchInput = h('input', { class: 'admin-search', type: 'search', placeholder: 'Szukaj: nazwa, e-mail albo numer ID', value: S.adminUsersQ || '', 'aria-label': 'Szukaj kont' });
+  const toolbar = h('div', { class: 'admin-toolbar' },
+    searchInput,
+    h('button', { class: 'btn sm', type: 'button', text: 'Szukaj', onclick: () => { S.adminUsersQ = searchInput.value.trim(); S.adminUsersPage = 1; loadAdminUsers(); } }));
+  box.replaceChildren(h('h3', { text: 'Użytkownicy' }), toolbar);
+  if (!data.items.length) {
+    box.append(h('p', { class: 'muted', text: data.total === 0 && !S.adminUsersQ ? 'Nie ma jeszcze żadnych kont.' : 'Nic nie pasuje do tego wyszukiwania.' }));
+    return;
+  }
+  const table = h('table', { class: 'admin-table' },
+    h('thead', {}, h('tr', {},
+      h('th', { text: 'Konto' }), h('th', { text: 'E-mail' }), h('th', { text: 'Etap' }), h('th', { text: 'Numer' }), h('th', { text: 'Dołączył' }), h('th', { text: 'Ostatnia aktywność' }))),
+    h('tbody', {}, data.items.map((u) => h('tr', {},
+      h('td', {}, h('div', { text: u.display_name || '—' }), h('div', { class: 'small muted', text: u.public_id != null ? '#' + u.public_id : 'bez numeru ID' })),
+      h('td', { text: u.email }),
+      h('td', {}, h('span', { class: 'tag', text: u.stage === 'full' ? 'pełne' : 'darmowe' })),
+      h('td', { text: u.phone_status === 'brak' ? 'brak numeru' : (u.phone_masked || '') + (u.phone_status === 'reachable' ? ' · osiągalny' : ' · zgłoszony') }),
+      h('td', { text: fmtDate(u.created_at) }),
+      h('td', { text: u.last_activity_at ? fmtDate(u.last_activity_at) : '—' })))));
+  box.append(h('div', { class: 'table-wrap' }, table), adminPager(data, (p) => { S.adminUsersPage = p; loadAdminUsers(); }));
+}
+function adminPager(data, go) {
+  const pages = Math.max(1, Math.ceil(data.total / data.page_size));
+  return h('div', { class: 'admin-pager' },
+    h('button', { class: 'btn sm', type: 'button', text: '← Poprzednia', disabled: data.page <= 1 ? 'disabled' : null, onclick: () => go(data.page - 1) }),
+    h('span', { class: 'small muted', text: 'Strona ' + data.page + ' z ' + pages + ' · razem ' + fmtInt(data.total) }),
+    h('button', { class: 'btn sm', type: 'button', text: 'Następna →', disabled: data.page >= pages ? 'disabled' : null, onclick: () => go(data.page + 1) }));
+}
+
+/* ---------- Połączenia ---------- */
+async function loadAdminCalls() {
+  const box = $('adminCallsBox');
+  box.replaceChildren(h('h3', { text: 'Połączenia' }), h('p', { class: 'muted', text: 'Ładuję połączenia…' }));
+  try {
+    const data = await fetchAdminCallsPage(1);
+    S.adminCallsPage = 1;
+    renderAdminCalls(data);
+  } catch (e) { adminCardError(box, 'Połączenia', e); }
+}
+function adminCallsQuery(page) {
+  const f = S.adminCallsFilter || { period: 'today', persona: '', missed: false };
+  return '/v1/admin/calls?page=' + page + '&page_size=25&period=' + f.period + (f.persona ? '&persona=' + f.persona : '') + (f.missed ? '&missed=1' : '');
+}
+async function fetchAdminCallsPage(page) {
+  const data = await api(adminCallsQuery(page));
+  S.adminCalls = data;
+  return data;
+}
+function renderAdminCalls(data) {
+  const box = $('adminCallsBox');
+  const f = S.adminCallsFilter || { period: 'today', persona: '', missed: false };
+  const periodSeg = h('div', { class: 'seg', role: 'group', 'aria-label': 'Okres połączeń' },
+    h('button', { class: 'seg-btn' + (f.period === 'today' ? ' on' : ''), type: 'button', text: 'Dziś', onclick: () => { f.period = 'today'; S.adminCallsFilter = f; loadAdminCalls(); } }),
+    h('button', { class: 'seg-btn' + (f.period === '7d' ? ' on' : ''), type: 'button', text: '7 dni', onclick: () => { f.period = '7d'; S.adminCallsFilter = f; loadAdminCalls(); } }));
+  const personaSel = h('select', { class: 'admin-select', 'aria-label': 'Rozmówca', onchange: (ev) => { f.persona = ev.target.value; S.adminCallsFilter = f; loadAdminCalls(); } },
+    h('option', { value: '', text: 'CORE i HALO', selected: f.persona === '' ? 'selected' : null }),
+    h('option', { value: 'core', text: 'tylko CORE', selected: f.persona === 'core' ? 'selected' : null }),
+    h('option', { value: 'halo', text: 'tylko HALO', selected: f.persona === 'halo' ? 'selected' : null }));
+  const missedChk = h('input', { type: 'checkbox', checked: f.missed ? 'checked' : null, onchange: (ev) => { f.missed = ev.target.checked; S.adminCallsFilter = f; loadAdminCalls(); } });
+  const toolbar = h('div', { class: 'admin-toolbar' }, periodSeg, personaSel,
+    h('label', { class: 'admin-check' }, missedChk, document.createTextNode(' tylko nieodebrane')),
+    h('span', { class: 'grow' }),
+    h('button', { class: 'btn sm', type: 'button', text: 'Eksport CSV', onclick: () => exportAdminCalls('csv') }),
+    h('button', { class: 'btn sm', type: 'button', text: 'Eksport JSON', onclick: () => exportAdminCalls('json') }));
+  box.replaceChildren(h('h3', { text: 'Połączenia' }), toolbar);
+  if (!data.items.length) {
+    box.append(h('p', { class: 'muted', text: 'Brak połączeń dla wybranych filtrów.' }));
+    return;
+  }
+  const statusPl = { completed: 'odebrane', missed: 'nieodebrane', ringing: 'dzwoni', rejected: 'odrzucone', busy: 'zajęte', failed: 'nieudane' };
+  const table = h('table', { class: 'admin-table' },
+    h('thead', {}, h('tr', {},
+      h('th', { text: 'Czas' }), h('th', { text: 'Konto' }), h('th', { text: 'Kierunek' }), h('th', { text: 'Rozmówca' }), h('th', { text: 'Status' }), h('th', { text: 'Trwanie' }), h('th', { text: 'Przekierowanie' }))),
+    h('tbody', {}, data.items.map((c) => h('tr', {},
+      h('td', { text: fmtDate(c.created_at) + ', ' + fmtTime(c.created_at) }),
+      h('td', { text: c.public_id != null ? '#' + c.public_id : '—' }),
+      h('td', { text: c.direction === 'in' ? 'przychodzące' : 'wychodzące' }),
+      h('td', { text: c.persona === 'halo' ? 'HALO' : 'CORE' }),
+      h('td', { text: (statusPl[c.status] || c.status) + (c.kind === 'test' ? ' (testowe)' : '') }),
+      h('td', { text: c.duration_s != null ? fmtInt(c.duration_s) + ' s' : '—' }),
+      h('td', { text: c.transferred_to ? 'do ' + c.transferred_to.toUpperCase() : '—' })))));
+  box.append(h('div', { class: 'table-wrap' }, table), adminPager(data, async (p) => { S.adminCallsPage = p; renderAdminCalls(await fetchAdminCallsPage(p)); }));
+}
+async function exportAdminCalls(format) {
+  try {
+    const all = [];
+    let page = 1;
+    let total = Infinity;
+    while (all.length < total && page <= 20) {
+      const data = await api(adminCallsQuery(page));
+      total = data.total;
+      all.push(...data.items);
+      page++;
+    }
+    if (format === 'json') {
+      downloadAdminFile('polaczenia-core.json', JSON.stringify(all, null, 2), 'application/json');
+    } else {
+      const rows = [['czas', 'konto', 'kierunek', 'rozmowca', 'status', 'trwanie_s', 'przekierowanie']];
+      for (const c of all) rows.push([c.created_at, c.public_id ?? '', c.direction, c.persona, c.status, c.duration_s ?? '', c.transferred_to ?? '']);
+      downloadAdminFile('polaczenia-core.csv', rows.map((r) => r.map((v) => '"' + String(v).replaceAll('"', '""') + '"').join(';')).join('\n'), 'text/csv');
+    }
+  } catch (e) { /* eksport jest dodatkiem — błąd nie wywraca panelu */ }
+}
+
+/* ---------- Zużycie API ---------- */
+async function loadAdminUsage(quiet) {
+  if (!quiet) adminLoading($('adminUsageBox'), 'Zużycie API');
+  try {
+    const [report, quota] = await Promise.all([
+      api('/v1/admin/api-usage'),
+      api('/v1/admin/free-quota').catch(() => null),
+    ]);
+    S.adminUsage = report;
+    S.adminFreeQuota = quota;
+    renderAdminUsage();
+    renderAdminUsagePhones(report);
+    renderAdminBudget(quota);
+    markAdminUpdated();
+  } catch (e) {
+    if (!quiet) adminCardError($('adminUsageBox'), 'Zużycie API', e);
+  }
+}
+function renderAdminUsage() {
+  const report = S.adminUsage;
+  if (!report) return;
+  const box = $('adminUsageBox');
+  const period = S.adminUsagePeriod || 'today';
+  const periodLabel = { today: 'dziś', days7: 'ostatnie 7 dni', days30: 'ostatnie 30 dni' }[period];
+  const seg = h('div', { class: 'seg', role: 'group', 'aria-label': 'Okres zużycia API' },
+    h('button', { class: 'seg-btn' + (period === 'today' ? ' on' : ''), type: 'button', text: 'Dziś', onclick: () => { S.adminUsagePeriod = 'today'; renderAdminUsage(); } }),
+    h('button', { class: 'seg-btn' + (period === 'days7' ? ' on' : ''), type: 'button', text: '7 dni', onclick: () => { S.adminUsagePeriod = 'days7'; renderAdminUsage(); } }),
+    h('button', { class: 'seg-btn' + (period === 'days30' ? ' on' : ''), type: 'button', text: '30 dni', onclick: () => { S.adminUsagePeriod = 'days30'; renderAdminUsage(); } }));
+  const toolbar = h('div', { class: 'admin-toolbar' }, seg, h('span', { class: 'grow' }),
+    h('button', { class: 'btn sm', type: 'button', text: 'Eksport CSV', onclick: () => exportAdminUsage('csv') }),
+    h('button', { class: 'btn sm', type: 'button', text: 'Eksport JSON', onclick: () => exportAdminUsage('json') }));
+  box.replaceChildren(h('h3', { text: 'Zużycie API' }), toolbar,
+    h('p', { class: 'small muted', text: 'Razem ' + periodLabel + ': ' + fmtInt(report.totals[period].calls) + ' wywołań · ' + fmtInt(report.totals[period].tokens_in) + ' tokenów wejścia · błędy: ' + fmtInt(report.totals[period].errors) + ' · odmowy 429: ' + fmtInt(report.totals[period].rate_limited) + (report.last_rate_limited_at ? ' (ostatnia odmowa: ' + fmtDate(report.last_rate_limited_at) + ', ' + fmtTime(report.last_rate_limited_at) + ')' : '') }));
+  if (!report.models_since) {
+    box.append(h('p', { class: 'small muted', text: 'Rozbicie na modele działa od wersji 0.71.0 — dla wcześniejszego okresu danych per model nie ma i panel ich nie wymyśla.' }));
+  }
+  for (const p of report.providers) {
+    const per = p.periods[period];
+    const pct = p.periods.today.percent_of_daily_limit;
+    const card = h('div', { class: 'usage-provider' },
+      h('div', { class: 'usage-head' },
+        h('span', { class: 'usage-name', text: p.provider }),
+        h('span', { class: 'small muted', text: 'dzisiaj: ' + pct + '% dziennego limitu' })),
+      h('div', { class: 'usage-bar', role: 'img', 'aria-label': 'Zużycie dziennego limitu ' + p.provider + ': ' + pct + '%' },
+        h('span', { class: 'usage-fill' + (pct >= 90 ? ' hot' : pct >= 60 ? ' warm' : ''), style: 'width:' + Math.min(100, pct) + '%' })),
+      h('div', { class: 'usage-stats small' },
+        h('span', { text: periodLabel + ': ' + fmtInt(per.calls) + ' wywołań' }),
+        h('span', { text: 'tokeny wejścia: ' + fmtInt(per.tokens_in) }),
+        h('span', { text: 'limit dzienny: ' + fmtInt(p.daily_limit_requests) + ' (' + (p.daily_limit_basis === 'rpd_cap' ? 'kapa dostawcy' : 'sufit strażnika') + ')' }),
+        h('span', { text: 'błędy: ' + fmtInt(p.errors[period]) + ' · 429: ' + fmtInt(p.rate_limited[period]) })));
+    if (p.blocked_until && new Date(p.blocked_until) > new Date()) {
+      card.append(h('p', { class: 'small usage-blocked', text: 'Dostawca wstrzymany przez strażnika do ' + fmtDate(p.blocked_until) + ', ' + fmtTime(p.blocked_until) + (p.block_reason ? ' — powód: ' + p.block_reason : '') }));
+    }
+    if (p.models_available && p.models.length) {
+      const modelsDiv = h('div', { class: 'usage-models', hidden: 'hidden' });
+      for (const m of p.models) {
+        const mp = m.periods[period];
+        modelsDiv.append(h('div', { class: 'usage-model' },
+          h('span', { class: 'grow', text: m.model }),
+          h('span', { class: 'small', text: fmtInt(mp.calls) + ' wyw. · wej. ' + fmtInt(mp.tokens_in) + ' · wyj. ' + fmtInt(mp.tokens_out) + ' · błędy ' + fmtInt(mp.errors) + ' · 429 ' + fmtInt(mp.rate_limited) })));
+      }
+      const toggle = h('button', { class: 'btn sm ghost', type: 'button', text: 'Modele (' + p.models.length + ')', onclick: () => { modelsDiv.hidden = !modelsDiv.hidden; toggle.textContent = (modelsDiv.hidden ? 'Modele (' : 'Ukryj modele (') + p.models.length + ')'; } });
+      card.append(toggle, modelsDiv);
+    } else {
+      card.append(h('p', { class: 'small muted', text: 'Brak danych per model dla tego dostawcy w tym okresie.' }));
+    }
+    box.append(card);
+  }
+}
+function renderAdminUsagePhones(report) {
+  const box = $('adminUsagePhonesBox');
+  const ph = report.phones;
+  const sms = report.sms;
+  box.replaceChildren(h('h3', { text: 'Numery i rozmowy' }),
+    h('dl', { class: 'kv' },
+      h('dt', { text: 'Konta z własnym numerem' }), h('dd', { text: fmtInt(ph.accounts_with_number) }),
+      h('dt', { text: 'Osiągalne' }), h('dd', { text: fmtInt(ph.reachable) }),
+      h('dt', { text: 'Zgłoszone (czekają na test)' }), h('dd', { text: fmtInt(ph.declared) }),
+      h('dt', { text: 'Rozmowy dziś' }), h('dd', { text: fmtInt(ph.calls_today) + ' · ' + fmtInt(Math.round(ph.voice_seconds_today / 60)) + ' min głosu' }),
+      h('dt', { text: 'Kody SMS (okno 24 h)' }), h('dd', { text: fmtInt(sms.sent_last_24h) + ' / ' + fmtInt(sms.limit_per_day) + (sms.configured ? '' : ' · wysyłka SMS jeszcze nieskonfigurowana') })));
+}
+function renderAdminBudget(quota) {
+  const box = $('adminBudgetBox');
+  if (!quota || !quota.daily_budget) {
+    box.replaceChildren(h('h3', { text: 'Budżet darmowych limitów' }), h('p', { class: 'muted', text: 'Brak danych budżetu.' }));
+    return;
+  }
+  const b = quota.daily_budget;
+  const deg = quota.degradation || {};
+  box.replaceChildren(h('h3', { text: 'Budżet darmowych limitów' }),
+    h('dl', { class: 'kv' },
+      h('dt', { text: 'Dzień' }), h('dd', { text: String(b.day || '—') }),
+      h('dt', { text: 'Sufit dnia (scenariusz środkowy)' }), h('dd', { text: b.cap_pln_mid != null ? String(b.cap_pln_mid) + ' zł' : '—' }),
+      h('dt', { text: 'Prognoza kosztu dziś' }), h('dd', { text: b.projected_pln && b.projected_pln.mid != null ? String(b.projected_pln.mid) + ' zł' : '—' }),
+      h('dt', { text: 'Oszczędzanie limitów' }), h('dd', { text: deg.ceiling_active ? 'aktywne — użyto ' + (deg.percent_used ?? '—') + '% sufitu' : 'nieaktywne' })),
+    h('p', { class: 'small muted', text: 'CORE pracuje wyłącznie na darmowych limitach dostawców; płatne wywołanie wymaga osobnej zgody właściciela. Liczby zużycia wyżej pochodzą z liczników wywołań, budżet jest tylko sufitem ochronnym.' }));
+}
+function exportAdminUsage(format) {
+  const report = S.adminUsage;
+  if (!report) return;
+  const period = S.adminUsagePeriod || 'today';
+  if (format === 'json') {
+    downloadAdminFile('zuzycie-api-' + period + '.json', JSON.stringify({ period, generated_at: report.generated_at, totals: report.totals[period], providers: report.providers }, null, 2), 'application/json');
+    return;
+  }
+  const rows = [['dostawca', 'model', 'okres', 'wywolania', 'tokeny_wejscia', 'tokeny_wyjscia', 'bledy', 'odmowy_429']];
+  for (const p of report.providers) {
+    rows.push([p.provider, '', period, p.periods[period].calls, p.periods[period].tokens_in, '', p.errors[period], p.rate_limited[period]]);
+    for (const m of p.models) {
+      const mp = m.periods[period];
+      rows.push([p.provider, m.model, period, mp.calls, mp.tokens_in, mp.tokens_out, mp.errors, mp.rate_limited]);
+    }
+  }
+  downloadAdminFile('zuzycie-api-' + period + '.csv', rows.map((r) => r.map((v) => '"' + String(v).replaceAll('"', '""') + '"').join(';')).join('\n'), 'text/csv');
+}
+
+/* ---------- System ---------- */
+async function loadAdminSystem() {
   adminLoading($('adminStatusBox'), 'Status CORE');
   adminLoading($('telephonyBox'), 'Telefonia');
-  adminLoading($('numbersBox'), 'Numery z puli');
-  adminLoading($('adminZadarmaBox'), 'Zadarma — poświadczenia');
   adminLoading($('adminGuardiansBox'), 'Strażnicy');
-  adminLoading($('adminQuotaBox'), 'Darmowa pula dostawców');
+  adminLoading($('adminStrategiesBox'), 'Strategie');
   adminLoading($('adminPromptsBox'), 'Prompty systemowe');
-  // Status CORE
   try {
     const st = await api('/v1/core/status');
     const prov = (st.providers || []).map((p) => (p.name || p.provider || 'dostawca') + (p.skipped ? ' (pominięty: ' + (p.degradation || 'degradacja') + ')' : '')).join(' · ');
@@ -1484,39 +1873,21 @@ async function refreshAdmin() {
         h('dt', { text: 'Tryb mózgu' }), h('dd', { text: String((st.failsafe && st.failsafe.brain_mode) || '—') }),
         h('dt', { text: 'Silnik sesji' }), h('dd', { text: String(st.session_engine || '—') }),
         h('dt', { text: 'Minuty' }), h('dd', { text: st.balance ? String(st.balance.minutes_remaining ?? '—') : '—' }),
-        h('dt', { text: 'Dostawcy czatu' }), h('dd', { text: prov || '—' }),
-      ));
+        h('dt', { text: 'Dostawcy czatu' }), h('dd', { text: prov || '—' })));
   } catch (e) { adminCardError($('adminStatusBox'), 'Status CORE', e); }
-  // Telefonia
+  // Telefonia w nowym modelu: rejestr własnych numerów
+  // użytkowników (jak WhatsApp) + centrala na serwerze dla
+  // połączeń od osób bez aplikacji. Bez żargonu dostawców.
   try {
-    const t = await api('/v1/core/telephony');
-    $('telephonyBox').replaceChildren(h('h3', { text: 'Telefonia' }), kvFromObject(t, 8));
+    if (!S.adminUsage) await loadAdminUsage(true);
+    const ph = S.adminUsage.phones;
+    $('telephonyBox').replaceChildren(h('h3', { text: 'Telefonia' }),
+      h('p', { class: 'small muted', text: 'Każdy użytkownik podaje własny numer przy rejestracji i rozmawia z CORE w aplikacji; w trakcie rozmowy CORE przekierowuje do HALO bez rozłączania. Połączenia od osób bez aplikacji przyjmuje centrala na serwerze AXUI: HALO odbiera jako sekretarka właściwego użytkownika, gdy ten przekieruje nieodebrane połączenie na numer bramki.' }),
+      h('dl', { class: 'kv' },
+        h('dt', { text: 'Konta z numerem' }), h('dd', { text: fmtInt(ph.accounts_with_number) }),
+        h('dt', { text: 'Osiągalne' }), h('dd', { text: fmtInt(ph.reachable) }),
+        h('dt', { text: 'Rozmowy dziś' }), h('dd', { text: fmtInt(ph.calls_today) })));
   } catch (e) { adminCardError($('telephonyBox'), 'Telefonia', e); }
-  // Numery
-  try {
-    const n = await api('/v1/core/numbers');
-    const box = $('numbersBox');
-    box.replaceChildren(h('h3', { text: 'Numery z puli' }));
-    const items = n.items || n.numbers || [];
-    if (Array.isArray(items) && items.length) {
-      const list = h('div', { class: 'list' });
-      for (const it of items.slice(0, 20)) {
-        list.append(h('div', { class: 'item' },
-          h('div', { class: 'grow', text: String(it.number || it.id || 'numer') }),
-          h('span', { class: 'tag', text: String(it.status || '') })));
-      }
-      box.append(list);
-    } else {
-      box.append(h('p', { class: 'muted', text: 'Brak numerów w puli. Zamówienia z rejestracji trafiają do Potwierdzeń.' }));
-    }
-  } catch (e) { adminCardError($('numbersBox'), 'Numery z puli', e); }
-  // Poświadczenia Zadarma (tylko status — wartości nigdy na ekran)
-  try {
-    const z = await api('/v1/admin/credentials/zadarma');
-    $('adminZadarmaBox').replaceChildren(h('h3', { text: 'Zadarma — poświadczenia' }), kvFromObject(z, 6),
-      h('p', { class: 'small muted', text: 'Wartości kluczy nie są pokazywane. Zmiana poświadczeń: rozmowa z CORE albo API maszynowe.' }));
-  } catch (e) { adminCardError($('adminZadarmaBox'), 'Zadarma — poświadczenia', e); }
-  // Strażnicy
   try {
     const g = await api('/v1/admin/guardians');
     const box = $('adminGuardiansBox');
@@ -1532,13 +1903,24 @@ async function refreshAdmin() {
       box.append(list);
     } else box.append(h('p', { class: 'muted', text: 'Brak strażników do pokazania.' }));
   } catch (e) { adminCardError($('adminGuardiansBox'), 'Strażnicy', e); }
-  // Wolna pula dostawców
   try {
-    const q = await api('/v1/admin/free-quota');
-    $('adminQuotaBox').replaceChildren(h('h3', { text: 'Darmowa pula dostawców' }), kvFromObject(q, 8),
-      h('p', { class: 'small muted', text: 'CORE pracuje wyłącznie na darmowych limitach dostawców; płatne wywołanie wymaga osobnej zgody właściciela.' }));
-  } catch (e) { adminCardError($('adminQuotaBox'), 'Darmowa pula dostawców', e); }
-  // Prompty
+    const s = await api('/v1/admin/strategies');
+    const box = $('adminStrategiesBox');
+    box.replaceChildren(h('h3', { text: 'Strategie' }));
+    const variants = s.variants || [];
+    if (variants.length) {
+      const list = h('div', { class: 'list' });
+      for (const v of variants.slice(0, 20)) {
+        list.append(h('div', { class: 'item' },
+          h('div', { class: 'grow' },
+            h('div', { text: String(v.task_type || 'zadanie') + ' · ' + String(v.variant || '') }),
+            h('div', { class: 'small muted', text: 'przebiegi: ' + fmtInt(v.runs || 0) + (v.success_rate != null ? ' · skuteczność: ' + Math.round(v.success_rate * 100) + '%' : '') })),
+          h('span', { class: 'tag', text: String(v.status || '') })));
+      }
+      box.append(list);
+    } else box.append(h('p', { class: 'muted', text: 'Brak wariantów strategii. Strategie rodzą się z rozmów z CORE.' }));
+    box.append(h('p', { class: 'small muted', text: 'Promocja wariantów odbywa się rozmową z CORE — ten panel jest podglądem.' }));
+  } catch (e) { adminCardError($('adminStrategiesBox'), 'Strategie', e); }
   try {
     const p = await api('/v1/admin/prompts');
     const box = $('adminPromptsBox');

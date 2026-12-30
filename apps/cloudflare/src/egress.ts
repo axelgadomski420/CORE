@@ -5,6 +5,7 @@ import { resolveZadarmaCredentials } from './vault.js';;
 import { assertPublicUrl, ChatProviderError, ProviderError, type Env } from './providers.js';
 import { breakerFailure, breakerGate, breakerSuccess, failsafeEnabled } from './failsafe.js';
 import { checkFreeQuota, recordFreeQuotaUsage } from './free-quota.js';
+import { recordProviderModelUsage } from './api-usage.js';
 
 export { ChatProviderError };
 
@@ -1320,6 +1321,18 @@ export async function callChatCompletion(
       latencyMs: Date.now() - started,
     });
     if (!res.ok) {
+      // 0.71.0: licznik per model (panel admina) — błąd HTTP
+      // dostawcy zapisuje się jako błąd, a 429 dostawcy osobno
+      // jako rate_limited z czasem wystąpienia. Blokady własnego
+      // strażnika (quota_*) NIE są błędami dostawcy i tu nie
+      // trafiają — odchodzą wcześniej ścieżką fail().
+      if (quotaApplies) {
+        await recordProviderModelUsage(env.DB, {
+          provider: request.providerId,
+          model: request.modelId,
+          outcome: res.status === 429 ? 'rate_limited' : 'error',
+        }).catch(() => undefined);
+      }
       // NAPRAWA 0.38.0 (pomiar 0.37.0-ekonomia): KAŻDY błąd HTTP
       // dostawcy — także 402 płatniczy i inne 4xx — jest
       // failover=true. Wcześniej failover obejmował tylko 429/5xx,
@@ -1342,6 +1355,9 @@ export async function callChatCompletion(
     try {
       json = JSON.parse(text) as typeof json;
     } catch {
+      if (quotaApplies) {
+        await recordProviderModelUsage(env.DB, { provider: request.providerId, model: request.modelId, outcome: 'error' }).catch(() => undefined);
+      }
       throw new ChatProviderError('bad_json', `${request.providerId} response is not JSON`, res.status, true);
     }
     const outText = json.choices?.[0]?.message?.content ?? '';
@@ -1350,6 +1366,16 @@ export async function callChatCompletion(
     // a counter write failure must not fail a served answer.
     if (quotaApplies) {
       await recordFreeQuotaUsage(env.DB, request.providerId, json.usage?.prompt_tokens ?? 0, new Date(), request.modelId).catch(() => undefined);
+      // 0.71.0: ten sam fakt do licznika per model (panel
+      // admina) — z tokenami wyjścia, których licznik strażnika
+      // nie zbiera.
+      await recordProviderModelUsage(env.DB, {
+        provider: request.providerId,
+        model: request.modelId,
+        tokensIn: json.usage?.prompt_tokens ?? 0,
+        tokensOut: json.usage?.completion_tokens ?? 0,
+        outcome: 'ok',
+      }).catch(() => undefined);
     }
     // CF-12: normalize the providers' tool-call shapes into one.
     const toolCalls: ChatToolCall[] = [];
@@ -1369,6 +1395,11 @@ export async function callChatCompletion(
     };
   } catch (e) {
     if (e instanceof ChatProviderError) throw e; // settled above where applicable
+    // 0.71.0: timeout / błąd sieci to błąd dostawcy w liczniku
+    // per model (bez statusu HTTP — nie jest to 429).
+    if (quotaApplies) {
+      await recordProviderModelUsage(env.DB, { provider: request.providerId, model: request.modelId, outcome: 'error' }).catch(() => undefined);
+    }
     const isTimeout = e instanceof Error && (e.name === 'TimeoutError' || e.name === 'AbortError');
     const code = isTimeout ? 'timeout' : e instanceof ProviderError ? e.code : 'network_error';
     await settleEgress(env, handle, 'failed', { errorCode: code, latencyMs: Date.now() - started });

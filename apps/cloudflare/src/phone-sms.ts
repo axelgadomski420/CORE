@@ -89,6 +89,16 @@ async function countAttempts(db: D1Database, where: string, params: unknown[], s
   return row?.n ?? 0;
 }
 
+/** Zużycie puli SMS dla panelu admina (0.71.0): ile rozpoczęć
+ * wysyłki kodów poszło w ruchomym oknie doby — to samo okno
+ * i ten sam licznik, którymi bramka beginSmsSend egzekwuje
+ * limit globalny. Limit zwracany obok, żeby panel nie zgadywał. */
+export async function smsUsage(db: D1Database): Promise<{ sent_last_24h: number; limit_per_day: number }> {
+  const dayAgo = new Date(Date.now() - 24 * 3600_000).toISOString();
+  const sent = await countAttempts(db, "kind = 'send'", [], dayAgo).catch(() => 0);
+  return { sent_last_24h: sent, limit_per_day: SMS_LIMITS.globalSendPerDay };
+}
+
 async function recordAttempt(db: D1Database, input: { phoneHash: string; ip: string | null; kind: 'send' | 'verify'; success: boolean }): Promise<void> {
   await db
     .prepare('INSERT INTO sms_attempts (id, phone_hash, ip, kind, success, created_at) VALUES (?, ?, ?, ?, ?, ?)')

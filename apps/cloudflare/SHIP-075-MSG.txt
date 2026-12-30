@@ -1,0 +1,103 @@
+CORE 0.71.0-panel-admin: prawdziwe zużycie API i Panel admina klasy mainstream (polecenia właściciela 2026-12-30 09:05, 09:06 i 09:09)
+
+Właściciel: „Chciałbym widzieć ile api zużywam i czego", potem:
+„Rozwiń ten panel do mainstreamu" i „funkcjonalność i wygląd
+mają dorównywać aplikacji Muse, a nawet ją przewyższać".
+Stara karta „Darmowa pula dostawców" pokazywała spłaszczony
+budżet (limity) przez kvFromObject z limitem 8 pól — czyli NIE
+to, ile API naprawdę zużyto. Ten przyrost stawia cały panel
+od nowa na prawdziwych licznikach.
+
+BACKEND — jedno źródło danych (src/api-usage.ts):
+- GET /v1/admin/api-usage: okresy dziś/7/30 z
+  provider_quota_windows (te same liczby, które widzi budżet);
+  per dostawca: wywołania, tokeny wejścia, procent dziennego
+  limitu dziś (sufit strażnika z providerDailyCeiling —
+  wyeksportowany z free-budget: kapa RPD albo sufit RPM×1440,
+  podstawa nazwana w odpowiedzi), blokady strażnika; błędy
+  i odmowy 429 z nowego licznika; linijka SMS Firebase
+  (wysłane w oknie 24 h / limit 10, ten sam licznik co bramka
+  beginSmsSend — nowy eksport smsUsage w phone-sms.ts) oraz
+  liczby rejestru numerów (konta z numerem, osiągalne,
+  zgłoszone, rozmowy dziś, sekundy głosu).
+- Migracja 0053 provider_model_usage_daily: licznik per
+  dostawca+model+dzień UTC (wywołania, tokeny wejścia/wyjścia,
+  błędy, 429 z czasem ostatniego wystąpienia). Zapis w bramce
+  wyjściowej callChatCompletion obok recordFreeQuotaUsage:
+  sukces z usage, błąd HTTP (429 osobno jako rate_limited),
+  timeout/sieć, nie-JSON. Blokady własnego strażnika NIE są
+  błędami dostawcy i do licznika nie trafiają. Panel uczciwie
+  raportuje models_since — przed 0.71.0 danych per model nie
+  ma i panel to mówi wprost. Numer 0053, bo 0052 jest
+  zarezerwowane przez niezastosowaną łatkę centrali SIP.
+- GET /v1/admin/overview: KPI przeglądu (konta: wszystkie /
+  nowe dziś / pełne vs darmowe; rozmowy dziś + nieodebrane +
+  sekundy głosu; API dziś + 429; integracje właściciela ze
+  statusem ostatniego wywołania; zaparkowane paczki deployów
+  CF-34; serie 14 dni: wywołania API dziennie + rejestracje
+  dziennie z tych samych liczników).
+- GET /v1/admin/users?q&page&page_size: tabela kont
+  z wyszukiwarką i paginacją SERWEROWĄ; numer maskowany do
+  ostatnich 3 cyfr; ostatnia aktywność z ecosystem_sessions.
+- GET /v1/admin/calls?period&period=7d&persona&missed&page:
+  historia połączeń z call_log z filtrami i paginacją.
+  Wszystkie cztery trasy: requireBrain core:read +
+  requireAdmin (klucz admina albo owner po step-upie), tylko
+  odczyt, zero nowych akcji destrukcyjnych, zero sekretów.
+
+NARZĘDZIA CZATU (panel + czat = jedno źródło danych):
+- core_admin_api_usage (period/provider/model) i
+  core_admin_today czytają DOKŁADNIE te same agregaty
+  z src/api-usage.ts. Oferta istnieje wyłącznie dla sesji
+  z odblokowanym panelem admina (hasAdminAccess — owner po
+  step-upie albo klucz ze scope admin; kontekst niesie
+  adminSession z tury sesji do buildCoreTools
+  i executeCoreToolCall); dla zwykłych kont narzędzia nie ma
+  w ofercie, a handler i tak odmawia bez warunku
+  (status admin_required). „Ile zużyłem Groq w tym tygodniu?"
+  dostaje liczbę z tego samego agregatu co panel — test
+  porównuje liczbę z narzędzia z endpointem panelu.
+
+PANEL (public/): sekcje/zakładki Przegląd / Użytkownicy /
+Połączenia / Zużycie API / System z płynnym przełączaniem bez
+przeładowania, szkieletami ładowania per sekcja i pustymi
+stanami po ludzku. Przegląd: 6 kart KPI z prawdziwych danych,
+wykres słupkowy 14 dni rysowany z endpointu (czysty DOM/CSS,
+bez bibliotek), zdrowie integracji, paczki deployów. Zużycie
+API: przełącznik okresu, pasek procentu limitu per dostawca,
+rozwijane modele, sekcja 429 z czasem ostatniej odmowy,
+blok SMS i numerów, blok budżetu/degradacji z free-quota
+(funkcja starej karty puli zachowana). Użytkownicy i
+Połączenia: tabele z paginacją serwerową, filtry połączeń
+(dziś/7 dni, persona, nieodebrane). System: Status CORE,
+Telefonia w NOWYM modelu (rejestr własnych numerów jak
+WhatsApp + centrala SIP — bez żargonu dostawców), Strażnicy,
+Strategie (nowa karta tylko-do-odczytu z istniejącego
+endpointu), Prompty. Karta „Zadarma — poświadczenia" USUNIĘTA
+(Zadarma wypadła z projektu decyzją właściciela 30.12;
+endpointy credentiali zostają w API) wraz z kartą „Numery
+z puli" (jej liczby żyją teraz w Zużyciu i Telefonii).
+Odświeżanie na żywo: Przegląd i Zużycie odświeżają się same
+co 60 s z widoczną godziną aktualizacji. Eksport bieżącego
+widoku zużycia i połączeń do CSV/JSON jednym przyciskiem.
+Styl: rytm i schludność klasy aplikacji Muse na zmiennych
+motywu CORE (indygo PRO), własne klasy maszynowni, stany
+hover/focus, kontrast na zmiennych ink, mobile: zakładki
+przewijane, tabele w kontenerze poziomym, KPI 2-kolumnowe.
+
+TESTY: nowy test/admin-panel.test.ts (8 testów, harness
+Miniflare): bramki 401/403/200 dla czterech endpointów
+(w tym fakt CF-30: konto wstępne dostaje 401 z requireBrain —
+403 dowodzi konto pełne bez admina), agregacje okresów
+i procenty (groq 100/43200 = 0,2%; gemini 250/1000 = 25%),
+akumulacja licznika per model i 429 z czasem, zapis egress
+(sukces z usage 11/7 tokenów + odmowa 429), maskowanie
+numeru •••002, paginacja i wyszukiwarka, filtry połączeń,
+przegląd z seriami i paczką pending, narzędzia czatu
+(oferta/odmowa/liczba zgodna z panelem). Pin powierzchni
+w worker.test.ts przepisany na nowy panel (sekcje, brak
+karty Zadarmy; endpoint credentiali nadal pokryty testem
+tras). Pełna suita i typecheck w raporcie shipa.
+
+WERSJA: APP_VERSION 0.71.0-panel-admin. Ship jednym procesem
+ship_core_cf.py (droga bez kart).

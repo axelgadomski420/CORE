@@ -104,14 +104,44 @@
     <section class="view" id="view-calls" aria-label="Połączenia AXUI"></section>
     <section class="view" id="view-profile" aria-label="Profil"></section>
     <section class="view" id="view-admin" aria-label="Panel admina">
-      <div class="cards">
-        <div class="card wide" id="adminStatusBox"></div>
-        <div class="card" id="telephonyBox"></div>
-        <div class="card" id="numbersBox"></div>
-        <div class="card" id="adminZadarmaBox"></div>
-        <div class="card" id="adminGuardiansBox"></div>
-        <div class="card" id="adminQuotaBox"></div>
-        <div class="card wide" id="adminPromptsBox"></div>
+      <div class="card wide" id="adminLockBox"></div>
+      <div id="adminShell" hidden>
+        <div class="admin-head">
+          <h2 class="admin-title">Maszynownia CORE</h2>
+          <p class="small muted" id="adminUpdatedAt" role="status"></p>
+        </div>
+        <nav class="admin-tabs" aria-label="Sekcje panelu admina">
+          <button class="admin-tab is-active" type="button" data-admin-tab="overview">Przegląd</button>
+          <button class="admin-tab" type="button" data-admin-tab="users">Użytkownicy</button>
+          <button class="admin-tab" type="button" data-admin-tab="calls">Połączenia</button>
+          <button class="admin-tab" type="button" data-admin-tab="usage">Zużycie API</button>
+          <button class="admin-tab" type="button" data-admin-tab="system">System</button>
+        </nav>
+        <div class="admin-section" id="adminSection-overview">
+          <div class="kpi-grid" id="adminKpiBox"></div>
+          <div class="card wide" id="adminChartBox"></div>
+          <div class="card wide" id="adminHealthBox"></div>
+        </div>
+        <div class="admin-section" id="adminSection-users" hidden>
+          <div class="card wide" id="adminUsersBox"></div>
+        </div>
+        <div class="admin-section" id="adminSection-calls" hidden>
+          <div class="card wide" id="adminCallsBox"></div>
+        </div>
+        <div class="admin-section" id="adminSection-usage" hidden>
+          <div class="card wide" id="adminUsageBox"></div>
+          <div class="card wide" id="adminUsagePhonesBox"></div>
+          <div class="card wide" id="adminBudgetBox"></div>
+        </div>
+        <div class="admin-section" id="adminSection-system" hidden>
+          <div class="cards">
+            <div class="card wide" id="adminStatusBox"></div>
+            <div class="card" id="telephonyBox"></div>
+            <div class="card" id="adminGuardiansBox"></div>
+            <div class="card" id="adminStrategiesBox"></div>
+            <div class="card wide" id="adminPromptsBox"></div>
+          </div>
+        </div>
       </div>
     </section>
     <section class="view" id="view-help" aria-label="Pomoc"></section>

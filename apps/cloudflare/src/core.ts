@@ -12,6 +12,8 @@ import { BUILTIN_TOOL_DEFINITIONS, dispatchToolCall, listTools, resolveTool, syn
 import { CLOUDFLARE_WORKER_DEPLOY_TOOL, CLOUDFLARE_WORKERS_LIST_TOOL, getCloudflareDeployState, isDeployPlaneOwner, requestCloudflareWorkerDeploy } from './cloudflare-deploy.js';
 import { PHONE_TOOL_NAMES, loadAccountByOrganization, toolCallMe, toolHaloCallMe, toolPhoneStatus, toolTransferToHalo } from './phonebook.js';
 import { recordCapabilityGap, shapeFromArgs } from './capability-gaps.js';
+import { hasAdminAccess } from './stripe.js';
+import { adminOverview, apiUsageReport } from './api-usage.js';
 import type { BrainApplicationRow } from './people.js';
 
 /**
@@ -1066,7 +1068,18 @@ export const CORE_INTERNAL_TOOL_STATUS = 'core_account_status';
  * (its own + '*'), plus the internal status tool. Unconfigured or
  * disabled integrations are never offered — the model cannot ask
  * for what cannot run. */
-export async function buildCoreTools(db: D1Database, organizationId: string, applicationId: string, adminEmail?: string): Promise<ChatToolDef[]> {
+/** 0.71.0: narzędzia administracyjne panelu (zużycie API
+ * i dzisiejszy obraz ekosystemu). Jedno źródło danych z panelem
+ * admina: src/api-usage.ts. Oferta istnieje WYŁĄCZNIE dla sesji
+ * z odblokowanym panelem admina (hasAdminAccess: klucz ze scope
+ * admin ALBO sesja ownera po step-upie) — dla zwykłych kont
+ * narzędzia nie ma w ofercie, a handler w executeCoreToolCall
+ * i tak odmawia bez tego samego warunku (obrona w głąb). */
+export const CORE_ADMIN_API_USAGE_TOOL = 'core_admin_api_usage';
+export const CORE_ADMIN_TODAY_TOOL = 'core_admin_today';
+export const ADMIN_TOOL_NAMES = [CORE_ADMIN_API_USAGE_TOOL, CORE_ADMIN_TODAY_TOOL] as const;
+
+export async function buildCoreTools(db: D1Database, organizationId: string, applicationId: string, adminEmail?: string, adminSession?: { isAdmin: boolean }): Promise<ChatToolDef[]> {
   const { results } = await db
     .prepare("SELECT * FROM core_integrations WHERE organization_id = ? AND status = 'active' ORDER BY tool_name ASC")
     .bind(organizationId)
@@ -1140,6 +1153,16 @@ export async function buildCoreTools(db: D1Database, organizationId: string, app
       tools.push({ name: def.name, description: def.description, parameters: def.inputSchema });
     }
   }
+  // 0.71.0: narzędzia administracyjne — tylko sesja
+  // z odblokowanym panelem admina (patrz ADMIN_TOOL_NAMES).
+  if (adminSession?.isAdmin) {
+    for (const def of BUILTIN_TOOL_DEFINITIONS) {
+      if (!(ADMIN_TOOL_NAMES as readonly string[]).includes(def.name)) continue;
+      if (seen.has(def.name)) continue;
+      seen.add(def.name);
+      tools.push({ name: def.name, description: def.description, parameters: def.inputSchema });
+    }
+  }
   tools.push({
     name: CORE_INTERNAL_TOOL_STATUS,
     description: 'Read-only: the CORE account status for this organization (active agents, minute pools per call type, add-on packs). No parameters.',
@@ -1178,6 +1201,11 @@ export async function executeCoreToolCall(
      * traktuje ją jako niosącą wyłącznie 'core:write'
      * (patrz dispatchToolCall w src/tool-registry.ts). */
     scopes?: string[];
+    /** 0.71.0: czy wywołująca sesja ma odblokowany panel
+     * admina (hasAdminAccess). Bramka narzędzi administracyjnych
+     * — handler odmawia bez niej, nawet gdyby narzędzie jakimś
+     * cudem trafiło do oferty. */
+    adminSession?: { isAdmin: boolean };
   },
 ): Promise<{ content: string; status: string; fillerPhrase: string | null }> {
   const db = env.DB;
@@ -1267,6 +1295,73 @@ export async function executeCoreToolCall(
         }
         if (name === 'core_transfer_to_halo') {
           return toolTransferToHalo(env, { organizationId: input.organizationId, args });
+        }
+        if (name === CORE_ADMIN_API_USAGE_TOOL || name === CORE_ADMIN_TODAY_TOOL) {
+          if (!input.adminSession?.isAdmin) {
+            return {
+              content: JSON.stringify({
+                tool: name,
+                error: 'admin_required',
+                message: 'To narzędzie działa tylko dla właściciela po odblokowaniu Panelu admina hasłem (step-up). Powiedz użytkownikowi, że dane zużycia API pokaże Panel admina po odblokowaniu — nie zgaduj żadnych liczb.',
+              }),
+              status: 'admin_required',
+            };
+          }
+          if (name === CORE_ADMIN_TODAY_TOOL) {
+            const overview = await adminOverview(db, env, input.organizationId);
+            return {
+              content: JSON.stringify({
+                tool: CORE_ADMIN_TODAY_TOOL,
+                generated_at: overview.generated_at,
+                accounts: overview.accounts,
+                calls: overview.calls,
+                api: overview.api,
+                deploy_packages_pending: overview.deploy_packages_pending,
+              }),
+              status: 'completed',
+            };
+          }
+          const report = await apiUsageReport(db, env);
+          const period = args['period'] === 'days7' || args['period'] === 'days30' ? args['period'] : 'today';
+          const providerFilter = typeof args['provider'] === 'string' ? args['provider'].toLowerCase() : null;
+          const modelFilter = typeof args['model'] === 'string' ? args['model'] : null;
+          const providers = report.providers
+            .filter((p) => !providerFilter || p.provider === providerFilter)
+            .map((p) => ({
+              provider: p.provider,
+              calls: p.periods[period].calls,
+              tokens_in: p.periods[period].tokens_in,
+              percent_of_daily_limit_today: p.periods.today.percent_of_daily_limit,
+              daily_limit_requests: p.daily_limit_requests,
+              daily_limit_basis: p.daily_limit_basis,
+              errors: p.errors[period],
+              rate_limited: p.rate_limited[period],
+              last_rate_limited_at: p.last_rate_limited_at,
+              blocked_until: p.blocked_until,
+              models_available: p.models_available,
+              models: p.models
+                .filter((m) => !modelFilter || m.model === modelFilter)
+                .map((m) => ({
+                  model: m.model,
+                  calls: m.periods[period].calls,
+                  tokens_in: m.periods[period].tokens_in,
+                  tokens_out: m.periods[period].tokens_out,
+                  errors: m.periods[period].errors,
+                  rate_limited: m.periods[period].rate_limited,
+                })),
+            }));
+          return {
+            content: JSON.stringify({
+              tool: CORE_ADMIN_API_USAGE_TOOL,
+              period,
+              models_since: report.models_since,
+              totals: report.totals[period],
+              providers,
+              sms: report.sms,
+              phones: report.phones,
+            }),
+            status: 'completed',
+          };
         }
         return { content: `Tool '${name}' is an internal tool with no handler in this build; it was not executed.`, status: 'not_registered' };
       },
@@ -1627,7 +1722,11 @@ export async function runCoreTurnD1(
   // CF-12: offer the organization's tools to the model (unless the
   // caller already drove an explicit tool call this turn — the
   // CF-11 path — in which case the turn stays explicit).
-  const tools = input.toolCall ? [] : await buildCoreTools(db, session.organization_id, input.app.id, env.ADMIN_EMAIL);
+  // 0.71.0: kontekst admina tury — narzędzia administracyjne
+  // panelu istnieją w ofercie tylko dla sesji z odblokowanym
+  // panelem (owner po step-upie albo klucz ze scope admin).
+  const adminSession = { isAdmin: hasAdminAccess(env, input.key) };
+  const tools = input.toolCall ? [] : await buildCoreTools(db, session.organization_id, input.app.id, env.ADMIN_EMAIL, adminSession);
   const result = await runChatTurn(env, {
     organizationId: session.organization_id,
     sessionId: session.id,
@@ -1646,6 +1745,7 @@ export async function runCoreTurnD1(
               sessionId: session.id,
               call,
               scopes: input.key.scopes,
+              adminSession,
             }),
         }
       : {}),
