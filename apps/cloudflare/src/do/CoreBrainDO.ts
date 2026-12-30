@@ -16,11 +16,14 @@ import {
   requireMinutes,
   requireTurnMinutes,
   resolveCallType,
+  safeParseAttachments,
   toolCallDto,
   type CoreCallType,
 } from '../core.js';
-import type { ChatToolCall } from '../egress.js';
-import { buildCoreSystemPrompt, runChatTurn } from '../core-models.js';
+import type { ChatMessage, ChatToolCall } from '../egress.js';
+import { buildCoreSystemPrompt, runChatTurn, VISION_MODELS, VISION_PROVIDERS } from '../core-models.js';
+import { contentCarriesAttachmentText, prepareAttachments, type PreparedAttachments } from '../attachments.js';
+import { HttpError } from '../auth.js';
 import { chatTurnTailFacts, schedulePredictionTail } from '../scenarios.js';
 import { assembleContextPack } from '../context.js';
 import { assertTestQueryBudget } from '../testplan.js';
@@ -86,9 +89,18 @@ export class CoreBrainDO extends DurableObject<Env> {
            content TEXT NOT NULL,
            provider TEXT,
            model TEXT,
+           attachments_json TEXT,
            created_at TEXT NOT NULL
          );`,
       );
+      // 0.72.0: obiekty sprzed przyrostu mają turns bez kolumny
+      // załączników — dokładamy ją migracją w miejscu; druga
+      // próba (kolumna już jest) pada i jest ignorowana.
+      try {
+        this.ctx.storage.sql.exec('ALTER TABLE turns ADD COLUMN attachments_json TEXT');
+      } catch {
+        /* kolumna już istnieje */
+      }
     });
   }
 
@@ -175,16 +187,76 @@ export class CoreBrainDO extends DurableObject<Env> {
   }
 
   private async handleTurn(req: Request): Promise<Response> {
-    const got = this.requireSession();
-    if ('error' in got) return got.error;
-    const meta = got.meta;
     const body = (await req.json().catch(() => null)) as Record<string, unknown> | null;
+    // 0.72.0: tura strumieniowa (SSE) — ta sama logika tury
+    // (runTurn niżej), inny transport odpowiedzi: fragmenty
+    // tekstu płyną zdarzeniami delta, domknięcie zdarzeniem
+    // done o DOKŁADNIE tym samym kształcie co odpowiedź
+    // klasyczna, a odrzucenie zdarzeniem error.
+    if (body?.['stream'] === true) return this.handleTurnStream(body);
+    const r = await this.runTurn(body, undefined);
+    return json(r.payload, r.httpStatus);
+  }
+
+  private handleTurnStream(body: Record<string, unknown>): Response {
+    const { readable, writable } = new TransformStream<Uint8Array, Uint8Array>();
+    const writer = writable.getWriter();
+    const enc = new TextEncoder();
+    const send = async (event: string, data: unknown): Promise<void> => {
+      try {
+        await writer.write(enc.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`));
+      } catch {
+        /* klient zamknął strumień — tura kończy się w tle (waitUntil) i zapisuje jak klasyczna */
+      }
+    };
+    const work = (async () => {
+      try {
+        const r = await this.runTurn(body, {
+          onTextDelta: (d) => send('delta', { text: d }),
+          onStreamReset: () => send('reset', {}),
+        });
+        if ((r.payload as { error?: unknown })['error'] !== undefined) await send('error', r.payload);
+        else await send('done', r.payload);
+      } catch (e) {
+        // HttpError niesie własny kod i ludzki komunikat (m.in.
+        // odrzucenia załączników z src/attachments.ts) — strumień
+        // pokazuje go wprost; pozostałe wyjątki degradują do
+        // stałej koperty jak w fetch().
+        if (e instanceof HttpError) {
+          await send('error', { error: { code: e.code, message: e.message } });
+        } else {
+          console.error('core_brain_do_stream_error', e instanceof Error ? e.message : String(e));
+          await send('error', { error: { code: 'internal_error', message: 'Internal error' } });
+        }
+      } finally {
+        try {
+          await writer.close();
+        } catch {
+          /* strumień już zamknięty */
+        }
+      }
+    })();
+    this.ctx.waitUntil(work);
+    return new Response(readable, {
+      status: 200,
+      headers: { 'content-type': 'text/event-stream; charset=utf-8', 'cache-control': 'no-cache', connection: 'keep-alive' },
+    });
+  }
+
+  private async runTurn(
+    body: Record<string, unknown> | null,
+    emit: { onTextDelta: (delta: string) => void | Promise<void>; onStreamReset: () => void | Promise<void> } | undefined,
+  ): Promise<{ httpStatus: number; payload: Record<string, unknown> }> {
+    const meta = this.getMeta();
+    if (!meta) return { httpStatus: 409, payload: { error: { code: 'session_not_initialized', message: 'Call /init first' } } };
     const text = typeof body?.['text'] === 'string' ? body['text'] : '';
-    if (!text.trim()) return json({ error: { code: 'invalid_body', message: 'text is required' } }, 400);
+    const attachmentsRaw = body?.['attachments'];
+    const hasAttachments = attachmentsRaw !== undefined && attachmentsRaw !== null && (!Array.isArray(attachmentsRaw) || attachmentsRaw.length > 0);
+    if (!text.trim() && !hasAttachments) return { httpStatus: 400, payload: { error: { code: 'invalid_body', message: 'text is required' } } };
     const db = this.env.DB;
     const session = await loadCoreSession(db, meta.organization_id, meta.session_id);
     if (session.status !== 'open') {
-      return json({ error: { code: 'session_ended', message: 'This CORE session has ended; start a new one' } }, 409);
+      return { httpStatus: 409, payload: { error: { code: 'session_ended', message: 'This CORE session has ended; start a new one' } } };
     }
     // Minutes BEFORE the turn (owner's hard rule), in the
     // session's call type pools (CF-12) — voice turns only since
@@ -195,12 +267,32 @@ export class CoreBrainDO extends DurableObject<Env> {
     // CF-23: the test plan's daily query fuse (a no-op for every
     // organization without an active test plan).
     await assertTestQueryBudget(db, meta.organization_id);
+    // 0.72.0: załączniki PRZED zapisem tury (jak ścieżka D1) —
+    // odrzucony załącznik nie zostawia śladu w żadnym z logów.
+    const prepared: PreparedAttachments | null = attachmentsRaw !== undefined && attachmentsRaw !== null
+      ? await prepareAttachments(this.env, { organizationId: meta.organization_id, actorId: meta.api_key_id, sessionId: meta.session_id }, attachmentsRaw)
+      : null;
+    const userContent = text + (prepared?.persistedSuffix ?? '');
     const generation = meta.generation + 1;
     meta.generation = generation;
     this.setMeta(meta);
     await db.prepare('UPDATE core_sessions SET generation = ?, updated_at = ? WHERE id = ?').bind(generation, nowIso(), meta.session_id).run();
-    this.ctx.storage.sql.exec('INSERT INTO turns (generation, role, content, created_at) VALUES (?, ?, ?, ?)', generation, 'user', text, nowIso());
-    await appendCoreTurn(db, { sessionId: meta.session_id, organizationId: meta.organization_id, generation, role: 'user', content: text });
+    this.ctx.storage.sql.exec(
+      'INSERT INTO turns (generation, role, content, attachments_json, created_at) VALUES (?, ?, ?, ?, ?)',
+      generation,
+      'user',
+      userContent,
+      prepared ? JSON.stringify(prepared.metas) : null,
+      nowIso(),
+    );
+    await appendCoreTurn(db, {
+      sessionId: meta.session_id,
+      organizationId: meta.organization_id,
+      generation,
+      role: 'user',
+      content: userContent,
+      ...(prepared ? { attachments: prepared.metas } : {}),
+    });
 
     // Optional explicit tool call first: the integration runs
     // through the egress gateway, its filler phrase is what the
@@ -212,7 +304,7 @@ export class CoreBrainDO extends DurableObject<Env> {
     if (toolCall && typeof toolCall.tool_name === 'string') {
       const integration = await findIntegrationForApp(db, meta.organization_id, meta.application_id, toolCall.tool_name);
       if (!integration) {
-        return json({ error: { code: 'tool_not_registered', message: `Tool '${toolCall.tool_name}' is not registered for this application in this organization` } }, 404);
+        return { httpStatus: 404, payload: { error: { code: 'tool_not_registered', message: `Tool '${toolCall.tool_name}' is not registered for this application in this organization` } } };
       }
       const invoked = await invokeIntegration(this.env, {
         organizationId: meta.organization_id,
@@ -261,16 +353,29 @@ export class CoreBrainDO extends DurableObject<Env> {
     } catch (e) {
       console.error('context pack assembly failed:', e instanceof Error ? e.message : String(e));
     }
-    const messages = [
+    const messages: ChatMessage[] = [
       { role: 'system' as const, content: buildCoreSystemPrompt(meta.mode) },
       ...(contextPackText ? [{ role: 'system' as const, content: contextPackText }] : []),
       ...history.map((t) => ({ role: t.role === 'assistant' ? ('assistant' as const) : ('user' as const), content: t.content })),
     ];
+    // 0.72.0: zdjęcie bieżącej tury + strażnik treści załączników
+    // — identycznie jak ścieżka D1 (src/core.ts runCoreTurnD1).
+    if (prepared?.imageDataUrl) {
+      const lastUser = [...messages].reverse().find((mm) => mm.role === 'user');
+      if (lastUser) {
+        lastUser.imageDataUrl = prepared.imageDataUrl;
+        if (!text.trim()) {
+          lastUser.content = 'Przyjrzyj się załączonemu zdjęciu i opowiedz, co na nim widać. Jeśli widać na nim tekst, przeczytaj go wprost.';
+        }
+      }
+    }
+    const attachmentGuard = Boolean(prepared?.carriesUserContent) || history.some((t) => contentCarriesAttachmentText(t.content));
     // CF-12: model-driven function calling — the organization's
     // tools are offered unless this turn already ran an explicit
     // tool call (the CF-11 path). Tool results persist into both
     // histories (DO log + D1 mirror) as tool turns.
-    const tools = toolCall ? [] : await buildCoreTools(db, meta.organization_id, meta.application_id, this.env.ADMIN_EMAIL);
+    // 0.72.0: tura ze zdjęciem jedzie trasą wizji bez narzędzi.
+    const tools = toolCall || prepared?.visionOnly ? [] : await buildCoreTools(db, meta.organization_id, meta.application_id, this.env.ADMIN_EMAIL);
     const result = await runChatTurn(this.env, {
       organizationId: meta.organization_id,
       sessionId: meta.session_id,
@@ -278,6 +383,9 @@ export class CoreBrainDO extends DurableObject<Env> {
       messages,
       voiceMode: meta.mode === 'voice',
       ...(typeof body?.['provider'] === 'string' ? { preferredProvider: body['provider'] } : {}),
+      ...(prepared?.visionOnly ? { onlyProviders: VISION_PROVIDERS, modelOverrides: VISION_MODELS } : {}),
+      ...(attachmentGuard ? { excludeProviders: ['nvidia'] as const, freeOnly: true } : {}),
+      ...(emit ? { onTextDelta: emit.onTextDelta, onStreamReset: emit.onStreamReset } : {}),
       ...(tools.length > 0
         ? {
             tools,
@@ -309,20 +417,24 @@ export class CoreBrainDO extends DurableObject<Env> {
       // Barge-in won: the answer is discarded — it never enters the
       // history (neither the DO log nor D1), so the conversation
       // continues as if the interrupted generation never spoke.
-      return json({
-        session_id: meta.session_id,
-        generation,
-        status: 'interrupted',
-        attempts: result.attempts,
-        filler_phrase: fillerPhrase,
-        tool_result: toolResult,
-        tools_used: result.toolsUsed ?? [],
-        minutes_remaining: balanceBefore.minutes_remaining,
-      });
+      return {
+        httpStatus: 200,
+        payload: {
+          session_id: meta.session_id,
+          generation,
+          status: 'interrupted',
+          attempts: result.attempts,
+          filler_phrase: fillerPhrase,
+          tool_result: toolResult,
+          tools_used: result.toolsUsed ?? [],
+          minutes_remaining: balanceBefore.minutes_remaining,
+        },
+      };
     }
     if (result.status === 'failed' || result.text === undefined) {
-      return json(
-        {
+      return {
+        httpStatus: 502,
+        payload: {
           session_id: meta.session_id,
           generation,
           status: 'failed',
@@ -332,8 +444,7 @@ export class CoreBrainDO extends DurableObject<Env> {
           tool_result: toolResult,
           tools_used: result.toolsUsed ?? [],
         },
-        502,
-      );
+      };
     }
     this.ctx.storage.sql.exec(
       'INSERT INTO turns (generation, role, content, provider, model, created_at) VALUES (?, ?, ?, ?, ?, ?)',
@@ -372,20 +483,23 @@ export class CoreBrainDO extends DurableObject<Env> {
         contextFacts: chatTurnTailFacts(result),
       }),
     );
-    return json({
-      session_id: meta.session_id,
-      generation,
-      status: 'completed',
-      reply: result.text,
-      provider: result.provider,
-      model: result.model,
-      attempts: result.attempts,
-      filler_phrase: fillerPhrase,
-      tool_result: toolResult,
-      tools_used: result.toolsUsed ?? [],
-      function_calling: result.functionCalling ?? 'not_offered',
-      minutes_remaining: balance.minutes_remaining,
-    });
+    return {
+      httpStatus: 200,
+      payload: {
+        session_id: meta.session_id,
+        generation,
+        status: 'completed',
+        reply: result.text,
+        provider: result.provider,
+        model: result.model,
+        attempts: result.attempts,
+        filler_phrase: fillerPhrase,
+        tool_result: toolResult,
+        tools_used: result.toolsUsed ?? [],
+        function_calling: result.functionCalling ?? 'not_offered',
+        minutes_remaining: balance.minutes_remaining,
+      },
+    };
   }
 
   private async handleBargeIn(): Promise<Response> {
@@ -434,10 +548,20 @@ export class CoreBrainDO extends DurableObject<Env> {
     if ('error' in got) return got.error;
     const meta = got.meta;
     const turns = this.ctx.storage.sql
-      .exec<{ generation: number; role: string; content: string; provider: string | null; model: string | null; created_at: string }>(
-        'SELECT generation, role, content, provider, model, created_at FROM turns ORDER BY rowid ASC',
+      .exec<{ generation: number; role: string; content: string; provider: string | null; model: string | null; attachments_json: string | null; created_at: string }>(
+        'SELECT generation, role, content, provider, model, attachments_json, created_at FROM turns ORDER BY rowid ASC',
       )
-      .toArray();
+      .toArray()
+      .map((t) => ({
+        generation: t.generation,
+        role: t.role,
+        content: t.content,
+        provider: t.provider,
+        model: t.model,
+        created_at: t.created_at,
+        // 0.72.0: metadane załączników jak w sessionDto (D1).
+        ...(t.attachments_json ? { attachments: safeParseAttachments(t.attachments_json) } : {}),
+      }));
     return json({
       session_id: meta.session_id,
       organization_id: meta.organization_id,

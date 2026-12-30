@@ -1,0 +1,15 @@
+-- 0054: załączniki tur czatu (przyrost 0.72.0-multimodalny-czat,
+-- polecenie właściciela 2026-12-30: „odpowiedzi na żywo, czytanie
+-- dokumentów, zdjęć itp." + „czytanie muzyki też, daj mu wszystkie
+-- funkcje").
+--
+-- core_turns dostaje kolumnę attachments_json: METADANE załączników
+-- tury użytkownika (rodzaj, nazwa, mime, rozmiar w bajtach, status,
+-- liczba znaków odczytanego tekstu/transkrypcji) — widoczne
+-- w rozmowie przez sessionDto. Treść załącznika NIE trafia do tej
+-- kolumny: tekst dokumentu i transkrypcja nagrania są częścią
+-- treści tury (kolumna content, bloki [Załączony dokument: …] /
+-- [Transkrypcja załączonego nagrania: …]), a bajty zdjęcia są
+-- ulotne jak klatki CF-22 — nigdy nie zapisywane, tylko bieżąca
+-- tura widzi obraz przez trasę wizji.
+ALTER TABLE core_turns ADD COLUMN attachments_json TEXT;

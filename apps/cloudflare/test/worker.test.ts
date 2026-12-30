@@ -3584,7 +3584,7 @@ describe('CF audit (whole edition)', () => {
       const freshDb = await fresh.getD1Database('DB');
       const migrationsDir = join(appDir, 'migrations');
       const files = readdirSync(migrationsDir).filter((f) => f.endsWith('.sql')).sort();
-      expect(files.length).toBe(52); // 0.71.0 added 0053 (provider_model_usage_daily — licznik zużycia API per model; 0052 celowo nie istnieje jako plik: numer zarezerwowany przez łatkę centrali SIP), CF-35b added 0051 (sms_verified_at + sms_attempts), CF-35 added 0050 (baza numerów AXUI: phone_registry + call_log + voice_messages), CF-15 added 0015, CF-16 added 0016, CF-10 added 0017-0019, CF-17 added 0020, CF-18 added 0021, CF-19 added 0022, CF-20 added 0023 (stripe_events), CF-21 added 0024 (ecosystem), CF-23 added 0025 (test plan), CF-22 added 0026 (applink tokens), CF-24 added 0027 (strategies + forecasts + context cache), CF-25 added 0028 (intent_requests), CF-26 added 0029 (model_forecasts), UI-UNIF added 0030 (user_theme_prefs), CF-27 added 0031 (failsafe: circuit_breakers, brain_mode_events, app_outbox, chat_response_cache), PIRAMIDA added 0032 (error_guardians), POTWÓR added 0033 (free_quota windows+state), ARCYDZIEŁO added 0034 (intent_app_handlers), DOWODY added 0035 (evidence presets tavily/firecrawl + evidence-brief template), POCZTA-AXUI added 0036 (ecosystem_mail_addresses), CF-14 etap 1 added 0037 (telephony calls/events/cases/pins + IVR settings), PROFIL ROZMÓWCY etap A added 0038 (telephony_cases.person_id + indeksy resolvera profilu), SILNIK SCENARIUSZY added 0039 (core_scenarios + core_scenario_signals + core_scenario_runs), E1 REJESTR NARZĘDZI added 0040 (tools + tool_rejections + tool_invocations), SKOK 1 REJESTR BRAKÓW added 0041 (capability_gaps), DOKUMENTY 0.53.0 added 0042 (generated_documents — szkice z generowania rozmową), CF-28 added 0043 (ecosystem_accounts.public_id — numer ID użytkownika), CF-29 added 0044 (app_entitlements — uprawnienia aplikacji ekosystemu, LENS PRO), CF-30 added 0045 (epic profile: profile_accent + profile_show_name), CF-32 added 0046 (registration subscription: stripe_subscription_id/customer_id/registration_period_end + mail suspended_at + stripe_subscription_events), CF-33 added 0047 (ecosystem session: accounts.role + sessions.admin_unlocked_at), CF-34 added 0048 (cloudflare_deploy_packages — paczki deployu trybu „CORE decyduje — Muse wykonuje") + 0049 (pending_approvals kind 'cloudflare_deploy')
+      expect(files.length).toBe(53); // 0.72.0 added 0054 (core_turns.attachments_json — metadane załączników tur czatu multimodalnego), 0.71.0 added 0053 (provider_model_usage_daily — licznik zużycia API per model; 0052 celowo nie istnieje jako plik: numer zarezerwowany przez łatkę centrali SIP), CF-35b added 0051 (sms_verified_at + sms_attempts), CF-35 added 0050 (baza numerów AXUI: phone_registry + call_log + voice_messages), CF-15 added 0015, CF-16 added 0016, CF-10 added 0017-0019, CF-17 added 0020, CF-18 added 0021, CF-19 added 0022, CF-20 added 0023 (stripe_events), CF-21 added 0024 (ecosystem), CF-23 added 0025 (test plan), CF-22 added 0026 (applink tokens), CF-24 added 0027 (strategies + forecasts + context cache), CF-25 added 0028 (intent_requests), CF-26 added 0029 (model_forecasts), UI-UNIF added 0030 (user_theme_prefs), CF-27 added 0031 (failsafe: circuit_breakers, brain_mode_events, app_outbox, chat_response_cache), PIRAMIDA added 0032 (error_guardians), POTWÓR added 0033 (free_quota windows+state), ARCYDZIEŁO added 0034 (intent_app_handlers), DOWODY added 0035 (evidence presets tavily/firecrawl + evidence-brief template), POCZTA-AXUI added 0036 (ecosystem_mail_addresses), CF-14 etap 1 added 0037 (telephony calls/events/cases/pins + IVR settings), PROFIL ROZMÓWCY etap A added 0038 (telephony_cases.person_id + indeksy resolvera profilu), SILNIK SCENARIUSZY added 0039 (core_scenarios + core_scenario_signals + core_scenario_runs), E1 REJESTR NARZĘDZI added 0040 (tools + tool_rejections + tool_invocations), SKOK 1 REJESTR BRAKÓW added 0041 (capability_gaps), DOKUMENTY 0.53.0 added 0042 (generated_documents — szkice z generowania rozmową), CF-28 added 0043 (ecosystem_accounts.public_id — numer ID użytkownika), CF-29 added 0044 (app_entitlements — uprawnienia aplikacji ekosystemu, LENS PRO), CF-30 added 0045 (epic profile: profile_accent + profile_show_name), CF-32 added 0046 (registration subscription: stripe_subscription_id/customer_id/registration_period_end + mail suspended_at + stripe_subscription_events), CF-33 added 0047 (ecosystem session: accounts.role + sessions.admin_unlocked_at), CF-34 added 0048 (cloudflare_deploy_packages — paczki deployu trybu „CORE decyduje — Muse wykonuje") + 0049 (pending_approvals kind 'cloudflare_deploy')
       for (const file of files) {
         for (const statement of splitSqlStatements(readFileSync(join(migrationsDir, file), 'utf8'))) {
           await freshDb.prepare(statement).run();
@@ -6529,7 +6529,7 @@ describe('CF-13 LUMEN (visual identity layer)', () => {
     expect(icon).toContain('M615 0'); // the AX sign (variant B), not the old signal polyline
     expect(icon).toContain('#3d348b'); // CORE indigo tile
     const sw = await (await worker.fetch('http://radar.local/sw.js')).text();
-    expect(sw).toContain('core-shell-v32-dna-pro'); // 0.66: cache po wyrównaniu powierzchni 0.64 do Systemu UI (0.64: v30-nowa-powierzchnia)
+    expect(sw).toContain('core-shell-v33-multimodalny-czat'); // 0.66: cache po wyrównaniu powierzchni 0.64 do Systemu UI (0.64: v30-nowa-powierzchnia)
   }, 60_000);
 
   it('0.64: buildSignalShape odszedł razem z Mission Control; ekosystem pokazuje prawdziwe dane sesji, nigdy wymyślonej fali', async () => {
@@ -7627,7 +7627,7 @@ describe('CORE CF-20 (single-cron DREAMS + ULTRA shell)', () => {
   it('the served shell is the 0.67 build (powierzchnia 0.64 + System UI + DNA axui.pl: cache v32, pomoc i RODO jako widoki, motyw PRO (id concordia) domyślny)', async () => {
     const worker = await mf.getWorker();
     const sw = await (await worker.fetch('http://radar.local/sw.js')).text();
-    expect(sw).toContain('core-shell-v32-dna-pro');
+    expect(sw).toContain('core-shell-v33-multimodalny-czat');
     const html = await (await worker.fetch('http://radar.local/')).text();
     expect(html).toContain('id="view-help"');
     expect(html).toContain('id="view-legal"');
@@ -9068,22 +9068,29 @@ describe('CORE CF-22 (FINALNE UI v2: rejestr LUMEN X, AppLink na żywo, WOW, try
     expect(html).toContain('animateMotion');
   });
 
-  it('vision: przywrócenie 0.49.0 — Gemini jest jedynym kanałem wizji; status nazywa dostawcę, klatka dostaje odpowiedź fikstury przez prawdziwą fortecę, śmieci 400; bez klucza tryb ciemny (vision_unconfigured)', async () => {
+  it('vision: przywrócenie 0.49.0 — Gemini wraca jako kanał wizji; 0.72.0 dokłada Groq (llama-4-scout) jako PIERWSZY kanał, Gemini zostaje fallbackiem; status nazywa dostawców, klatka dostaje odpowiedź fikstury przez prawdziwą fortecę, śmieci 400; bez kluczy tryb ciemny (vision_unconfigured)', async () => {
     // Historycznie wizję niosły mistral i gemini; democja obu
     // (0.48.0, 2026-12-22) zostawiła listę PUSTĄ i tryb wideo
     // raportował vision_unconfigured. Przywrócenie 0.49.0
     // tego samego dnia: właściciel podał klucz AI Studio,
     // klucz zweryfikowano na żywo (konektor
-    // custom.google-gemini) i Gemini wraca jako JEDYNY
-    // dostawca wizji — Mistral nie wraca wcale.
-    expect(VISION_PROVIDERS).toEqual(['gemini']);
+    // custom.google-gemini) i Gemini wraca jako dostawca wizji
+    // — Mistral nie wraca wcale. 0.72.0-multimodalny-czat
+    // (2026-12-30, polecenie właściciela: załączniki w czacie)
+    // dokłada Groq jako pierwszy kanał wizji — zarejestrowany
+    // model wizyjny meta-llama/llama-4-scout-17b-16e-instruct
+    // (darmowy tier); Gemini zostaje drugim slotem drabiny.
+    expect(VISION_PROVIDERS).toEqual(['groq', 'gemini']);
     expect(visionConfigured({ CF_TEST_MODE: '1' } as unknown as Env)).toBe(true);
-    // Tryb ciemny: bez sekretu GEMINI_API_KEY wizja stoi
+    // Tryb ciemny: bez sekretów dostawców wizji wizja stoi
     // nieskonfigurowana (jak NVIDIA w czacie) — status to
     // nazywa, a POST dostałby 503 przed wywołaniem modelu.
     expect(visionConfigured({} as unknown as Env)).toBe(false);
     expect(visionConfigured({ GEMINI_API_KEY: 'present' } as unknown as Env)).toBe(true);
-    expect(visionProviderStatus({} as unknown as Env)).toEqual([{ provider: 'gemini', model: 'gemini-2.5-flash', status: 'unconfigured' }]);
+    expect(visionProviderStatus({} as unknown as Env)).toEqual([
+      expect.objectContaining({ provider: 'groq', status: 'unconfigured' }),
+      { provider: 'gemini', model: 'gemini-2.5-flash', status: 'unconfigured' },
+    ]);
 
     const KEY22 = 'rdr_cf220022.secret-cf22-0123456789abcdef0123456';
     await seedKey(KEY22, 'org-cf22', ['core:read', 'core:write']);
@@ -9091,27 +9098,30 @@ describe('CORE CF-22 (FINALNE UI v2: rejestr LUMEN X, AppLink na żywo, WOW, try
     expect(status.status).toBe(200);
     expect(status.body['status']).toBe('ready');
     const providers = status.body['providers'] as { provider: string }[];
-    expect(providers.map((p) => p.provider)).toEqual(['gemini']);
+    expect(providers.map((p) => p.provider)).toEqual(['groq', 'gemini']);
 
     const frame = 'data:image/jpeg;base64,/9j/4AAQSkZJRgABAQEASABIAAD/2wBDAP//////////////////////////////////////////////////////////////////////////////////////2wBDAf//////////////////////////////////////////////////////////////////////////////////////wAARCAABAAEDASIAAhEBAxEB/8QAFAABAAAAAAAAAAAAAAAAAAAACf/EABQQAQAAAAAAAAAAAAAAAAAAAAD/xAAUAQEAAAAAAAAAAAAAAAAAAAAA/8QAFBEBAAAAAAAAAAAAAAAAAAAAAP/aAAwDAQACEQMRAD8AvwH/2Q==';
     // Poziom Workera: klatka idzie PRAWDZIWĄ ścieżką egress
-    // (części treści image_url) do fikstury Gemini — jedynego
-    // dostawcy wizji; bramka wstrzyknęła klucz fikstury.
+    // (części treści image_url) do fikstury Groq — od 0.72.0
+    // pierwszego dostawcy wizji; bramka wstrzyknęła klucz fikstury.
+    const groqBefore = groqChatCount;
     const geminiBefore = geminiChatCount;
     const answer = await api('/v1/core/vision', KEY22, { method: 'POST', body: JSON.stringify({ image_data_url: frame, question: 'Co widać?' }) });
     expect(answer.status).toBe(200);
-    expect(String(answer.body['text'])).toBe('gemini-fixture-reply');
-    expect(answer.body['provider']).toBe('gemini');
-    expect(geminiChatCount).toBe(geminiBefore + 1);
-    expect(geminiLastAuthorization).toBe('Bearer test-gemini-key');
+    expect(String(answer.body['text'])).toBe('groq-fixture-reply');
+    expect(answer.body['provider']).toBe('groq');
+    expect(answer.body['model']).toBe('meta-llama/llama-4-scout-17b-16e-instruct');
+    expect(groqChatCount).toBe(groqBefore + 1);
+    expect(groqLastAuthorization).toBe('Bearer test-groq-' + 'key');
+    expect(geminiChatCount).toBe(geminiBefore);
     // Poziom jednostkowy (fikcyjne adaptery CF_TEST_MODE):
-    // odpowiedź to oznaczony tekst fake-vision Gemini i tylko
-    // dostawca wizji jest próbowny — Groq i reszta łańcucha
-    // klatki nie widzą.
+    // odpowiedź to oznaczony tekst fake-vision Groq i tylko
+    // dostawcy wizji są próbowani — reszta łańcucha czatu
+    // klatki nie widzi.
     const fakeTurn = await runVisionTurn({ DB: db, CF_TEST_MODE: '1' } as unknown as Env, { organizationId: 'org-cf22', imageDataUrl: frame, question: 'Co widać?' });
     expect(fakeTurn.status).toBe('completed');
-    expect(String(fakeTurn.text)).toMatch(/^core-fake-vision:gemini:/);
-    expect(fakeTurn.attempts.every((a) => a.provider === 'gemini')).toBe(true);
+    expect(String(fakeTurn.text)).toMatch(/^core-fake-vision:groq:/);
+    expect(fakeTurn.attempts.every((a) => a.provider === 'groq' || a.provider === 'gemini')).toBe(true);
     expect(fakeTurn.attempts.length).toBeGreaterThan(0);
 
     const garbage = await api('/v1/core/vision', KEY22, { method: 'POST', body: JSON.stringify({ image_data_url: 'data:text/html;base64,PHNjcmlwdD5hbGVydCgxKTwvc2NyaXB0Pg==' }) });

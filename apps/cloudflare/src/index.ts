@@ -2265,7 +2265,15 @@ async function handleFetch(req: Request, env: Env, ctx?: ExecutionContext): Prom
         const session = await loadCoreSession(db, key.organizationId, sessionId);
         const body = (await req.json().catch(() => null)) as Record<string, unknown> | null;
         const text = typeof body?.['text'] === 'string' ? body['text'] : '';
-        if (!text.trim()) throw new HttpError(400, 'invalid_body', 'text is required');
+        // 0.72.0: załączniki (src/attachments.ts) — wiadomość może
+        // nieść same załączniki bez tekstu (np. samo zdjęcie);
+        // walidacja załączników dzieje się w silniku tury PRZED
+        // zapisem, tu sprawdzamy tylko, że tura ma jakąkolwiek
+        // treść. `stream: true` = odpowiedź na żywo (SSE).
+        const attachmentsRaw = body?.['attachments'];
+        const hasAttachments = Array.isArray(attachmentsRaw) && attachmentsRaw.length > 0;
+        if (!text.trim() && !hasAttachments) throw new HttpError(400, 'invalid_body', 'text is required');
+        const streamWanted = body?.['stream'] === true;
         // CF-27: the kill-switch contract at the conversation's
         // front door — with the brain OFF the turn is refused with
         // the explicit off contract (the PWA/app switches to manual
@@ -2283,8 +2291,18 @@ async function handleFetch(req: Request, env: Env, ctx?: ExecutionContext): Prom
               text,
               ...(body?.['tool_call'] !== undefined ? { tool_call: body['tool_call'] } : {}),
               ...(typeof body?.['provider'] === 'string' ? { provider: body['provider'] } : {}),
+              ...(attachmentsRaw !== undefined ? { attachments: attachmentsRaw } : {}),
+              ...(streamWanted ? { stream: true } : {}),
             }),
           });
+          // 0.72.0: strumień SSE z DO przechodzi do klienta bez
+          // buforowania — Worker dokłada tylko nagłówek trybu
+          // mózgu, jak przy odpowiedzi klasycznej.
+          if (streamWanted && (res.headers.get('content-type') ?? '').includes('text/event-stream')) {
+            const headers = new Headers(res.headers);
+            headers.set('x-core-brain-mode', turnMode.mode);
+            return new Response(res.body, { status: res.status, headers });
+          }
           const payload = (await res.json().catch(() => ({}))) as Record<string, unknown>;
           if (res.status >= 400 && payload['status'] !== 'failed') {
             const err = (payload['error'] ?? {}) as { code?: string; message?: string };
@@ -2292,40 +2310,101 @@ async function handleFetch(req: Request, env: Env, ctx?: ExecutionContext): Prom
           }
           return json({ ...payload, session_engine: 'durable_object', brain_mode: turnMode.mode }, res.status, { 'x-core-brain-mode': turnMode.mode });
         }
-        const { result, generation, fillerPhrase, toolResult, balance } = await runCoreTurnD1(env, {
+        // 0.72.0: JEDEN budowniczy odpowiedzi tury dla obu
+        // transportów ścieżki D1 — klasycznego JSON i strumienia
+        // SSE (zdarzenie done/error niesie ten sam ładunek).
+        const buildTurnResponse = (
+          result: Awaited<ReturnType<typeof runCoreTurnD1>>['result'],
+          generation: number,
+          fillerPhrase: string | null,
+          toolResult: Record<string, unknown> | null,
+          balance: Awaited<ReturnType<typeof runCoreTurnD1>>['balance'],
+        ): { httpStatus: number; payload: Record<string, unknown> } => {
+          if (result.status === 'failed') {
+            return { httpStatus: 502, payload: { session_id: sessionId, generation, status: 'failed', error: result.error, attempts: result.attempts, filler_phrase: fillerPhrase, tool_result: toolResult, tools_used: result.toolsUsed ?? [], session_engine: 'd1_fallback', brain_mode: turnMode.mode } };
+          }
+          if (result.status === 'interrupted') {
+            return { httpStatus: 200, payload: { session_id: sessionId, generation, status: 'interrupted', attempts: result.attempts, filler_phrase: fillerPhrase, tool_result: toolResult, tools_used: result.toolsUsed ?? [], session_engine: 'd1_fallback', brain_mode: turnMode.mode } };
+          }
+          return {
+            httpStatus: 200,
+            payload: {
+              session_id: sessionId,
+              generation,
+              status: 'completed',
+              reply: result.text,
+              provider: result.provider,
+              model: result.model,
+              attempts: result.attempts,
+              filler_phrase: fillerPhrase,
+              tool_result: toolResult,
+              tools_used: result.toolsUsed ?? [],
+              function_calling: result.functionCalling ?? 'not_offered',
+              minutes_remaining: balance.minutes_remaining,
+              session_engine: 'd1_fallback',
+              brain_mode: result.brain_mode ?? turnMode.mode,
+              served_by: result.served_by ?? 'model',
+              ...(result.cached_at ? { cached_at: result.cached_at } : {}),
+            },
+          };
+        };
+        const turnInput = {
           key,
           app,
           session,
           text,
           toolCall: (body?.['tool_call'] ?? undefined) as { tool_name: string; arguments?: Record<string, unknown> } | undefined,
           ...(typeof body?.['provider'] === 'string' ? { preferredProvider: body['provider'] } : {}),
+          ...(attachmentsRaw !== undefined ? { attachmentsRaw } : {}),
           // Ogon przewidywania po turze przeżywa odpowiedź przez waitUntil kontekstu żądania.
           ...(ctx ? { waitUntil: (p: Promise<unknown>) => ctx.waitUntil(p) } : {}),
-        });
-        if (result.status === 'failed') {
-          return json({ session_id: sessionId, generation, status: 'failed', error: result.error, attempts: result.attempts, filler_phrase: fillerPhrase, tool_result: toolResult, tools_used: result.toolsUsed ?? [], session_engine: 'd1_fallback', brain_mode: turnMode.mode }, 502, { 'x-core-brain-mode': turnMode.mode });
+        };
+        if (streamWanted) {
+          // 0.72.0 SSE: fragmenty tekstu jako zdarzenia delta,
+          // domknięcie jako done (albo error przy porażce tury) —
+          // ładunek identyczny z odpowiedzią klasyczną wyżej.
+          // Tura biegnie pod waitUntil: zerwany strumień nie
+          // kasuje generacji, zapis tury domyka się jak zwykle.
+          const { readable, writable } = new TransformStream<Uint8Array, Uint8Array>();
+          const writer = writable.getWriter();
+          const enc = new TextEncoder();
+          const send = async (event: string, data: unknown): Promise<void> => {
+            try {
+              await writer.write(enc.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`));
+            } catch {
+              /* klient zamknął strumień */
+            }
+          };
+          const work = (async () => {
+            try {
+              const { result, generation, fillerPhrase, toolResult, balance } = await runCoreTurnD1(env, {
+                ...turnInput,
+                onTextDelta: (d: string) => send('delta', { text: d }),
+                onStreamReset: () => send('reset', {}),
+              });
+              const built = buildTurnResponse(result, generation, fillerPhrase, toolResult, balance);
+              if (result.status === 'failed') await send('error', built.payload);
+              else await send('done', built.payload);
+            } catch (e) {
+              if (e instanceof HttpError) await send('error', { error: { code: e.code, message: e.message } });
+              else await send('error', { error: { code: 'internal_error', message: 'Internal error' } });
+            } finally {
+              try {
+                await writer.close();
+              } catch {
+                /* już zamknięty */
+              }
+            }
+          })();
+          if (ctx) ctx.waitUntil(work);
+          return new Response(readable, {
+            status: 200,
+            headers: { 'content-type': 'text/event-stream; charset=utf-8', 'cache-control': 'no-cache', connection: 'keep-alive', 'x-core-brain-mode': turnMode.mode },
+          });
         }
-        if (result.status === 'interrupted') {
-          return json({ session_id: sessionId, generation, status: 'interrupted', attempts: result.attempts, filler_phrase: fillerPhrase, tool_result: toolResult, tools_used: result.toolsUsed ?? [], session_engine: 'd1_fallback', brain_mode: turnMode.mode }, 200, { 'x-core-brain-mode': turnMode.mode });
-        }
-        return json({
-          session_id: sessionId,
-          generation,
-          status: 'completed',
-          reply: result.text,
-          provider: result.provider,
-          model: result.model,
-          attempts: result.attempts,
-          filler_phrase: fillerPhrase,
-          tool_result: toolResult,
-          tools_used: result.toolsUsed ?? [],
-          function_calling: result.functionCalling ?? 'not_offered',
-          minutes_remaining: balance.minutes_remaining,
-          session_engine: 'd1_fallback',
-          brain_mode: result.brain_mode ?? turnMode.mode,
-          served_by: result.served_by ?? 'model',
-          ...(result.cached_at ? { cached_at: result.cached_at } : {}),
-        }, 200, { 'x-core-brain-mode': result.brain_mode ?? turnMode.mode });
+        const { result, generation, fillerPhrase, toolResult, balance } = await runCoreTurnD1(env, turnInput);
+        const built = buildTurnResponse(result, generation, fillerPhrase, toolResult, balance);
+        return json(built.payload, built.httpStatus, { 'x-core-brain-mode': result.brain_mode ?? turnMode.mode });
       }
       if (method === 'POST' && action === 'barge-in') {
         const { key } = await requireBrain(env, req, 'core:write');

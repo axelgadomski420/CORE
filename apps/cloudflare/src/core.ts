@@ -2,11 +2,12 @@ import { HttpError, type ApiKeyContext } from './auth.js';
 import { appendAudit, newId, nowIso } from './db.js';
 import { callIntegration } from './egress.js';
 import { ProviderError, type Env } from './providers.js';
-import { buildCoreSystemPrompt, runChatTurn, type ChatTurnResult } from './core-models.js';
+import { buildCoreSystemPrompt, runChatTurn, VISION_MODELS, VISION_PROVIDERS, type ChatTurnResult } from './core-models.js';
+import { contentCarriesAttachmentText, prepareAttachments, type AttachmentMeta, type PreparedAttachments } from './attachments.js';
 import { chatTurnTailFacts, schedulePredictionTail } from './scenarios.js';
 import { getActiveTestPlan, assertTestQueryBudget } from './testplan.js';
 import { assembleContextPack } from './context.js';
-import type { ChatToolCall, ChatToolDef } from './egress.js';
+import type { ChatMessage, ChatToolCall, ChatToolDef } from './egress.js';
 import { applyFieldMapping, parseIcsEvents, shapeFirecrawlScrapeResult, shapeTavilySearchResult } from './presets.js';
 import { BUILTIN_TOOL_DEFINITIONS, dispatchToolCall, listTools, resolveTool, syncIntegrationTools, type ToolRegistryRow } from './tool-registry.js';
 import { CLOUDFLARE_WORKER_DEPLOY_TOOL, CLOUDFLARE_WORKERS_LIST_TOOL, getCloudflareDeployState, isDeployPlaneOwner, requestCloudflareWorkerDeploy } from './cloudflare-deploy.js';
@@ -490,6 +491,10 @@ export interface CoreTurnRow {
   model: string | null;
   attempts_json: string | null;
   filler_phrase: string | null;
+  /** 0.72.0: metadane załączników tury (migracja 0054) — JSON
+   * listy AttachmentMeta albo null dla tur bez załączników
+   * i dla wierszy sprzed migracji. */
+  attachments_json: string | null;
   created_at: string;
 }
 
@@ -540,12 +545,15 @@ export async function appendCoreTurn(
     model?: string | null;
     attempts?: unknown;
     fillerPhrase?: string | null;
+    /** 0.72.0: metadane załączników (src/attachments.ts) —
+     * zapisywane jako attachments_json (migracja 0054). */
+    attachments?: AttachmentMeta[] | null;
   },
 ): Promise<void> {
   await db
     .prepare(
-      `INSERT INTO core_turns (id, session_id, organization_id, generation, role, content, provider, model, attempts_json, filler_phrase, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO core_turns (id, session_id, organization_id, generation, role, content, provider, model, attempts_json, filler_phrase, attachments_json, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     )
     .bind(
       newId(),
@@ -558,9 +566,23 @@ export async function appendCoreTurn(
       input.model ?? null,
       input.attempts ? JSON.stringify(input.attempts) : null,
       input.fillerPhrase ?? null,
+      input.attachments ? JSON.stringify(input.attachments) : null,
       nowIso(),
     )
     .run();
+}
+
+/** 0.72.0: bezpieczny odczyt metadanych załączników z wiersza
+ * tury — uszkodzony JSON degraduje do pustej listy, nigdy do
+ * błędu odczytu sesji. */
+export function safeParseAttachments(json: string | null): AttachmentMeta[] {
+  if (!json) return [];
+  try {
+    const parsed = JSON.parse(json) as unknown;
+    return Array.isArray(parsed) ? (parsed as AttachmentMeta[]) : [];
+  } catch {
+    return [];
+  }
 }
 
 export function sessionDto(s: CoreSessionRow, turns?: CoreTurnRow[]): Record<string, unknown> {
@@ -584,6 +606,12 @@ export function sessionDto(s: CoreSessionRow, turns?: CoreTurnRow[]): Record<str
             model: t.model,
             filler_phrase: t.filler_phrase,
             created_at: t.created_at,
+            // 0.72.0: załączniki tury widoczne w rozmowie —
+            // metadane z attachments_json (bez treści ponad to,
+            // co niesie sama treść tury).
+            ...(t.attachments_json
+              ? { attachments: safeParseAttachments(t.attachments_json) }
+              : {}),
           })),
         }
       : {}),
@@ -1643,6 +1671,14 @@ export async function runCoreTurnD1(
     text: string;
     toolCall?: { tool_name: string; arguments?: Record<string, unknown> };
     preferredProvider?: string;
+    /** 0.72.0: surowe pole `attachments` z body tury — walidacja
+     * i przygotowanie (src/attachments.ts) dzieje się TU, przed
+     * zapisem tury, więc odrzucony załącznik nie zostawia śladu. */
+    attachmentsRaw?: unknown;
+    /** 0.72.0: strumień odpowiedzi na żywo (SSE w warstwie HTTP)
+     * — patrz runChatTurn w src/core-models.ts. */
+    onTextDelta?: (delta: string) => void | Promise<void>;
+    onStreamReset?: () => void | Promise<void>;
     /** Prediction-tail scheduling (owner decision 2026-12-22
      * 13:32): the HTTP caller passes ctx.waitUntil so the tail
      * pass survives the response; direct callers (tests) omit
@@ -1657,12 +1693,27 @@ export async function runCoreTurnD1(
   // CF-23: the test plan's daily query fuse (a no-op returning
   // null for every organization without an active test plan).
   await assertTestQueryBudget(db, session.organization_id);
+  // 0.72.0: załączniki PRZED zapisem tury — walidacja, ekstrakcja
+  // tekstu dokumentów i transkrypcja nagrań (brama egress, pula
+  // Groq ze strażnikiem). Błąd przygotowania = HttpError i tura
+  // nie istnieje: zero śladu w sesji, zero zużytej generacji.
+  const prepared: PreparedAttachments | null = input.attachmentsRaw !== undefined
+    ? await prepareAttachments(env, { organizationId: session.organization_id, actorId: input.key.keyId, sessionId: session.id }, input.attachmentsRaw)
+    : null;
+  const userContent = input.text + (prepared?.persistedSuffix ?? '');
   const generation = session.generation + 1;
   await db
     .prepare('UPDATE core_sessions SET generation = ?, updated_at = ? WHERE id = ?')
     .bind(generation, nowIso(), session.id)
     .run();
-  await appendCoreTurn(db, { sessionId: session.id, organizationId: session.organization_id, generation, role: 'user', content: input.text });
+  await appendCoreTurn(db, {
+    sessionId: session.id,
+    organizationId: session.organization_id,
+    generation,
+    role: 'user',
+    content: userContent,
+    ...(prepared ? { attachments: prepared.metas } : {}),
+  });
 
   let fillerPhrase: string | null = null;
   let toolResult: Record<string, unknown> | null = null;
@@ -1711,7 +1762,7 @@ export async function runCoreTurnD1(
   } catch (e) {
     console.error('context pack assembly failed:', e instanceof Error ? e.message : String(e));
   }
-  const messages = [
+  const messages: ChatMessage[] = [
     { role: 'system' as const, content: buildCoreSystemPrompt(session.mode === 'voice' ? 'voice' : 'text') },
     ...(contextPackText ? [{ role: 'system' as const, content: contextPackText }] : []),
     ...turns.map((t) => ({
@@ -1719,6 +1770,26 @@ export async function runCoreTurnD1(
       content: t.role === 'tool' ? t.content : t.content,
     })),
   ];
+  // 0.72.0: zdjęcie bieżącej tury dokleja się do OSTATNIEJ
+  // wiadomości użytkownika jako część obrazowa (ulotnie — historia
+  // zapisana w D1 niesie tylko znacznik [Załączone zdjęcie: …],
+  // wzór CF-22). Pusta treść tekstowa przy samym zdjęciu dostaje
+  // domyślne polecenie opisania obrazu.
+  if (prepared?.imageDataUrl) {
+    const lastUser = [...messages].reverse().find((mm) => mm.role === 'user');
+    if (lastUser) {
+      lastUser.imageDataUrl = prepared.imageDataUrl;
+      if (!input.text.trim()) {
+        lastUser.content = 'Przyjrzyj się załączonemu zdjęciu i opowiedz, co na nim widać. Jeśli widać na nim tekst, przeczytaj go wprost.';
+      }
+    }
+  }
+  // 0.72.0: strażnik treści załączników — gdy ta tura albo
+  // historia sesji niesie tekst dokumentu/transkrypcję, trasa
+  // nvidia wypada z łańcucha, a płatny fallback jest wyłączony
+  // (zasada właściciela: treści użytkownika nie idą do NVIDIA;
+  // tylko darmowe tiery).
+  const attachmentGuard = Boolean(prepared?.carriesUserContent) || turns.some((t) => contentCarriesAttachmentText(t.content));
   // CF-12: offer the organization's tools to the model (unless the
   // caller already drove an explicit tool call this turn — the
   // CF-11 path — in which case the turn stays explicit).
@@ -1726,7 +1797,9 @@ export async function runCoreTurnD1(
   // panelu istnieją w ofercie tylko dla sesji z odblokowanym
   // panelem (owner po step-upie albo klucz ze scope admin).
   const adminSession = { isAdmin: hasAdminAccess(env, input.key) };
-  const tools = input.toolCall ? [] : await buildCoreTools(db, session.organization_id, input.app.id, env.ADMIN_EMAIL, adminSession);
+  // 0.72.0: tura ze zdjęciem jedzie trasą wizji bez narzędzi
+  // (jak tryb wideo CF-22) — model ma patrzeć, nie działać.
+  const tools = input.toolCall || prepared?.visionOnly ? [] : await buildCoreTools(db, session.organization_id, input.app.id, env.ADMIN_EMAIL, adminSession);
   const result = await runChatTurn(env, {
     organizationId: session.organization_id,
     sessionId: session.id,
@@ -1734,6 +1807,10 @@ export async function runCoreTurnD1(
     messages,
     voiceMode: session.mode === 'voice',
     ...(input.preferredProvider ? { preferredProvider: input.preferredProvider } : {}),
+    ...(prepared?.visionOnly ? { onlyProviders: VISION_PROVIDERS, modelOverrides: VISION_MODELS } : {}),
+    ...(attachmentGuard ? { excludeProviders: ['nvidia'] as const, freeOnly: true } : {}),
+    ...(input.onTextDelta ? { onTextDelta: input.onTextDelta } : {}),
+    ...(input.onStreamReset ? { onStreamReset: input.onStreamReset } : {}),
     ...(tools.length > 0
       ? {
           tools,

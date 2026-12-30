@@ -1,0 +1,121 @@
+CORE 0.72.0-multimodalny-czat: odpowiedzi na żywo i załączniki w czacie — zdjęcia, dokumenty, nagrania (polecenie właściciela 2026-12-30 11:24–11:25)
+
+Właściciel zapytał, czy CORE może odpowiadać na żywo i czytać
+załączane zdjęcia, dokumenty oraz muzykę/audycje, a po dopytaniu
+wybrał: „Tak — dodaj to w CORE", „wszystkie funkcje", jednym
+przyrostem. Ten przyrost dokłada do istniejącego czatu CORE trzy
+rzeczy: (1) odpowiedź generowaną na żywo w oknie rozmowy,
+(2) załączniki wgrywane z interfejsu czatu i widoczne w rozmowie,
+(3) czytanie ich treści — obraz modelem wizyjnym, dokument po
+ekstrakcji tekstu, nagranie po transkrypcji Groq Whisper.
+Bez nowego ekranu, bez równoległych ścieżek wywołań: wszystko
+idzie istniejącym rejestrem dostawców, strażnikiem pul
+i kontraktem tur.
+
+ODPOWIEDZI NA ŻYWO (SSE):
+- egress.ts: callChatCompletionStream obok callChatCompletion —
+  wspólny pre-flight prepareChatRequest (rejestr dostawców,
+  twardy stop pul free-tier, walidacja ładunku i obrazów, skan
+  identyfikatorów, bramka polityki, poświadczenie). Strumień
+  SSE dostawcy (stream:true, stream_options.include_usage poza
+  Gemini) jest akumulowany do TEJ SAMEJ postaci wyniku co
+  odpowiedź klasyczna (tekst + tool_calls z delt), z tą samą
+  księgowością quota/usage i failoverem przy błędzie HTTP.
+  Limity: idle-timeout = timeout czatu dostawcy, twardy sufit
+  300 s i 2 mln znaków akumulacji.
+- core-models.ts: hook onTextDelta/onStreamReset w runChatTurn —
+  delty lecą do klienta w trakcie generowania; failover po
+  częściowej emisji i odpowiedź pusta zgłaszają reset, żeby
+  klient zaczął dymek od nowa zamiast sklejać dwóch dostawców.
+  Podłoga Workers AI (binding bez strumienia) emituje cały tekst
+  jedną deltą — nazwana degradacja, nie udawany strumień.
+- CoreBrainDO + index.ts: body.stream=true otwiera odpowiedź
+  text/event-stream (zdarzenia delta/reset/done/error); tura
+  domyka się pod ctx.waitUntil, więc urwane połączenie klienta
+  NIE kasuje tury — zapis sesji jest klasyczny. Ścieżka D1 ma
+  ten sam kontrakt SSE przez wspólny buildTurnResponse.
+- Front (app.js): dymek „CORE pisze…" rośnie z delt; przy
+  urwanym strumieniu klient NIE wysyła tury drugi raz, tylko
+  odzyskuje domkniętą odpowiedź ze stanu sesji (polling
+  generation > ostatniej znanej); klasyczny POST wraca wyłącznie,
+  gdy serwer tury w ogóle nie przyjął (brak śladu w sesji).
+
+ZAŁĄCZNIKI (src/attachments.ts — jedyna brama):
+- Limity, te same liczby w UI i na serwerze: maks. 3 załączniki
+  na turę; zdjęcie ≤ 500 KB (PNG/JPEG po magic bytes, maks. 1 na
+  turę); dokument ≤ 1 MB (PDF + txt/md/csv/json/log/xml/html),
+  tekst po ekstrakcji ≤ 12 000 znaków z jawną notą o ucięciu;
+  audio ≤ 8 MB (mp3/wav/m4a/ogg/oga/webm/flac). Odrzucenia to
+  polskie komunikaty z kodami (attachment_too_large,
+  attachment_type_unsupported, attachments_too_many,
+  attachments_one_image, pdf_no_text_layer 422).
+- Zdjęcie: idzie do modelu wizyjnego jako część bieżącej tury
+  (wzór CF-22) i NIGDZIE nie jest zapisywane — bajty obrazu nie
+  trafiają do D1 ani do historii; w bazie zostają wyłącznie
+  metadane (nazwa, typ, rozmiar, rodzaj).
+- Dokument: ekstrakcja tekstu; własny ekstraktor PDF
+  (src/pdf-text.ts — FlateDecode przez DecompressionStream,
+  operatory Tj/TJ/'/", mapy ToUnicode bfchar/bfrange, fallback
+  windows-1250). PDF bez warstwy tekstu (skan) = uczciwy błąd
+  422 pdf_no_text_layer, zero wymyślania treści.
+- Audio: transkrypcja istniejącym kanałem egress transcribeAudio
+  (Groq Whisper whisper-large-v3-turbo, język pl), ze strażnikiem
+  pul PRZED wywołaniem i księgowością po; transkrypt ≤ 12 000
+  znaków ląduje w treści tury i CORE omawia nagranie na jego
+  podstawie.
+- Treść dokumentu/transkrypcji żyje w treści tury użytkownika
+  (widoczna w rozmowie jako blok [Załączony dokument: …] /
+  [Transkrypcja załączonego nagrania: …]); front pokazuje
+  w dymku chipy załączników zamiast ściany tekstu.
+
+STRAŻNIK NVIDIA (reguła właściciela: treść użytkownika nigdy
+do NVIDIA):
+- Tura niosąca tekst załącznika (dokument/transkrypcja) — oraz
+  KAŻDA późniejsza tura sesji, której historia taki blok zawiera
+  — jest routowana z excludeProviders:['nvidia'] i freeOnly
+  (bez płatnego fallbacku optymalizatora tras).
+- Wizja: VISION_PROVIDERS = groq → gemini; nowy model Groq
+  meta-llama/llama-4-scout-17b-16e-instruct (darmowy tier,
+  tylko wizja — nie głowa czatu) z Gemini 2.5 Flash jako
+  fallbackiem. Workers AI świadomie NIE jest kanałem wizji:
+  ścieżka bindingu niesie wyłącznie ładunki tekstowe
+  (ModelTaskPayload), więc obraz tamtędy nie przejdzie.
+
+BAZA I KONTRAKT:
+- Migracja 0054: core_turns.attachments_json (metadane tur);
+  tabela tur DO dostaje tę samą kolumnę (CREATE + zachłanny
+  ALTER dla istniejących obiektów). sessionDto zwraca
+  attachments per tura w obu silnikach sesji.
+- Tekst tury jest wymagany tylko, gdy nie ma załączników —
+  wiadomość może nieść sam załącznik; zdjęcie bez pytania
+  dostaje domyślne polecenie opisania obrazu.
+- Czat tekstowy CORE pozostaje poza pulami minut (bez zmian);
+  sekretów w kodzie brak; żaden załącznik nie omija egress.
+
+FRONT (public/app.js + style.css + sw.js):
+- Przycisk „Załącz" i chipy w composerze wyłącznie przy pełnym
+  koncie (stage=full) — gość i tryb wprowadzenia bez zmian.
+  Limity wypisane pod polem po polsku. Cache powłoki:
+  core-shell-v33-multimodalny-czat.
+
+TESTY:
+- Nowy plik test/multimodal.test.ts (11 testów): tura ze
+  zdjęciem E2E przez API (tylko dostawcy wizji w próbach, meta
+  w DTO sesji, zero bajtów obrazu w D1), dokument TXT (zero prób
+  NVIDIA), dokument PDF (ekstrakcja Flate+ToUnicode), nagranie
+  (transkrypcja z fikstury Groq w treści tury), SSE (delta+done,
+  obie tury zapisane), walidacja (za dużo / za duży / zły typ /
+  PDF bez warstwy tekstu — bez zapisu tury), ekstraktor PDF
+  jednostkowo.
+- Asercja liczby migracji w worker.test.ts: 52 → 53 (0054).
+- Asercje nazwy cache SW zaktualizowane w 3 miejscach.
+- Test wizji CF-22 (worker.test.ts) zaktualizowany do drabiny
+  0.72.0: Groq/scout serwuje klatkę pierwszy, Gemini bez
+  wywołania; status wizji nazywa obu dostawców.
+- Test dymka czatu (learning-belt.test.ts) zaktualizowany do
+  wysyłki z załącznikami (metadane w addMsg).
+- Pełna suita repo przechodzi (wynik w raporcie przyrostu).
+
+WERSJA: APP_VERSION 0.71.0-panel-admin → 0.72.0-multimodalny-czat.
+Deploy wyłącznie drogą bez kart (ship_core_cf.py, jeden proces,
+0 kart akceptacji); migracja 0054 aplikowana tym samym shipem.

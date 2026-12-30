@@ -29,9 +29,12 @@ describe('0.64 rozmowa nowej powierzchni (po pasie uczenia 0.46)', () => {
   it('dymek użytkownika jest dodawany po wyczyszczeniu pola, przed odpowiedzią', () => {
     const js = pub('app.js');
     const send = js.slice(js.indexOf('async function sendChat()'), js.indexOf('function guideReply'));
-    expect(send).toContain("addMsg('user', text, {})");
+    // 0.72.0: dymek niesie metadane załączników, gdy są dodane
+    // (addMsg('user', text, { attachments })), bez załączników —
+    // jak dawniej pusty obiekt opcji.
+    expect(send).toContain("addMsg('user', text, atts.length ? { attachments:");
     expect(send).toContain("ta.value = ''");
-    expect(send.indexOf("ta.value = ''")).toBeLessThan(send.indexOf("addMsg('user', text, {})"));
+    expect(send.indexOf("ta.value = ''")).toBeLessThan(send.indexOf("addMsg('user', text, atts.length"));
   });
 
   it('tryb wprowadzenia jest nazwany wprost i nie udaje pełnego modelu', () => {

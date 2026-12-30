@@ -959,6 +959,14 @@ export const GROQ_CHAT_MODELS: readonly string[] = [
   // catalog rotates Qwen variants; an absent id fails honestly
   // at the provider and the ladder moves on.
   'qwen/qwen3.8-27b',
+  // 0.72.0-multimodalny-czat: llama-4-scout — multimodalny model
+  // Groq (wizja + tekst) z darmowego tieru; JEDYNY wpis wizyjny
+  // tej listy. Nie jest modelem czatu tekstowego (głową zostaje
+  // gpt-oss-120b): router używa go wyłącznie jako modelOverride
+  // tur obrazowych (VISION_MODELS w src/core-models.ts), a gdyby
+  // konto go nie miało, próba pada 404 i drabina idzie dalej —
+  // jak każdy nieobecny identyfikator z tej listy.
+  'meta-llama/llama-4-scout-17b-16e-instruct',
 ];
 /** DEMOCJA 0.48.0 (2026-12-22, decyzja właściciela 10:11:
  * „Wywal te niedziałające, skup się na najmocniejszych
@@ -1163,11 +1171,27 @@ export interface ChatCompletionResult {
  * model call — the summary flows the other way, from the session
  * into memory, after the session ends).
  */
-export async function callChatCompletion(
-  env: Env,
-  ctx: EgressContext,
-  request: { providerId: string; modelId: string; messages: ChatMessage[]; policyDecisionId?: string; maxOutputTokens?: number; tools?: ChatToolDef[]; credentialName?: string },
-): Promise<ChatCompletionResult> {
+export type ChatCompletionRequest = { providerId: string; modelId: string; messages: ChatMessage[]; policyDecisionId?: string; maxOutputTokens?: number; tools?: ChatToolDef[]; credentialName?: string };
+
+interface PreparedChatRequest {
+  destination: ChatDestination;
+  url: string;
+  payload: Record<string, unknown>;
+  headers: Record<string, string>;
+  quotaApplies: boolean;
+  beginBase: BeginEgressInput;
+}
+
+/**
+ * 0.72.0: wspólny pre-flight operacji czatu — rejestr destynacji,
+ * twardy stop strażnika pul, walidacja ładunku (w tym części
+ * obrazowych CF-22 i skan identyfikatorów), bramka polityki
+ * i wstrzyknięcie poświadczenia. Korzystają z niego obie postacie
+ * wywołania: klasyczna (callChatCompletion) i strumieniowa
+ * (callChatCompletionStream) — jedna bramka, dwa transporty,
+ * nigdy dwie logiki walidacji.
+ */
+async function prepareChatRequest(env: Env, ctx: EgressContext, request: ChatCompletionRequest): Promise<PreparedChatRequest> {
   const beginBase: BeginEgressInput = {
     egressClass: 'model_call',
     destinationId: request.providerId,
@@ -1265,12 +1289,10 @@ export async function callChatCompletion(
     return fail('unconfigured', `${request.providerId} API key is not configured (${credentialName} secret missing); nothing was called`, null, true);
   }
   const maxTokens = request.maxOutputTokens ?? 512;
-  let url: string;
-  let body: string;
   const headers: Record<string, string> = { 'content-type': 'application/json' };
   const tools = request.tools && request.tools.length > 0 ? request.tools : undefined;
-  url = request.providerId === 'groq' ? `${destination.baseUrl}/openai/v1/chat/completions` : request.providerId === 'gemini' ? `${destination.baseUrl}/v1beta/openai/chat/completions` : `${destination.baseUrl}/v1/chat/completions`;
-  body = JSON.stringify({
+  const url = request.providerId === 'groq' ? `${destination.baseUrl}/openai/v1/chat/completions` : request.providerId === 'gemini' ? `${destination.baseUrl}/v1beta/openai/chat/completions` : `${destination.baseUrl}/v1/chat/completions`;
+  const payload: Record<string, unknown> = {
     model: request.modelId,
     messages: request.messages.map((m) => {
       if (m.role === 'tool') return { role: 'tool', tool_call_id: m.toolCallId ?? '', content: m.content };
@@ -1283,10 +1305,10 @@ export async function callChatCompletion(
       }
       if (m.imageDataUrl) {
         // CF-22 vision: OpenAI-style content parts — kształt,
-        // który przyjmuje endpoint zgodności OpenAI Gemini,
-        // jedynego dostawcy wizji po przyroście 0.49.0
-        // (VISION_PROVIDERS = ['gemini'] w src/core-models.ts;
-        // router i tak kieruje klatki wyłącznie do niego).
+        // który przyjmują endpointy zgodności OpenAI dostawców
+        // wizji (od 0.72.0: Groq llama-4-scout i Gemini —
+        // VISION_PROVIDERS w src/core-models.ts; router kieruje
+        // obrazy wyłącznie do nich).
         return {
           role: m.role,
           content: [
@@ -1299,10 +1321,21 @@ export async function callChatCompletion(
     }),
     max_tokens: maxTokens,
     ...(tools ? { tools: tools.map((t) => ({ type: 'function', function: { name: t.name, description: t.description, parameters: t.parameters } })) } : {}),
-  });
+  };
   headers['authorization'] = `Bearer ${apiKey}`;
-  beginBase.requestBytes = new TextEncoder().encode(body).byteLength;
-  const handle = await beginEgress(env, ctx, beginBase);
+  return { destination, url, payload, headers, quotaApplies, beginBase };
+}
+
+export async function callChatCompletion(
+  env: Env,
+  ctx: EgressContext,
+  request: ChatCompletionRequest,
+): Promise<ChatCompletionResult> {
+  const prep = await prepareChatRequest(env, ctx, request);
+  const { url, headers, quotaApplies } = prep;
+  const body = JSON.stringify(prep.payload);
+  prep.beginBase.requestBytes = new TextEncoder().encode(body).byteLength;
+  const handle = await beginEgress(env, ctx, prep.beginBase);
   const started = Date.now();
   const timeoutMs = chatTimeoutMs(env);
   try {
@@ -1404,6 +1437,158 @@ export async function callChatCompletion(
     const code = isTimeout ? 'timeout' : e instanceof ProviderError ? e.code : 'network_error';
     await settleEgress(env, handle, 'failed', { errorCode: code, latencyMs: Date.now() - started });
     throw new ChatProviderError(code, isTimeout ? `${request.providerId} timed out after ${timeoutMs} ms` : `${request.providerId} request failed: ${e instanceof Error ? e.message : String(e)}`, null, true);
+  }
+}
+
+/**
+ * 0.72.0-multimodalny-czat: strumieniowa postać operacji czatu —
+ * ten sam pre-flight co callChatCompletion (prepareChatRequest:
+ * rejestr, twardy stop pul, polityka, poświadczenie), ale
+ * odpowiedź dostawcy płynie jako SSE (stream: true), a każdy
+ * fragment tekstu trafia od razu do `onDelta` (czat pokazuje
+ * odpowiedź W TRAKCIE generowania). Wynik końcowy ma ten sam
+ * kształt co postać klasyczna — tekst, usage i wywołania
+ * narzędzi są akumulowane z delt, więc księgowość (pule,
+ * licznik per model, audyt egress) jest identyczna. Awaria
+ * w połowie strumienia to zwykły błąd failover bramki: router
+ * decyduje, co dalej (i czyści częściowy tekst po stronie
+ * klienta zdarzeniem reset). Gemini nie dostaje stream_options
+ * (jego endpoint zgodności OpenAI raportuje usage w deltach
+ * albo wcale — wtedy liczymy usage z tekstu jak podłoga
+ * Workers AI); pozostali dostawcy OpenAI-compatible dostają
+ * include_usage.
+ */
+export async function callChatCompletionStream(
+  env: Env,
+  ctx: EgressContext,
+  request: ChatCompletionRequest & { onDelta: (delta: string) => void | Promise<void> },
+): Promise<ChatCompletionResult> {
+  const prep = await prepareChatRequest(env, ctx, request);
+  const { url, headers, quotaApplies } = prep;
+  const payload: Record<string, unknown> = {
+    ...prep.payload,
+    stream: true,
+    ...(request.providerId !== 'gemini' ? { stream_options: { include_usage: true } } : {}),
+  };
+  const body = JSON.stringify(payload);
+  prep.beginBase.requestBytes = new TextEncoder().encode(body).byteLength;
+  const handle = await beginEgress(env, ctx, prep.beginBase);
+  const started = Date.now();
+  const idleMs = chatTimeoutMs(env);
+  const ctrl = new AbortController();
+  let idleTimer: ReturnType<typeof setTimeout> | undefined;
+  const armIdle = () => {
+    if (idleTimer) clearTimeout(idleTimer);
+    idleTimer = setTimeout(() => ctrl.abort(), idleMs);
+  };
+  try {
+    armIdle();
+    const res = await fetch(url, { method: 'POST', headers, body, redirect: 'manual', signal: ctrl.signal });
+    if (!res.ok) {
+      const { text, bytes } = await readBodyCapped(res, MAX_MODEL_BYTES);
+      void text;
+      await settleEgress(env, handle, 'failed', { httpStatus: res.status, responseBytes: bytes, errorCode: 'http_error', latencyMs: Date.now() - started });
+      if (quotaApplies) {
+        await recordProviderModelUsage(env.DB, {
+          provider: request.providerId,
+          model: request.modelId,
+          outcome: res.status === 429 ? 'rate_limited' : 'error',
+        }).catch(() => undefined);
+      }
+      // Jak postać klasyczna (naprawa 0.38.0): każdy błąd HTTP
+      // dostawcy jest failover — drabina idzie dalej.
+      throw new ChatProviderError('http_error', `${request.providerId} returned HTTP ${res.status}`, res.status, true);
+    }
+    if (!res.body) {
+      throw new ChatProviderError('network_error', `${request.providerId} returned no stream body`, res.status, true);
+    }
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+    let text = '';
+    let responseBytes = 0;
+    let usage: { prompt_tokens?: number; completion_tokens?: number } | undefined;
+    const toolAcc = new Map<number, { id?: string; name?: string; args: string }>();
+    const handleData = async (data: string): Promise<void> => {
+      if (data === '[DONE]') return;
+      let json: {
+        choices?: { delta?: { content?: string; tool_calls?: { index?: number; id?: string; function?: { name?: string; arguments?: string } }[] } }[];
+        usage?: { prompt_tokens?: number; completion_tokens?: number };
+      };
+      try {
+        json = JSON.parse(data) as typeof json;
+      } catch {
+        return; // linia keep-alive / częściowy JSON między chunkami — pomijamy
+      }
+      if (json.usage) usage = json.usage;
+      const delta = json.choices?.[0]?.delta;
+      if (delta?.content) {
+        text += delta.content;
+        if (text.length > 2_000_000) throw new ChatProviderError('provider_error', `${request.providerId} stream exceeded the 2M character safety cap`, res.status, true);
+        await request.onDelta(delta.content);
+      }
+      for (const tc of delta?.tool_calls ?? []) {
+        const idx = tc.index ?? 0;
+        const acc = toolAcc.get(idx) ?? { args: '' };
+        if (tc.id) acc.id = tc.id;
+        if (tc.function?.name) acc.name = tc.function.name;
+        if (tc.function?.arguments) acc.args += tc.function.arguments;
+        toolAcc.set(idx, acc);
+      }
+    };
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      armIdle();
+      responseBytes += value?.byteLength ?? 0;
+      buffer += decoder.decode(value, { stream: true });
+      let nl = buffer.indexOf('\n');
+      while (nl >= 0) {
+        const line = buffer.slice(0, nl).trim();
+        buffer = buffer.slice(nl + 1);
+        if (line.startsWith('data:')) await handleData(line.slice(5).trim());
+        nl = buffer.indexOf('\n');
+      }
+      if (Date.now() - started > 300_000) {
+        throw new ChatProviderError('timeout', `${request.providerId} stream exceeded the 300 s hard cap`, null, true);
+      }
+    }
+    const tail = buffer.trim();
+    if (tail.startsWith('data:')) await handleData(tail.slice(5).trim());
+    await settleEgress(env, handle, 'completed', { httpStatus: res.status, responseBytes, errorCode: null, latencyMs: Date.now() - started });
+    const inputTokens = usage?.prompt_tokens ?? Math.max(1, Math.ceil(request.messages.reduce((s, m) => s + m.content.length, 0) / 4));
+    const outputTokens = usage?.completion_tokens ?? Math.max(1, Math.ceil(text.length / 4));
+    if (quotaApplies) {
+      await recordFreeQuotaUsage(env.DB, request.providerId, inputTokens, new Date(), request.modelId).catch(() => undefined);
+      await recordProviderModelUsage(env.DB, {
+        provider: request.providerId,
+        model: request.modelId,
+        tokensIn: inputTokens,
+        tokensOut: outputTokens,
+        outcome: 'ok',
+      }).catch(() => undefined);
+    }
+    const toolCalls: ChatToolCall[] = [...toolAcc.entries()]
+      .sort((a, b) => a[0] - b[0])
+      .filter(([, acc]) => acc.name)
+      .map(([idx, acc]) => ({ id: acc.id ?? `call_${idx}`, name: acc.name!, arguments: acc.args || '{}' }));
+    return {
+      text,
+      usage: { inputTokens, outputTokens },
+      httpStatus: res.status,
+      ...(toolCalls.length > 0 ? { toolCalls } : {}),
+    };
+  } catch (e) {
+    if (e instanceof ChatProviderError) throw e;
+    if (quotaApplies) {
+      await recordProviderModelUsage(env.DB, { provider: request.providerId, model: request.modelId, outcome: 'error' }).catch(() => undefined);
+    }
+    const isTimeout = e instanceof Error && (e.name === 'TimeoutError' || e.name === 'AbortError');
+    const code = isTimeout ? 'timeout' : e instanceof ProviderError ? e.code : 'network_error';
+    await settleEgress(env, handle, 'failed', { errorCode: code, latencyMs: Date.now() - started }).catch(() => undefined);
+    throw new ChatProviderError(code, isTimeout ? `${request.providerId} stream idle for ${idleMs} ms` : `${request.providerId} stream failed: ${e instanceof Error ? e.message : String(e)}`, null, true);
+  } finally {
+    if (idleTimer) clearTimeout(idleTimer);
   }
 }
 

@@ -198,7 +198,7 @@ def gh_push(delta, message):
 # listą (ta sama lekcja co 0050 przy 0.68.0) — kod działał na
 # catch-guardach i panel pokazywał models_since=null; ten
 # przebieg shipa dokłada samą migrację, bez zmiany kodu.
-MIGRATIONS_TO_APPLY = ["0053_provider_model_usage.sql"]
+MIGRATIONS_TO_APPLY = ["0054_turn_attachments.sql"]
 
 # Dodatkowe bindingi plain_text dokładane przy deployu tego shipa
 # (id ceny to nie sekret — wzorzec STRIPE_PRICE_* z panelu właściciela).

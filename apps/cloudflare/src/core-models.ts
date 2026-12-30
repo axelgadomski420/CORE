@@ -2,6 +2,7 @@ import { appendAudit, newId, nowIso } from './db.js';
 import { sha256Hex } from './util.js';
 import {
   callChatCompletion,
+  callChatCompletionStream,
   callWorkersAiBinding,
   ChatProviderError,
   createModelPolicyDecision,
@@ -271,6 +272,10 @@ export async function ensureChatPolicies(db: D1Database, orgId: string): Promise
   await ensureModelPolicies(db, orgId);
   const rows: [string, string][] = [
     ['groq', CHAT_MODELS.groq],
+    // 0.72.0: model wizyjny Groq (llama-4-scout) — pierwszy kanał
+    // wizji załączników czatu (VISION_MODELS niżej); polityki jak
+    // cała płaszczyzna: public approved, confidential denied.
+    ['groq', 'meta-llama/llama-4-scout-17b-16e-instruct'],
     // llama-3.1-8b-instant and meta/muse-glimmer-30b REMOVED
     // 2026-12-16 (przyrost potwora): absent from the live Groq
     // account catalog (probe: 404) and the live NVIDIA catalog
@@ -377,6 +382,12 @@ export interface ChatAdapter {
       modelOverride?: string;
       /** EKONOMIA TOKENÓW: the route plan's output budget. */
       maxOutputTokens?: number;
+      /** 0.72.0: streaming tury — adapter HTTP płynie przez
+       * callChatCompletionStream i zgłasza każdy fragment tekstu;
+       * adaptery niestrumieniowe (podłoga Workers AI, fejki
+       * testowe) zgłaszają gotowy tekst raz, co klient widzi jako
+       * jedną deltę (nazwana degradacja, nie udawany strumień). */
+      onTextDelta?: (delta: string) => void | Promise<void>;
     },
   ): Promise<ChatCompletion>;
 }
@@ -415,13 +426,13 @@ class HttpChatAdapter implements ChatAdapter {
     ctx: ChatCallContext,
     messages: ChatMessage[],
     policyDecisionId: string,
-    hooks?: { tools?: ChatToolDef[]; modelOverride?: string; maxOutputTokens?: number },
+    hooks?: { tools?: ChatToolDef[]; modelOverride?: string; maxOutputTokens?: number; onTextDelta?: (delta: string) => void | Promise<void> },
   ): Promise<ChatCompletion> {
     if (!this.apiKey && !this.apiKey2) {
       throw new ChatProviderError('unconfigured', `${this.provider} API key is not configured; nothing was called`, null, true);
     }
-    const attempt = (credentialName?: string) =>
-      callChatCompletion(env, egressCtx(ctx), {
+    const attempt = (credentialName?: string) => {
+      const req = {
         providerId: this.provider,
         modelId: hooks?.modelOverride ?? this.model,
         messages,
@@ -429,7 +440,14 @@ class HttpChatAdapter implements ChatAdapter {
         maxOutputTokens: hooks?.maxOutputTokens ?? 512,
         ...(hooks?.tools && hooks.tools.length > 0 ? { tools: hooks.tools } : {}),
         ...(credentialName ? { credentialName } : {}),
-      });
+      };
+      // 0.72.0: gdy tura płynie strumieniem, ta sama bramka egress
+      // w postaci SSE — pre-flight i księgowość wspólne
+      // (prepareChatRequest w src/egress.ts).
+      return hooks?.onTextDelta
+        ? callChatCompletionStream(env, egressCtx(ctx), { ...req, onDelta: hooks.onTextDelta })
+        : callChatCompletion(env, egressCtx(ctx), req);
+    };
     try {
       const result = await attempt();
       return { text: result.text, inputTokens: result.usage.inputTokens, outputTokens: result.usage.outputTokens, ...(result.toolCalls ? { toolCalls: result.toolCalls } : {}) };
@@ -460,7 +478,7 @@ class WorkersAiChatAdapter implements ChatAdapter {
     ctx: ChatCallContext,
     messages: ChatMessage[],
     policyDecisionId: string,
-    hooks?: { modelOverride?: string; maxOutputTokens?: number },
+    hooks?: { modelOverride?: string; maxOutputTokens?: number; onTextDelta?: (delta: string) => void | Promise<void> },
   ): Promise<ChatCompletion> {
     if (!this.ai) {
       throw new ChatProviderError('no_provider', 'Workers AI binding (AI) is not bound in this environment', null, true);
@@ -485,6 +503,10 @@ class WorkersAiChatAdapter implements ChatAdapter {
       ...(hooks?.maxOutputTokens ? { maxOutputTokens: hooks.maxOutputTokens } : {}),
     })) as { response?: unknown; usage?: { prompt_tokens?: number; completion_tokens?: number } };
     const text = typeof out?.response === 'string' ? out.response : '';
+    // 0.72.0: binding nie strumieniuje — gotowy tekst zgłaszamy
+    // jako jedną deltę (klient widzi odpowiedź podłogi naraz;
+    // nazwana degradacja strumienia, nie jego imitacja).
+    if (text && hooks?.onTextDelta) await hooks.onTextDelta(text);
     return {
       text,
       inputTokens: out?.usage?.prompt_tokens ?? Math.max(1, Math.ceil(transcript.length / 4)),
@@ -519,7 +541,7 @@ class FakeChatAdapter implements ChatAdapter {
     _ctx: ChatCallContext,
     messages: ChatMessage[],
     _policyDecisionId: string,
-    hooks?: { isCancelled?: () => Promise<boolean>; tools?: ChatToolDef[] },
+    hooks?: { isCancelled?: () => Promise<boolean>; tools?: ChatToolDef[]; onTextDelta?: (delta: string) => void | Promise<void> },
   ): Promise<ChatCompletion> {
     const lastUser = [...messages].reverse().find((m) => m.role === 'user')?.content ?? '';
     if (lastUser.includes(`FAIL:${this.provider}`)) {
@@ -547,6 +569,7 @@ class FakeChatAdapter implements ChatAdapter {
     if (imageMsg?.imageDataUrl) {
       const hash = await sha256Hex(imageMsg.imageDataUrl);
       const text = `core-fake-vision:${this.provider}:${hash.slice(0, 12)}`;
+      if (hooks?.onTextDelta) await emitFakeDeltas(hooks.onTextDelta, text);
       return { text, inputTokens: 25, outputTokens: 8 };
     }
     // CF-12 function-calling markers (test scaffolding): a tool
@@ -555,6 +578,7 @@ class FakeChatAdapter implements ChatAdapter {
     // fake request that tool call when tools are offered.
     if (messages.some((m) => m.role === 'tool')) {
       const text = `core-fake:${this.provider}:tool-done`;
+      if (hooks?.onTextDelta) await emitFakeDeltas(hooks.onTextDelta, text);
       return { text, inputTokens: 10, outputTokens: 8 };
     }
     const fcAt = lastUser.indexOf('FC_CALL:');
@@ -575,7 +599,18 @@ class FakeChatAdapter implements ChatAdapter {
     }
     const hash = await sha256Hex(lastUser);
     const text = `core-fake:${this.provider}:${hash.slice(0, 12)}`;
+    if (hooks?.onTextDelta) await emitFakeDeltas(hooks.onTextDelta, text);
     return { text, inputTokens: Math.max(1, Math.ceil(lastUser.length / 4)), outputTokens: Math.max(1, Math.ceil(text.length / 4)) };
+  }
+}
+
+/** 0.72.0: fejk testowy emituje odpowiedź w trzech kawałkach,
+ * żeby testy strumienia widziały prawdziwe zdarzenia delta
+ * (wciąż fejk — tekst niesie prefiks core-fake jak zawsze). */
+async function emitFakeDeltas(onDelta: (delta: string) => void | Promise<void>, text: string): Promise<void> {
+  const third = Math.max(1, Math.ceil(text.length / 3));
+  for (let i = 0; i < text.length; i += third) {
+    await onDelta(text.slice(i, i + third));
   }
 }
 
@@ -624,7 +659,9 @@ export function chatProviderStatus(env: Env): { provider: ChatProviderId; model:
  * klucza): jedynym kanałem wizji jest GEMINI — zarejestrowany
  * model slotu (gemini-2.5-flash) jest multimodalny, a klucz
  * AI Studio właściciela potwierdził żywą odpowiedź tego
- * samego dnia (konektor custom.google-gemini). Pozostali
+ * samego dnia (konektor custom.google-gemini). [Zdanie o
+ * „jedynym kanale" dotyczy stanu 0.49.0 — przyrost 0.72.0
+ * dokłada Groq jako pierwszy kanał, patrz niżej.] Pozostali
  * dostawcy nadal NIE są kanałami wizji: modele Groq są
  * tekstowe, model czatu Workers AI jest tekstowy, NVIDIA
  * siedzi na warunkach trial z niezweryfikowaną wizją,
@@ -633,8 +670,35 @@ export function chatProviderStatus(env: Env): { provider: ChatProviderId; model:
  * wymyśleniem zdolności. Bez sekretu GEMINI_API_KEY na
  * Workerze wizja raportuje uczciwie `vision_unconfigured`
  * i kamera się nie włącza (tryb ciemny, jak reszta slotu).
+ *
+ * 0.72.0-multimodalny-czat (polecenie właściciela 2026-12-30:
+ * czytanie zdjęć w czacie, routing wizji przez Groq / Workers
+ * AI free): PIERWSZYM kanałem wizji zostaje GROQ z modelem
+ * meta-llama/llama-4-scout-17b-16e-instruct — multimodalny
+ * model z katalogu Groq na darmowym tierze, dokładany do
+ * rejestru egress (GROQ_CHAT_MODELS) i polityk czatu tym samym
+ * przyrostem. To NIE jest główny model czatu Groq (gpt-oss-120b
+ * zostaje tekstową głową) — scout wchodzi wyłącznie przez
+ * VISION_MODELS jako modelOverride tur obrazowych. Gdyby konto
+ * Groq nie miało scouta w katalogu, próba pada uczciwie
+ * (404 → failover) i turę przejmuje Gemini — dokładnie jak
+ * każda inna nieobecna trasa drabiny. Workers AI NIE wchodzi
+ * do wizji: ścieżka bindingu niesie ModelTaskPayload (tekst),
+ * nie części obrazowe — nazwanie jej kanałem wizji byłoby
+ * wymyśleniem zdolności, której kontrakt nie ma. NVIDIA nie
+ * jest kanałem wizji z zasady właściciela (treści użytkownika
+ * nie idą do NVIDIA).
  */
-export const VISION_PROVIDERS: readonly ChatProviderId[] = ['gemini'];
+export const VISION_PROVIDERS: readonly ChatProviderId[] = ['groq', 'gemini'];
+
+/** Model wizyjny per dostawca wizji (modelOverride tur
+ * obrazowych): Groq — llama-4-scout; Gemini — jego główny
+ * model slotu jest multimodalny, więc nadpisanie jest tożsame
+ * z modelem czatu. */
+export const VISION_MODELS: Partial<Record<ChatProviderId, string>> = {
+  groq: 'meta-llama/llama-4-scout-17b-16e-instruct',
+  gemini: 'gemini-2.5-flash',
+};
 
 export function visionProviderStatus(env: Env): { provider: ChatProviderId; model: string; status: 'ready' | 'unconfigured' | 'unverified_live' }[] {
   return chatProviderStatus(env).filter((s) => (VISION_PROVIDERS as readonly string[]).includes(s.provider));
@@ -663,6 +727,7 @@ export async function runVisionTurn(
     sessionId: `vision:${newId()}`,
     generation: 0,
     onlyProviders: VISION_PROVIDERS,
+    modelOverrides: VISION_MODELS,
     messages: [
       {
         role: 'system',
@@ -762,6 +827,31 @@ export async function runChatTurn(
      * only ever visit vision-capable providers — the others are
      * not attempted and not recorded as attempts). */
     onlyProviders?: readonly ChatProviderId[];
+    /** 0.72.0: per-provider model override for the whole turn
+     * (vision turns serve Groq with llama-4-scout, not with the
+     * text primary) — wins over the light-class model, and the
+     * policy gate, ledger and result all name the EFFECTIVE
+     * model, exactly like the light override. */
+    modelOverrides?: Partial<Record<ChatProviderId, string>>;
+    /** 0.72.0: providers removed from this turn's chain before
+     * any attempt (turns carrying attachment content — document
+     * text, transcripts — never visit 'nvidia': the owner's rule
+     * that user content does not go to NVIDIA). */
+    excludeProviders?: readonly ChatProviderId[];
+    /** 0.72.0: this turn must be served by the FREE chain only —
+     * the optimizer's paid fallback is skipped even when the
+     * owner configured it (attachment content never buys a paid
+     * call; the free-only rule with a hard stop). */
+    freeOnly?: boolean;
+    /** 0.72.0: live-answer streaming — every text fragment the
+     * serving adapter produces is reported here as it arrives;
+     * non-streaming rungs (Workers AI floor, cache, rules, paid
+     * fallback) report their whole text once. When an attempt
+     * fails AFTER emitting fragments and the ladder moves on,
+     * onStreamReset fires first so the client can drop the dead
+     * attempt's partial text before the next attempt streams. */
+    onTextDelta?: (delta: string) => void | Promise<void>;
+    onStreamReset?: () => void | Promise<void>;
     /** CF-12: executes one model-requested tool call (schema
      * validation, approval gate and the egress executor live in
      * src/core.ts) and returns the content the model continues
@@ -820,6 +910,15 @@ export async function runChatTurn(
     const allowed = new Set<string>(input.onlyProviders);
     for (let i = order.length - 1; i >= 0; i--) {
       if (!allowed.has(order[i]!)) order.splice(i, 1);
+    }
+  }
+  // 0.72.0: excludeProviders (załączniki: treść użytkownika nie
+  // idzie do NVIDIA) — ten sam filtr co onlyProviders, odwrotny
+  // znak: nazwani dostawcy wypadają z kolejki PRZED próbami.
+  if (input.excludeProviders) {
+    const banned = new Set<string>(input.excludeProviders);
+    for (let i = order.length - 1; i >= 0; i--) {
+      if (banned.has(order[i]!)) order.splice(i, 1);
     }
   }
 
@@ -928,7 +1027,7 @@ export async function runChatTurn(
     // gate, the policy decision, the ledger and the result all
     // name the EFFECTIVE model, so the record never claims the
     // primary answered when the small model did.
-    const effectiveModel = (weightClass === 'light' ? CHAT_LIGHT_MODELS[providerId] : undefined) ?? adapter.model;
+    const effectiveModel = input.modelOverrides?.[providerId] ?? (weightClass === 'light' ? CHAT_LIGHT_MODELS[providerId] : undefined) ?? adapter.model;
     // NAPRAWA 0.38.2 (weryfikacja na żywo 0.38.1): podłoga
     // budżetu modelu rozumującego także na płaszczyźnie czatu.
     // Lekka tura na podłodze Workers AI (Qwen3, model
@@ -999,6 +1098,17 @@ export async function runChatTurn(
       await finishRun('failed');
       return { status: 'failed', attempts, error: `llm_optimizer_run_limit: ${guard.reason} after ${guard.steps} model calls in this turn` };
     }
+    // 0.72.0: opakowanie strumienia tej próby — liczy, czy próba
+    // zdążyła wyemitować fragmenty, zanim padła; przy failoverze
+    // router zgłasza reset, żeby klient wyrzucił częściowy tekst
+    // martwej próby, nim następna zacznie płynąć.
+    let attemptStreamed = false;
+    const attemptDelta = input.onTextDelta
+      ? async (d: string) => {
+          if (d) attemptStreamed = true;
+          await input.onTextDelta!(d);
+        }
+      : undefined;
     try {
       const offerTools = toolsOffered;
       const toolsForAdapter = offerTools && adapter.supportsTools ? input.tools : undefined;
@@ -1012,6 +1122,7 @@ export async function runChatTurn(
           isCancelled: input.isCancelled,
           ...(toolsForAdapter ? { tools: toolsForAdapter } : {}),
           ...(effectiveModel !== adapter.model ? { modelOverride: effectiveModel } : {}),
+          ...(attemptDelta ? { onTextDelta: attemptDelta } : {}),
           maxOutputTokens: attemptOutputBudget,
         },
       );
@@ -1064,6 +1175,7 @@ export async function runChatTurn(
             isCancelled: input.isCancelled,
             tools: toolsForAdapter,
             ...(effectiveModel !== adapter.model ? { modelOverride: effectiveModel } : {}),
+            ...(attemptDelta ? { onTextDelta: attemptDelta } : {}),
             maxOutputTokens: attemptOutputBudget,
           },
         );
@@ -1094,6 +1206,7 @@ export async function runChatTurn(
           latencyMs: Date.now() - attemptStart,
           errorMessage: 'empty_response: provider completed with empty text; the ladder moves on within the same turn',
         });
+        if (attemptStreamed && input.onStreamReset) await input.onStreamReset();
         continue;
       }
       const attempt: ChatAttempt = { provider: providerId, model: effectiveModel, status: 'ok' };
@@ -1174,6 +1287,7 @@ export async function runChatTurn(
         }
       }
       await settleRunStep(db, { organizationId: input.organizationId, runId });
+      if (err.failover && attemptStreamed && input.onStreamReset) await input.onStreamReset();
       if (!err.failover) {
         await finishRun('failed');
         return { status: 'failed', attempts, error: `${err.code}: ${err.message}` };
@@ -1208,7 +1322,11 @@ export async function runChatTurn(
   // Text-only on purpose — tool calling stays on the free chain.
   // The quota gate above narrows this spec: never on a turn where
   // a guarded provider stands quota-exhausted.
-  if (routePlan.paid && !quotaDegraded) {
+  // 0.72.0: tury freeOnly (załączniki) NIGDY nie kupują płatnego
+  // fallbacku — treść użytkownika nie staje się powodem wydatku,
+  // a zasada „tylko darmowe tiery, twardy stop" wygrywa z planem
+  // trasy optymalizatora.
+  if (routePlan.paid && !quotaDegraded && !input.freeOnly) {
     const paidEntry = routePlan.paid;
     const paidStart = Date.now();
     try {
@@ -1250,6 +1368,7 @@ export async function runChatTurn(
           latencyMs: Date.now() - paidStart,
         });
         await settleRunStep(db, { organizationId: input.organizationId, runId, inputTokens: paidIn, outputTokens: paidOut, estCostUsd: cost });
+        if (input.onTextDelta && completion.text) await input.onTextDelta(completion.text);
         await finishRun('completed');
         return {
           status: 'completed',
@@ -1287,6 +1406,7 @@ export async function runChatTurn(
     if (cacheHash) {
       const hit = await cacheLookup(db, input.organizationId, cacheHash).catch(() => null);
       if (hit) {
+        if (input.onTextDelta && hit.answer_text) await input.onTextDelta(hit.answer_text);
         await finishRun('completed');
         return {
           status: 'completed',
@@ -1303,6 +1423,7 @@ export async function runChatTurn(
       }
     }
     const rules = rulesReply(lastUserMessage.content);
+    if (input.onTextDelta && rules.text) await input.onTextDelta(rules.text);
     await finishRun('completed');
     return { status: 'completed', text: rules.text, attempts, served_by: 'rules', brain_mode: 'rules_only', weight_class: weightClass, ...(quotaDegraded ? { quota_degraded: true } : {}) };
   }

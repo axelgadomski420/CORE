@@ -71,7 +71,7 @@ describe('0.64 powłoka: motyw Concordia domyślny, dawne wyglądy zostają', ()
   });
 
   it('service worker ma nową nazwę cache z rodziny core-shell', () => {
-    expect(pub('sw.js')).toContain("core-shell-v32-dna-pro");
+    expect(pub('sw.js')).toContain("core-shell-v33-multimodalny-czat");
   });
 });
 

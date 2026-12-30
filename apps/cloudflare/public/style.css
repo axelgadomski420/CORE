@@ -472,6 +472,24 @@ html[data-look="concordia"] .hero .hero-mark { color: #3d348b; opacity: 0.55; }
 }
 .casechip b { color: var(--ink); }
 .casechip:hover { border-color: var(--acc); }
+/* 0.72.0: załączniki czatu — chipy nad polem i w dymkach */
+.attrow { display: flex; gap: 8px; flex-wrap: wrap; }
+.attrow[hidden] { display: none; }
+.attchip {
+  display: inline-flex; align-items: center; gap: 7px;
+  padding: 4px 10px; border-radius: 999px;
+  border: 1px solid var(--line); background: var(--surface);
+  font-size: 12.5px; color: var(--ink-2);
+  max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.attchip .attx {
+  border: none; background: transparent; color: var(--ink-3);
+  font-size: 15px; line-height: 1; cursor: pointer; padding: 0 2px;
+}
+.attchip .attx:hover { color: var(--ink); }
+.msg .attchips { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 8px; }
+.msg.user .attchip { border-color: rgba(255, 255, 255, 0.35); background: rgba(255, 255, 255, 0.14); color: inherit; }
+.msg.live .src { color: var(--acc); }
 .typing { display: inline-flex; gap: 5px; padding: 14px 16px; }
 .typing i { width: 7px; height: 7px; border-radius: 50%; background: var(--ink-3); animation: blink 1.2s infinite; }
 .typing i:nth-child(2) { animation-delay: 0.2s; }

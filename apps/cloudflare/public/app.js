@@ -507,18 +507,34 @@ function renderChat() {
   hero.insertAdjacentHTML('afterbegin', AX_MARK_SVG);
   const msgs = h('div', { class: 'msgs', id: 'chatMsgs', 'aria-live': 'polite' });
   const chip = h('button', { class: 'casechip', id: 'caseChip', type: 'button', title: 'Nazwa bieżącej sprawy — pojedzie z Tobą do aplikacji', onclick: editCaseChip });
+  const full = stage() === 'full';
+  const attInput = h('input', {
+    type: 'file', id: 'attInput', multiple: 'multiple',
+    accept: 'image/png,image/jpeg,.pdf,.txt,.md,.csv,.json,.mp3,.wav,.m4a,.ogg,.oga,.webm,.flac,audio/*',
+    style: 'display:none', 'aria-label': 'Wybierz załączniki do wiadomości',
+  });
+  attInput.addEventListener('change', onAttFilesPicked);
   const composer = h('div', { class: 'composer' },
     h('div', { class: 'row' }, chip,
       h('span', { class: 'spacer' }),
       h('button', { class: 'btn ghost sm', type: 'button', text: 'Nowa rozmowa', onclick: newConversation })),
+    h('div', { class: 'attrow', id: 'attRow', hidden: 'hidden' }),
+    attInput,
     h('div', { class: 'line' },
+      full
+        ? h('button', { class: 'btn ghost', id: 'composerAttach', type: 'button', text: 'Załącz', title: 'Dodaj zdjęcie, dokument albo nagranie — CORE je przeczyta', onclick: () => { const i = $('attInput'); if (i) i.click(); } })
+        : null,
       h('textarea', { id: 'composerText', rows: '2', placeholder: 'Napisz do CORE… (Enter wysyła, Shift+Enter — nowa linia)', 'aria-label': 'Wiadomość do CORE' }),
       h('button', { class: 'btn', id: 'composerSend', type: 'button', text: 'Wyślij', onclick: sendChat })),
+    full
+      ? h('p', { class: 'small muted', text: 'Załączniki: maks. 3 na wiadomość — zdjęcie PNG/JPG do 500 KB, dokument do 1 MB (PDF, TXT, MD, CSV, JSON), nagranie do 8 MB (MP3, WAV, M4A, OGG, WEBM, FLAC). Odpowiedź pojawia się na żywo, w trakcie pisania.' })
+      : null,
   );
   const wrap = h('div', { class: 'chat-wrap' }, msgs, composer);
   view.append(hero, wrap);
   for (const m of S.msgs) drawMsg(m);
   renderCaseChip();
+  renderAttChips();
   const ta = $('composerText');
   ta.addEventListener('keydown', (ev) => {
     if (ev.key === 'Enter' && !ev.shiftKey) { ev.preventDefault(); sendChat(); }
@@ -539,9 +555,23 @@ async function loadChatStatus() {
 function drawMsg(m) {
   const box = $('chatMsgs');
   if (!box) return;
-  const body = h('div', { text: m.text });
+  // 0.72.0: bloki załączników ([Załączony dokument: …] /
+  // [Transkrypcja załączonego nagrania: …]) NIE wiszą w dymku
+  // jako ściana tekstu — dymek pokazuje wiadomość użytkownika
+  // i chipy załączników; pełna treść bloku żyje w historii
+  // rozmowy po stronie serwera.
+  let displayText = m.text;
+  if (m.who === 'user') displayText = displayText.split(/\n\n\[Załącz/)[0];
+  const body = h('div', { text: displayText });
   body.style.whiteSpace = 'pre-wrap';
   const node = h('div', { class: 'msg ' + (m.who === 'user' ? 'user' : 'core') }, body);
+  if (m.attachments && m.attachments.length) {
+    const chips = h('div', { class: 'attchips' });
+    for (const a of m.attachments) {
+      chips.append(h('span', { class: 'attchip', text: attKindLabel(a.kind) + ': ' + a.name }));
+    }
+    node.append(chips);
+  }
   if (m.src) node.append(h('span', { class: 'src', text: m.src }));
   if (m.who === 'core' && 'speechSynthesis' in window) {
     node.append(h('div', { class: 'acts' },
@@ -584,6 +614,197 @@ function showTyping() {
   scrollMsgs();
   return t;
 }
+/* ============================================================
+ * 0.72.0 — ZAŁĄCZNIKI CZATU I ODPOWIEDZI NA ŻYWO.
+ * Załącznik: zdjęcie (PNG/JPG ≤ 500 KB), dokument (PDF/TXT/MD/
+ * CSV/JSON ≤ 1 MB) albo nagranie (audio ≤ 8 MB), maks. 3 na
+ * wiadomość — te same limity egzekwuje serwer (src/attachments.ts),
+ * klient sprawdza je wcześniej, żeby odrzucenie nie zaskakiwało.
+ * Odpowiedź płynie strumieniem SSE: dymek rośnie w trakcie
+ * generowania; padnięty strumień NIE wysyła tury drugi raz —
+ * odpowiedź jest odzyskiwana ze stanu sesji (tura domyka się
+ * po stronie serwera), a klasyczny POST wraca tylko, gdy serwer
+ * tury w ogóle nie przyjął.
+ * ============================================================ */
+S.pendingAtts = [];
+S.turnGen = 0;
+const ATT_LIMITS = { image: 500 * 1000, document: 1000 * 1000, audio: 8 * 1000 * 1000, max: 3 };
+function attKindLabel(kind) {
+  return kind === 'image' ? 'Zdjęcie' : kind === 'audio' ? 'Nagranie' : 'Dokument';
+}
+function attKindOf(file) {
+  const name = (file.name || '').toLowerCase();
+  const mime = (file.type || '').toLowerCase();
+  if (mime === 'image/png' || mime === 'image/jpeg' || /\.(png|jpe?g)$/.test(name)) return 'image';
+  if (mime === 'application/pdf' || mime.startsWith('text/') || mime === 'application/json' || /\.(pdf|txt|md|csv|json|log|xml|html?)$/.test(name)) return 'document';
+  if (mime.startsWith('audio/') || /\.(mp3|wav|m4a|ogg|oga|webm|flac|mp4)$/.test(name)) return 'audio';
+  return null;
+}
+function onAttFilesPicked(ev) {
+  const files = Array.from((ev.target && ev.target.files) || []);
+  ev.target.value = '';
+  for (const f of files) {
+    if (S.pendingAtts.length >= ATT_LIMITS.max) { toast('Maks. 3 załączniki na wiadomość — kolejne wyślij w następnej.'); break; }
+    const kind = attKindOf(f);
+    if (!kind) { toast('Nie obsługuję pliku „' + f.name + '”. Obsługiwane: zdjęcia PNG/JPG, dokumenty PDF/TXT/MD/CSV/JSON i nagrania audio.'); continue; }
+    if (f.size > ATT_LIMITS[kind]) { toast('Plik „' + f.name + '” jest za duży — limit dla tego rodzaju to ' + Math.round(ATT_LIMITS[kind] / 1000) + ' KB.'); continue; }
+    const reader = new FileReader();
+    reader.onload = () => {
+      const dataUrl = String(reader.result || '');
+      const b64 = dataUrl.split(',')[1] || '';
+      if (!b64) { toast('Nie udało się wczytać pliku „' + f.name + '”.'); return; }
+      S.pendingAtts.push({ kind, name: f.name, mime: f.type || '', size_bytes: f.size, data_base64: b64 });
+      renderAttChips();
+    };
+    reader.onerror = () => toast('Nie udało się wczytać pliku „' + f.name + '”.');
+    reader.readAsDataURL(f);
+  }
+}
+function renderAttChips() {
+  const row = $('attRow');
+  if (!row) return;
+  row.replaceChildren();
+  if (!S.pendingAtts.length) { row.setAttribute('hidden', 'hidden'); return; }
+  row.removeAttribute('hidden');
+  S.pendingAtts.forEach((a, i) => {
+    row.append(h('span', { class: 'attchip' },
+      h('span', { text: attKindLabel(a.kind) + ': ' + a.name }),
+      h('button', { class: 'attx', type: 'button', text: '×', title: 'Usuń załącznik', onclick: () => { S.pendingAtts.splice(i, 1); renderAttChips(); } })));
+  });
+}
+function drawLiveMsg() {
+  const box = $('chatMsgs');
+  const body = h('div', { text: '' });
+  body.style.whiteSpace = 'pre-wrap';
+  const node = h('div', { class: 'msg core live' }, body, h('span', { class: 'src', text: 'CORE pisze…' }));
+  if (box) { box.append(node); scrollMsgs(); }
+  return {
+    setText(t) { body.textContent = t; scrollMsgs(); },
+    remove() { node.remove(); },
+  };
+}
+function finalizeTurnPayload(r) {
+  if (r.status === 'completed' && typeof r.reply === 'string') {
+    let src = '';
+    if (r.served_by === 'rules' || r.brain_mode === 'rules_only') src = 'odpowiedź z reguł (bez modelu)';
+    else if (r.model) src = String(r.model);
+    if (r.served_by && /fallback|backup|zapas/.test(String(r.served_by))) src = (src ? src + ' · ' : '') + 'po przełączeniu na dostawcę zapasowego';
+    if (typeof r.minutes_remaining === 'number') src = (src ? src + ' · ' : '') + 'minuty głosowe: ' + r.minutes_remaining;
+    if (typeof r.generation === 'number') S.turnGen = r.generation;
+    addMsg('core', r.reply, { src });
+  } else if (r.status === 'interrupted') {
+    addMsg('core', 'Przerwano mi w pół zdania — napisz jeszcze raz, proszę.', {});
+  } else {
+    addMsg('core', humanMsg(r.error && r.error.message, 'Nie udało mi się teraz odpowiedzieć. Spróbuj jeszcze raz za chwilę.'), {});
+  }
+  refreshApprovalsBadge();
+}
+async function recoverTurnFromSession() {
+  // Strumień padł, ale tura żyje po stronie serwera (waitUntil):
+  // czekamy na jej zapis w sesji zamiast wysyłać drugi raz.
+  let sawUserTurn = false;
+  for (let i = 0; i < 6; i++) {
+    await new Promise((resolve) => setTimeout(resolve, 2500));
+    try {
+      const s = await api('/v1/core/sessions/' + S.chatSessionId);
+      const turns = (s && s.turns) || [];
+      if (turns.some((t) => t.role === 'user' && t.generation > S.turnGen)) sawUserTurn = true;
+      const answer = turns.filter((t) => t.role === 'assistant' && t.generation > S.turnGen).pop();
+      if (answer) {
+        return { status: 'completed', reply: answer.content, model: answer.model, generation: answer.generation };
+      }
+    } catch (e) { /* próbujemy dalej */ }
+  }
+  return sawUserTurn ? 'accepted' : 'retry';
+}
+async function sendTurnLive(text, atts) {
+  const live = drawLiveMsg();
+  let finalPayload = null;
+  let errorPayload = null;
+  let gotDelta = false;
+  let partial = '';
+  try {
+    const res = await fetch('/v1/core/sessions/' + S.chatSessionId + '/turns', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        text,
+        stream: true,
+        ...(atts.length ? { attachments: atts.map((a) => ({ name: a.name, mime: a.mime, data_base64: a.data_base64 })) } : {}),
+      }),
+    });
+    const ctype = res.headers.get('content-type') || '';
+    if (!ctype.includes('text/event-stream')) {
+      // Serwer odpowiedział klasycznie (bramka, błąd) — ta sama
+      // obsługa co zwykły POST, bez drugiej wysyłki.
+      const r = await res.json().catch(() => ({}));
+      live.remove();
+      if (!res.ok) throw { status: res.status, code: (r.error && r.error.code) || ('http_' + res.status), message: (r.error && r.error.message) || '' };
+      finalizeTurnPayload(r);
+      return;
+    }
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buf = '';
+    const handleEvent = (event, dataStr) => {
+      let data = {};
+      try { data = JSON.parse(dataStr); } catch (e) { return; }
+      if (event === 'delta') { gotDelta = true; partial += data.text || ''; live.setText(partial); }
+      else if (event === 'reset') { partial = ''; live.setText(''); }
+      else if (event === 'done') finalPayload = data;
+      else if (event === 'error') errorPayload = data;
+    };
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buf += decoder.decode(value, { stream: true });
+      let idx = buf.indexOf('\n\n');
+      while (idx >= 0) {
+        const rawEvent = buf.slice(0, idx);
+        buf = buf.slice(idx + 2);
+        let event = 'message';
+        let dataStr = '';
+        for (const line of rawEvent.split('\n')) {
+          if (line.startsWith('event:')) event = line.slice(6).trim();
+          else if (line.startsWith('data:')) dataStr += line.slice(5).trim();
+        }
+        handleEvent(event, dataStr);
+        idx = buf.indexOf('\n\n');
+      }
+    }
+  } catch (e) {
+    if (e && typeof e.status === 'number') { live.remove(); throw e; }
+    errorPayload = errorPayload || { network: true };
+  }
+  if (finalPayload) { live.remove(); finalizeTurnPayload(finalPayload); return; }
+  if (errorPayload && errorPayload.status === 'failed') { live.remove(); finalizeTurnPayload(errorPayload); return; }
+  if (errorPayload && errorPayload.error && !gotDelta) {
+    // Nazwane odrzucenie PRZED generacją (załącznik, bramka) —
+    // komunikat serwera jest po polsku i mówi, co poprawić.
+    live.remove();
+    const msg = errorPayload.error.code === 'internal_error' ? '' : (errorPayload.error.message || '');
+    addMsg('core', humanMsg(msg, 'Nie udało mi się teraz odpowiedzieć. Spróbuj jeszcze raz za chwilę.'), {});
+    return;
+  }
+  // Strumień urwany w trakcie: odzyskaj domkniętą turę z sesji.
+  const recovered = await recoverTurnFromSession();
+  live.remove();
+  if (recovered && recovered !== 'accepted' && recovered !== 'retry') { finalizeTurnPayload(recovered); return; }
+  if (recovered === 'retry') {
+    // Serwer tury nie przyjął (brak śladu w sesji) — dopiero
+    // teraz klasyczny POST jest bezpieczny i nie zdubluje tury.
+    const r = await api('/v1/core/sessions/' + S.chatSessionId + '/turns', {
+      method: 'POST',
+      body: JSON.stringify({ text, ...(atts.length ? { attachments: atts.map((a) => ({ name: a.name, mime: a.mime, data_base64: a.data_base64 })) } : {}) }),
+    });
+    finalizeTurnPayload(r);
+    return;
+  }
+  addMsg('core', gotDelta && partial
+    ? partial + '\n\n[Połączenie strumienia zostało przerwane — odpowiedź może być niepełna. Twoja wiadomość jest zapisana w rozmowie.]'
+    : 'Połączenie zostało przerwane, zanim odpowiedź dotarła. Twoja wiadomość jest zapisana — odśwież stronę, żeby zobaczyć stan rozmowy.', {});
+}
 function editCaseChip() {
   const chip = $('caseChip');
   if (!chip || chip.dataset.editing === '1') return;
@@ -604,6 +825,8 @@ async function newConversation() {
     api('/v1/core/sessions/' + S.chatSessionId + '/end', { method: 'POST', body: '{}' }).catch(() => {});
   }
   S.chatSessionId = null;
+  S.turnGen = 0;
+  S.pendingAtts = [];
   S.msgs = [];
   saveMsgs();
   renderChat();
@@ -614,40 +837,29 @@ async function sendChat() {
   if (S.chatBusy) return;
   const ta = $('composerText');
   const text = (ta.value || '').trim();
-  if (!text) return;
+  const atts = S.pendingAtts.slice();
+  if (!text && !atts.length) return;
   ta.value = '';
   ta.style.height = 'auto';
-  addMsg('user', text, {});
+  S.pendingAtts = [];
+  renderAttChips();
+  addMsg('user', text, atts.length ? { attachments: atts.map((a) => ({ kind: a.kind, name: a.name, mime: a.mime, size_bytes: a.size_bytes })) } : {});
   if (stage() !== 'full') {
-    const reply = guideReply(text);
+    const reply = guideReply(text || 'Załączam plik.');
     setTimeout(() => addMsg('core', reply.text, { src: reply.src, actions: reply.actions }), 250);
     return;
   }
   S.chatBusy = true;
   $('composerSend').toggleAttribute('disabled', true);
-  const typing = showTyping();
   try {
     if (!S.chatSessionId) {
       const created = await api('/v1/core/sessions', { method: 'POST', body: JSON.stringify({ mode: 'text' }) });
       S.chatSessionId = created.id || created.session_id;
     }
-    const r = await api('/v1/core/sessions/' + S.chatSessionId + '/turns', { method: 'POST', body: JSON.stringify({ text }) });
-    if (typing) typing.remove();
-    if (r.status === 'completed' && typeof r.reply === 'string') {
-      let src = '';
-      if (r.served_by === 'rules' || r.brain_mode === 'rules_only') src = 'odpowiedź z reguł (bez modelu)';
-      else if (r.model) src = String(r.model);
-      if (r.served_by && /fallback|backup|zapas/.test(String(r.served_by))) src = (src ? src + ' · ' : '') + 'po przełączeniu na dostawcę zapasowego';
-      if (typeof r.minutes_remaining === 'number') src = (src ? src + ' · ' : '') + 'minuty głosowe: ' + r.minutes_remaining;
-      addMsg('core', r.reply, { src });
-    } else if (r.status === 'interrupted') {
-      addMsg('core', 'Przerwano mi w pół zdania — napisz jeszcze raz, proszę.', {});
-    } else {
-      addMsg('core', humanMsg(r.error && r.error.message, 'Nie udało mi się teraz odpowiedzieć. Spróbuj jeszcze raz za chwilę.'), {});
-    }
-    refreshApprovalsBadge();
+    // 0.72.0: odpowiedź płynie na żywo (SSE) — dymek rośnie
+    // w trakcie generowania; szczegóły i fallbacki: sendTurnLive.
+    await sendTurnLive(text, atts);
   } catch (e) {
-    if (typing) typing.remove();
     if (e && e.status === 401) {
       S.me = null; S.role = 'user'; renderWho();
       addMsg('core', 'Sesja wygasła — zaloguj się ponownie, aby rozmawiać dalej.', { actions: [{ label: 'Zaloguj się', view: 'profile' }] });
