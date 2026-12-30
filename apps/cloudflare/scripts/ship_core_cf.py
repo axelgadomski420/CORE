@@ -192,7 +192,13 @@ def gh_push(delta, message):
 # sms_verified_at + tabela sms_attempts limitów) — weryfikacja
 # SMS numeru przez Firebase Phone Auth, fail-closed na sekret
 # FIREBASE_SERVICE_ACCOUNT_JSON.
-MIGRATIONS_TO_APPLY = []  # 0.70.0-perfekcja: bez nowych migracji (powłoka statyczna, tabela kwot, teksty numeru)
+# Ship 0.71.0-panel-admin: migracja 0053 (provider_model_
+# usage_daily — licznik zużycia API per dostawca+model dla
+# panelu admina). UWAGA: pierwszy ship 0.71.0 wyszedł z pustą
+# listą (ta sama lekcja co 0050 przy 0.68.0) — kod działał na
+# catch-guardach i panel pokazywał models_since=null; ten
+# przebieg shipa dokłada samą migrację, bez zmiany kodu.
+MIGRATIONS_TO_APPLY = ["0053_provider_model_usage.sql"]
 
 # Dodatkowe bindingi plain_text dokładane przy deployu tego shipa
 # (id ceny to nie sekret — wzorzec STRIPE_PRICE_* z panelu właściciela).

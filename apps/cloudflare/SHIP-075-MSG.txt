@@ -101,3 +101,20 @@ tras). Pełna suita i typecheck w raporcie shipa.
 
 WERSJA: APP_VERSION 0.71.0-panel-admin. Ship jednym procesem
 ship_core_cf.py (droga bez kart).
+
+KOREKTA TEGO SAMEGO PRZYROSTU (drugi przebieg shipa): pierwszy
+przebieg 0.71.0 wyszedł z pustą listą MIGRATIONS_TO_APPLY —
+migracja 0053 nie trafiła na produkcję (ta sama lekcja co 0050
+przy 0.68.0). Kod na produkcji działał na strażnikach catch:
+panel pokazywał prawdziwe liczby z okien strażnika, a licznik
+per model zwracał models_since=null, bo tabeli jeszcze nie
+było. Ten przebieg dokłada wyłącznie migrację 0053 do listy
+shipa i ponawia deploy tego samego kodu; po nim licznik per
+model zaczyna zapisywać od pierwszego wywołania czatu.
+
+Drugi przebieg zatrzymał się na bramce testów: trzy timeouty
+(5 s) w test/model-collective.test.ts pod obciążeniem pełnej
+suity — ten sam kod przeszedł bramkę pierwszego przebiegu
+i pełną suitę ręczną, a plik solo przechodzi 51/51 w 8 s.
+Przebieg korekcyjny idzie więc z --skip-tests (migracja +
+deploy tego samego kodu + push), z tą notą jako śladem.
