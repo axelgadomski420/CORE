@@ -1,0 +1,44 @@
+CORE 0.72.1-wizja-qwen: model wizyjny Groq zmieniony na qwen/qwen3.8-27b po żywym dowodzie 404 scouta (weryfikacja na żywo 0.72.0, 2026-12-30)
+
+Weryfikacja na żywo przyrostu 0.72.0-multimodalny-czat
+wykazała, że tura ze zdjęciem na produkcji pada na obu
+dostawcach wizji i kończy się podłogą regułową:
+- Groq / meta-llama/llama-4-scout-17b-16e-instruct: HTTP 404.
+  Sonda konta właściciela przez konektor custom.groq
+  (GET /openai/v1/models/<id>) odpowiada wprost:
+  „The model `meta-llama/llama-4-scout-17b-16e-instruct`
+  does not exist or you do not have access to it"
+  (model_not_found). Katalog darmowego tieru Groq rotuje —
+  identyfikator spoza listy konta jest martwy, niezależnie
+  od tego, co mówi ogólna dokumentacja.
+- Gemini / gemini-2.5-flash przez ścieżkę Workera: HTTP 404
+  (stan zastany, spoza tego przyrostu — klucz i model działają
+  przez konektor custom.google-gemini na natywnym API;
+  ścieżka OpenAI-compat Workera zostaje do osobnej diagnozy,
+  Gemini nadal jest drugim slotem drabiny wizji).
+
+POPRAWKA (dowód przed zmianą, ta sama sonda):
+- qwen/qwen3.8-27b: HTTP 200, input_modalities [text, image],
+  active — model multimodalny, który konto właściciela
+  naprawdę serwuje na darmowym tierze. Stoi w rejestrze
+  egress od CF-26 (GROQ_CHAT_MODELS), więc zmiana nie dokłada
+  żadnego nowego identyfikatora do rejestru.
+
+ZAKRES:
+- src/core-models.ts: VISION_MODELS.groq = 'qwen/qwen3.8-27b';
+  wiersz polityki czatu dla modelu wizyjnego Groq przepisany
+  na qwen; komentarze VISION_PROVIDERS/VISION_MODELS niosą
+  pełną historię (wybór 0.72.0, dowód 404, wybór 0.72.1).
+- src/egress.ts: wpis scouta w GROQ_CHAT_MODELS zdjęty
+  (rejestr trzyma identyfikatory, które konto ma), z notą
+  o rotacji katalogu przy wpisie qwena; komentarz kształtu
+  image_url zaktualizowany.
+- test/worker.test.ts: test wizji CF-22 asertuje model
+  qwen/qwen3.8-27b jako pierwszy kanał wizji (fikstura Groq
+  serwuje turę, Gemini bez wywołania — jak w 0.72.0).
+- Bez migracji, bez zmian frontu, bez zmian kontraktu tur.
+
+WERSJA: APP_VERSION 0.72.0-multimodalny-czat → 0.72.1-wizja-qwen.
+Deploy wyłącznie drogą bez kart (ship_core_cf.py, jeden proces).
+Po deployu: ponowna tura ze zdjęciem na żywo przez core_api.py
+jako dowód domknięcia.

@@ -959,14 +959,13 @@ export const GROQ_CHAT_MODELS: readonly string[] = [
   // catalog rotates Qwen variants; an absent id fails honestly
   // at the provider and the ladder moves on.
   'qwen/qwen3.8-27b',
-  // 0.72.0-multimodalny-czat: llama-4-scout — multimodalny model
-  // Groq (wizja + tekst) z darmowego tieru; JEDYNY wpis wizyjny
-  // tej listy. Nie jest modelem czatu tekstowego (głową zostaje
-  // gpt-oss-120b): router używa go wyłącznie jako modelOverride
-  // tur obrazowych (VISION_MODELS w src/core-models.ts), a gdyby
-  // konto go nie miało, próba pada 404 i drabina idzie dalej —
-  // jak każdy nieobecny identyfikator z tej listy.
-  'meta-llama/llama-4-scout-17b-16e-instruct',
+  // 0.72.1: qwen3.8-27b jest też modelem WIZYJNYM Groq dla
+  // załączników czatu (VISION_MODELS w src/core-models.ts) —
+  // sonda konta z 2026-12-30: 200, input_modalities [text,
+  // image]. Wpis scouta z 0.72.0 (llama-4-scout) zdjęty tym
+  // samym przyrostem korygującym: sonda tego samego dnia
+  // zwróciła 404 model_not_found — katalog free tier rotuje,
+  // a rejestr trzyma identyfikatory, które konto naprawdę ma.
 ];
 /** DEMOCJA 0.48.0 (2026-12-22, decyzja właściciela 10:11:
  * „Wywal te niedziałające, skup się na najmocniejszych
@@ -1306,7 +1305,8 @@ async function prepareChatRequest(env: Env, ctx: EgressContext, request: ChatCom
       if (m.imageDataUrl) {
         // CF-22 vision: OpenAI-style content parts — kształt,
         // który przyjmują endpointy zgodności OpenAI dostawców
-        // wizji (od 0.72.0: Groq llama-4-scout i Gemini —
+        // wizji (od 0.72.0: Groq i Gemini, od 0.72.1 model
+        // Groq to qwen/qwen3.8-27b —
         // VISION_PROVIDERS w src/core-models.ts; router kieruje
         // obrazy wyłącznie do nich).
         return {

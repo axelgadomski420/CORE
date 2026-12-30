@@ -9068,7 +9068,7 @@ describe('CORE CF-22 (FINALNE UI v2: rejestr LUMEN X, AppLink na żywo, WOW, try
     expect(html).toContain('animateMotion');
   });
 
-  it('vision: przywrócenie 0.49.0 — Gemini wraca jako kanał wizji; 0.72.0 dokłada Groq (llama-4-scout) jako PIERWSZY kanał, Gemini zostaje fallbackiem; status nazywa dostawców, klatka dostaje odpowiedź fikstury przez prawdziwą fortecę, śmieci 400; bez kluczy tryb ciemny (vision_unconfigured)', async () => {
+  it('vision: przywrócenie 0.49.0 — Gemini wraca jako kanał wizji; 0.72.0 dokłada Groq (qwen/qwen3.8-27b od 0.72.1) jako PIERWSZY kanał, Gemini zostaje fallbackiem; status nazywa dostawców, klatka dostaje odpowiedź fikstury przez prawdziwą fortecę, śmieci 400; bez kluczy tryb ciemny (vision_unconfigured)', async () => {
     // Historycznie wizję niosły mistral i gemini; democja obu
     // (0.48.0, 2026-12-22) zostawiła listę PUSTĄ i tryb wideo
     // raportował vision_unconfigured. Przywrócenie 0.49.0
@@ -9078,7 +9078,7 @@ describe('CORE CF-22 (FINALNE UI v2: rejestr LUMEN X, AppLink na żywo, WOW, try
     // — Mistral nie wraca wcale. 0.72.0-multimodalny-czat
     // (2026-12-30, polecenie właściciela: załączniki w czacie)
     // dokłada Groq jako pierwszy kanał wizji — zarejestrowany
-    // model wizyjny meta-llama/llama-4-scout-17b-16e-instruct
+    // model wizyjny qwen/qwen3.8-27b (0.72.1: sonda konta — scout 404 model_not_found)
     // (darmowy tier); Gemini zostaje drugim slotem drabiny.
     expect(VISION_PROVIDERS).toEqual(['groq', 'gemini']);
     expect(visionConfigured({ CF_TEST_MODE: '1' } as unknown as Env)).toBe(true);
@@ -9110,7 +9110,7 @@ describe('CORE CF-22 (FINALNE UI v2: rejestr LUMEN X, AppLink na żywo, WOW, try
     expect(answer.status).toBe(200);
     expect(String(answer.body['text'])).toBe('groq-fixture-reply');
     expect(answer.body['provider']).toBe('groq');
-    expect(answer.body['model']).toBe('meta-llama/llama-4-scout-17b-16e-instruct');
+    expect(answer.body['model']).toBe('qwen/qwen3.8-27b');
     expect(groqChatCount).toBe(groqBefore + 1);
     expect(groqLastAuthorization).toBe('Bearer test-groq-' + 'key');
     expect(geminiChatCount).toBe(geminiBefore);

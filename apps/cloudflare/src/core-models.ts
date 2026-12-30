@@ -272,10 +272,11 @@ export async function ensureChatPolicies(db: D1Database, orgId: string): Promise
   await ensureModelPolicies(db, orgId);
   const rows: [string, string][] = [
     ['groq', CHAT_MODELS.groq],
-    // 0.72.0: model wizyjny Groq (llama-4-scout) — pierwszy kanał
-    // wizji załączników czatu (VISION_MODELS niżej); polityki jak
-    // cała płaszczyzna: public approved, confidential denied.
-    ['groq', 'meta-llama/llama-4-scout-17b-16e-instruct'],
+    // 0.72.0/0.72.1: model wizyjny Groq (qwen/qwen3.8-27b) —
+    // pierwszy kanał wizji załączników czatu (VISION_MODELS
+    // niżej); polityki jak cała płaszczyzna: public approved,
+    // confidential denied.
+    ['groq', 'qwen/qwen3.8-27b'],
     // llama-3.1-8b-instant and meta/muse-glimmer-30b REMOVED
     // 2026-12-16 (przyrost potwora): absent from the live Groq
     // account catalog (probe: 404) and the live NVIDIA catalog
@@ -674,29 +675,34 @@ export function chatProviderStatus(env: Env): { provider: ChatProviderId; model:
  * 0.72.0-multimodalny-czat (polecenie właściciela 2026-12-30:
  * czytanie zdjęć w czacie, routing wizji przez Groq / Workers
  * AI free): PIERWSZYM kanałem wizji zostaje GROQ z modelem
- * meta-llama/llama-4-scout-17b-16e-instruct — multimodalny
- * model z katalogu Groq na darmowym tierze, dokładany do
- * rejestru egress (GROQ_CHAT_MODELS) i polityk czatu tym samym
- * przyrostem. To NIE jest główny model czatu Groq (gpt-oss-120b
- * zostaje tekstową głową) — scout wchodzi wyłącznie przez
- * VISION_MODELS jako modelOverride tur obrazowych. Gdyby konto
- * Groq nie miało scouta w katalogu, próba pada uczciwie
- * (404 → failover) i turę przejmuje Gemini — dokładnie jak
- * każda inna nieobecna trasa drabiny. Workers AI NIE wchodzi
- * do wizji: ścieżka bindingu niesie ModelTaskPayload (tekst),
- * nie części obrazowe — nazwanie jej kanałem wizji byłoby
- * wymyśleniem zdolności, której kontrakt nie ma. NVIDIA nie
- * jest kanałem wizji z zasady właściciela (treści użytkownika
- * nie idą do NVIDIA).
+ * multimodalnym z katalogu konta na darmowym tierze. To NIE
+ * jest główny model czatu Groq (gpt-oss-120b zostaje tekstową
+ * głową) — model wizyjny wchodzi wyłącznie przez VISION_MODELS
+ * jako modelOverride tur obrazowych.
+ *
+ * 0.72.1-wizja-qwen (weryfikacja na żywo 0.72.0, 2026-12-30):
+ * pierwotny wybór — meta-llama/llama-4-scout-17b-16e-instruct —
+ * NIE istnieje na koncie Groq właściciela (sonda GET
+ * /openai/v1/models/<id> przez konektor custom.groq: 404
+ * model_not_found; katalog free tier rotuje i lista konta jest
+ * jedynym źródłem prawdy). Modelem wizyjnym Groq zostaje
+ * qwen/qwen3.8-27b: ta sama sonda zwraca 200 i
+ * input_modalities [text, image], a model od dawna stoi
+ * w rejestrze egress (GROQ_CHAT_MODELS, CF-26) i w politykach.
+ * Workers AI NIE wchodzi do wizji: ścieżka bindingu niesie
+ * ModelTaskPayload (tekst), nie części obrazowe — nazwanie jej
+ * kanałem wizji byłoby wymyśleniem zdolności, której kontrakt
+ * nie ma. NVIDIA nie jest kanałem wizji z zasady właściciela
+ * (treści użytkownika nie idą do NVIDIA).
  */
 export const VISION_PROVIDERS: readonly ChatProviderId[] = ['groq', 'gemini'];
 
 /** Model wizyjny per dostawca wizji (modelOverride tur
- * obrazowych): Groq — llama-4-scout; Gemini — jego główny
- * model slotu jest multimodalny, więc nadpisanie jest tożsame
- * z modelem czatu. */
+ * obrazowych): Groq — qwen/qwen3.8-27b (0.72.1, dowód na żywo
+ * wyżej); Gemini — jego główny model slotu jest multimodalny,
+ * więc nadpisanie jest tożsame z modelem czatu. */
 export const VISION_MODELS: Partial<Record<ChatProviderId, string>> = {
-  groq: 'meta-llama/llama-4-scout-17b-16e-instruct',
+  groq: 'qwen/qwen3.8-27b',
   gemini: 'gemini-2.5-flash',
 };
 
@@ -828,8 +834,9 @@ export async function runChatTurn(
      * not attempted and not recorded as attempts). */
     onlyProviders?: readonly ChatProviderId[];
     /** 0.72.0: per-provider model override for the whole turn
-     * (vision turns serve Groq with llama-4-scout, not with the
-     * text primary) — wins over the light-class model, and the
+     * (vision turns serve Groq with its vision model — 0.72.1:
+     * qwen/qwen3.8-27b — not with the text primary) — wins over
+     * the light-class model, and the
      * policy gate, ledger and result all name the EFFECTIVE
      * model, exactly like the light override. */
     modelOverrides?: Partial<Record<ChatProviderId, string>>;
