@@ -84,7 +84,20 @@
   <main id="mainScroll">
     <div class="casebar" id="caseBar" role="status"></div>
 
-    <section class="view chatview" id="view-chat" aria-label="Rozmowa z CORE"></section>
+    <section class="view chatview" id="view-chat" aria-label="Rozmowa z CORE">
+      <!-- Powłoka statyczna (bez JS): gość i czytnik widzą od razu, czym jest CORE,
+           ile co kosztuje i na czym stoi. Aplikacja podmienia tę treść po starcie. -->
+      <div class="hero">
+        <span class="seal lg" aria-hidden="true">AX</span>
+        <div>
+          <h1>CORE — mózg ekosystemu AXUI</h1>
+          <p>Rozmawiasz z CORE jak z człowiekiem, a on załatwia sprawy w aplikacjach SALDO, HALO, LENS i LEGAL. Jedno konto AXUI, jedna rozmowa — bez kolejnych haseł i formularzy.</p>
+          <p><strong>Konto wstępne jest darmowe</strong> (numer ID, samouczek, wprowadzenie). <strong>Pełne konto AXUI: 15 zł miesięcznie</strong> — aplikacje, adres @axui.pl i pełny profil. <strong>Abonament CORE: 99 zł miesięcznie</strong> (60 + 60 minut rozmów głosowych; czat tekstowy poza pulami), test CORE: 15 zł za 30 dni. Jedna tabela kwot z nazwanymi stanami zakupu jest w Profilu po zalogowaniu.</p>
+          <p><strong>Numer AXUI to Twój własny numer telefonu</strong> — podajesz go przy rejestracji jak w WhatsApp i jest darmowy: nie kupujesz numeru od AXUI ani od operatora. CORE i HALO dzwonią na niego tylko w aplikacji, a w trakcie rozmowy z CORE możesz przekierować do HALO bez rozłączania.</p>
+          <p>Ładowanie aplikacji… jeśli ten tekst nie znika, Twoja przeglądarka nie uruchomiła JavaScriptu — CORE działa w pełni tylko z włączonym JavaScriptem.</p>
+        </div>
+      </div>
+    </section>
     <section class="view" id="view-ecosystem" aria-label="Ekosystem AXUI"></section>
     <section class="view" id="view-tutorial" aria-label="Samouczek"></section>
     <section class="view" id="view-approvals" aria-label="Potwierdzenia"></section>
@@ -115,12 +128,13 @@
         <a href="https://concordia.axui.pl/">CONCORDIA</a><span aria-hidden="true">·</span>
         <a href="https://axui.pl/">AXUI</a>
       </div>
-      <div class="sig-row2">Kontakt: <a href="mailto:axui@axui.pl">axui@axui.pl</a> · <a href="#" data-navlink="legal">RODO i prawo</a></div>
+      <div class="sig-row2">Kontakt: <a href="mailto:axui@axui.pl">axui@axui.pl</a> · <a href="#" data-navlink="legal">RODO i prawo</a><span id="appVersion"></span></div>
     </footer>
   </main>
   <audio id="remoteAudio" autoplay playsinline hidden></audio>
 </div>
-<div class="toast" id="toast" role="status" aria-live="polite"></div>
+<noscript><p style="padding:1rem">CORE potrzebuje włączonego JavaScriptu, żeby działać. Dokumenty prawne i kontakt znajdziesz też pod adresem axui@axui.pl.</p></noscript>
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
 <script src="/legal.js" defer></script>
 <script src="/app.js" defer></script>
 </body>

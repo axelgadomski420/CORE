@@ -1,0 +1,24 @@
+CORE 0.70.2-powloka: statyczna powłoka HTML faktycznie wdrożona (naprawa paczki 0.70.0)
+
+Weryfikacja na żywo po 0.70.0 wykazała, że serwowany
+index.html NIE zawierał statycznej powłoki z H1: edycja pliku
+w paczce perfekcji nie zapisała się (przerwany skrypt edycji),
+a build pobrał stary plik — testy powierzchni tego nie łapały,
+bo nie pinują zawartości #view-chat. Ta paczka wnosi samą
+powłokę, bez innych zmian:
+
+- #view-chat w HTML: H1 „CORE — mózg ekosystemu AXUI", opis
+  stanu gościa, kwoty wprost (0 zł / 15 zł/mies. / 99 zł/mies.
+  60+60 / test 15 zł), zdanie o własnym darmowym numerze,
+  uczciwy komunikat ładowania; blok <noscript>; span
+  #appVersion w stopce (wersję wypełnia app.js z /healthz —
+  kod był już w 0.70.0, brakowało elementu).
+- Aplikacja podmienia powłokę po starcie (renderChat robi
+  replaceChildren) — bez dublowania treści.
+
+Lekcja zapisana w PROGRESS.md przyrostu: po edycjach plików
+publicznych weryfikować grepem src/public-assets.ts, a nie
+sam fakt przebudowy assetów.
+
+Testy: powierzchnia i launch-gate zielone przed shipem;
+pełna suita repo w raporcie shipa.
