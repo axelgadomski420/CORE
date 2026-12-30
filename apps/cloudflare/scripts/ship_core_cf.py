@@ -192,7 +192,7 @@ def gh_push(delta, message):
 # sms_verified_at + tabela sms_attempts limitów) — weryfikacja
 # SMS numeru przez Firebase Phone Auth, fail-closed na sekret
 # FIREBASE_SERVICE_ACCOUNT_JSON.
-MIGRATIONS_TO_APPLY = ["0051_phone_sms.sql"]
+MIGRATIONS_TO_APPLY = []  # 0.70.0-perfekcja: bez nowych migracji (powłoka statyczna, tabela kwot, teksty numeru)
 
 # Dodatkowe bindingi plain_text dokładane przy deployu tego shipa
 # (id ceny to nie sekret — wzorzec STRIPE_PRICE_* z panelu właściciela).

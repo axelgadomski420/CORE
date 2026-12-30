@@ -1,0 +1,49 @@
+CORE 0.70.0-perfekcja: runda perfekcji — powłoka statyczna, jedna tabela kwot, nazwane stany zakupu, teksty numeru po nowym modelu (lista napraw Miśka 28.12 dla CORE)
+
+Wykonanie punktów CORE ze skonsolidowanej listy napraw Miśka
+(28.12) oraz ustaleń przeglądu jakości po przyroście numerów:
+
+1. Statyczna powłoka z H1 i stanem bez JS (był brak): #view-chat
+   ma teraz w HTML nagłówek H1 „CORE — mózg ekosystemu AXUI",
+   opis stanu gościa, wszystkie kwoty wprost (konto wstępne
+   0 zł, pełne konto 15 zł/mies., abonament CORE 99 zł/mies.
+   60+60, test 15 zł/30 dni), zdanie o numerze (pkt 3) i uczciwy
+   komunikat ładowania; doszedł blok <noscript>. Aplikacja
+   podmienia powłokę po starcie jak dotąd (renderChat robi
+   replaceChildren), więc nic się nie dubluje.
+2. Jedna tabela kwot w miejscu decyzji: nowa karta profilu
+   „Cennik — wszystko w jednym miejscu" z każdą kwotą konta
+   i CORE oraz NAZWANYM stanem zakupu dla tego konta: konto
+   wstępne („masz je"), pełne konto (aktywne / nieaktywne),
+   abonament CORE 99 zł (stan dociągany z /v1/core/balance:
+   aktywny z liczbą agentów i pakietów albo wprost „brak
+   aktywnego abonamentu — kupisz rozmową z CORE"; przy błędzie
+   odczytu karta mówi, że stanu nie udało się sprawdzić, zamiast
+   zgadywać), test CORE i numer AXUI ze stanem z rejestru.
+   Dopisek rozdziela kwoty CORE od cenników osobnych produktów.
+3. Koszt numeru powiedziany wprost wszędzie, gdzie gość pyta:
+   numer AXUI to WŁASNY numer użytkownika i jest DARMOWY —
+   w powłoce statycznej, w notce przy polu telefonu rejestracji,
+   w odpowiedzi wprowadzającej na pytania o numer, w karcie
+   Pomocy i w tabeli kwot.
+4. Teksty po starym modelu numeru (Zadarma) usunięte z warstwy
+   użytkownika: odpowiedź wprowadzająca o numerze, notka
+   rejestracji („kto go zna, może zadzwonić" — po korekcie
+   zakresu dzwonią tylko CORE i HALO), karta Pomocy (zdanie
+   o puli Zadarmy), odpowiedź o HALO (dzwoni w aplikacji,
+   przekierowanie z CORE) oraz §2 polityki prywatności
+   (skrót numeru nie służy już „zapytaniom o osiągalność",
+   historia ma rozmówcę CORE/HALO i wpis przekierowania,
+   status zna weryfikację SMS).
+5. Stopka dostała wersję aplikacji (span #appVersion
+   wypełniany z /healthz przy starcie) — RODO, kontakt
+   i wersja są teraz w jednym miejscu, jak na liście Miśka.
+
+Poza zakresem tej paczki: przeklikanie produkcji w żywej
+przeglądarce (dwie sesje, rozmowa głosowa, przekierowanie
+klikaniem) — wykonuje agent z przeglądarką; przebieg API
+i warstwa serwowana zweryfikowane po deployu, a dokładna
+lista kontrolna jest w raporcie przyrostu i PROGRESS.md.
+
+Testy: typecheck czysty; testy powierzchni, launch-gate,
+phonebook i phone-sms 49/49; pełna suita repo w raporcie shipa.

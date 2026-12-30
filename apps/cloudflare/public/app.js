@@ -689,7 +689,7 @@ function guideReply(text) {
     return { text: 'SALDO pilnuje finansów: faktury, terminy, podatki i dokumenty. To osobna aplikacja na tym samym koncie AXUI — wchodzisz bez nowego logowania, a jej plany PRO to osobny produkt z własnym cennikiem.', src, actions: A.eco };
   }
   if (/halo/.test(t)) {
-    return { text: 'HALO to sekretarka głosowa ekosystemu: odbiera połączenia na Twoim numerze AXUI, umawia i przypomina. Żyje na tym samym koncie i tym samym numerze ID.', src, actions: A.eco };
+    return { text: 'HALO to sekretarka głosowa ekosystemu: dzwoni na Twój numer AXUI w aplikacji, przyjmuje wiadomości do oddzwonienia, umawia i przypomina. Możesz zadzwonić do HALO z widoku Połączenia albo przekierować do niej rozmowę ze mną — bez rozłączania. Żyje na tym samym koncie i tym samym numerze ID.', src, actions: A.eco };
   }
   if (/lens/.test(t)) {
     return { text: 'LENS to przeglądarka i poczta z moim mózgiem: wyszukiwanie z cytatami, czytelnik stron i skrzynka, która zamienia maile w karty decyzji. Ma własny poziom PRO jako osobny produkt.', src, actions: A.eco };
@@ -704,7 +704,7 @@ function guideReply(text) {
     return { text: 'Minuty dotyczą rozmów głosowych i telefonii — czat tekstowy ze mną działa poza pulami minut. Abonament CORE to 99 zł miesięcznie (60 + 60 minut), a okres testowy kosztuje 15 zł za 30 dni.', src, actions: A.profile };
   }
   if (/numer|telefon/.test(t)) {
-    return { text: 'Numer telefonu AXUI pochodzi z puli operatora Zadarma — przy pełnej rejestracji zamawiam go dla Ciebie automatycznie, w profilu zawsze zobaczysz prawdziwy status zamówienia. Nigdy nie używamy Twojego prywatnego numeru.', src, actions: A.profile };
+    return { text: 'Numer AXUI to Twój własny numer telefonu, który podajesz przy rejestracji albo w profilu — jak w WhatsApp. Jest darmowy: nie kupujesz żadnego numeru od AXUI ani od operatora i nikt Ci go nie przydziela. CORE i HALO dzwonią na niego tylko w aplikacji, Ty dzwonisz z aplikacji do CORE albo HALO, a w trakcie rozmowy ze mną możesz przekierować do HALO bez rozłączania.', src, actions: A.profile };
   }
   if (/profil/.test(t)) {
     return { text: 'Profil ma trzy warstwy: publiczną (numer, znak i data dołączenia), miasteczkową i prywatną, którą widzisz tylko Ty. Kolor swojego znaku wybierasz w profilu z palety kolorów AXUI.', src, actions: A.profile };
@@ -1075,6 +1075,7 @@ async function renderProfile() {
     lookCard(),
     epicProfileCard(a),
     stage() === 'free' ? offerCard() : fullAccountCard(),
+    priceTableCard(),
     h('div', { class: 'card', id: 'profileMinutesBox' }, h('h3', { text: 'Minuty rozmów głosowych' }), h('p', { class: 'muted', text: stage() === 'full' ? 'Łączenie…' : 'Minuty głosowe ruszą na pełnym koncie. Czat tekstowy działa poza pulami minut.' })),
     h('div', { class: 'card', id: 'profileSessionsBox' }, h('h3', { text: 'Sesje ekosystemu' }), h('p', { class: 'muted', text: 'Łączenie…' })),
     consentsCard(),
@@ -1082,6 +1083,7 @@ async function renderProfile() {
     isOwner() ? ownerCard() : null,
   ));
   if (stage() === 'full') loadProfileMinutes();
+  loadPriceTableState();
   loadProfileSessions();
 }
 function lookCard() {
@@ -1140,6 +1142,44 @@ function fullAccountCard() {
     S.me.mail_suspended ? h('p', { class: 'err', text: 'Twój adres @axui.pl jest zawieszony, bo abonament się zakończył. Wznowienie abonamentu przywraca adres temu samemu kontu.' }) : null,
   );
 }
+/* RUNDA PERFEKCJI (lista Miśka 28.12): jedna tabela kwot w miejscu
+ * decyzji (profil) — wszystkie kwoty ekosystemu w jednym miejscu,
+ * każda z nazwanym stanem zakupu dla TEGO konta. Stan abonamentu
+ * CORE dociąga loadPriceTableState z /v1/core/balance; brak danych
+ * nazywamy wprost, nigdy nie zgadujemy. */
+function priceTableCard() {
+  const full = stage() === 'full';
+  const reg = S.me ? S.me.phone_registry : null;
+  const row = (name, price, what, state) => h('div', { class: 'call-row' },
+    h('span', { class: 'grow' }, h('strong', { text: name + ' — ' + price }), h('span', { class: 'small muted', text: ' ' + what })),
+    h('span', { class: 'tag', text: state }));
+  return h('div', { class: 'card wide' },
+    h('h3', { text: 'Cennik — wszystko w jednym miejscu' }),
+    row('Konto wstępne', '0 zł', 'Numer ID, samouczek i wprowadzenie — bezterminowo.', 'masz je'),
+    row('Pełne konto AXUI', '15 zł / mies.', 'Aplikacje ekosystemu, adres @axui.pl, pełny epicki profil.', full ? 'aktywne na tym koncie' : 'nieaktywne — włączysz kartą Pełne konto'),
+    row('Abonament CORE', '99 zł / mies.', 'Pełny agent CORE: 60 + 60 minut rozmów głosowych (czat tekstowy poza pulami).', 'sprawdzam…'),
+    h('div', { id: 'priceCoreState', class: 'small muted', text: '' }),
+    row('Test CORE', '15 zł / 30 dni', 'Miesiąc próbny pełnego CORE zamiast abonamentu.', 'do kupienia w rozmowie z CORE'),
+    row('Numer AXUI', '0 zł', 'Twój własny numer telefonu — nie kupujesz numeru od AXUI ani operatora.', reg ? (reg.status === 'reachable' ? 'podany i osiągalny' : 'podany — potwierdź połączeniem testowym albo SMS-em') : 'niepodany — dodaj w karcie numeru'),
+    h('p', { class: 'small muted', text: 'Osobne produkty mają własne cenniki w swoich aplikacjach (SALDO PRO, LENS PRO, HALO, Purre Pets). Tutaj są wyłącznie kwoty konta AXUI i CORE.' }),
+  );
+}
+
+async function loadPriceTableState() {
+  const box = $('priceCoreState');
+  if (!box) return;
+  try {
+    const b = await api('/v1/core/balance');
+    const agents = Number(b.agents_active ?? 0);
+    const packs = Number(b.packs_active ?? 0);
+    box.textContent = agents > 0
+      ? 'Stan abonamentu CORE na tym koncie: aktywny (agenci: ' + agents + (packs ? ', pakiety minut: ' + packs : '') + ').'
+      : 'Stan abonamentu CORE na tym koncie: brak aktywnego abonamentu' + (packs ? ' (masz aktywne pakiety minut: ' + packs + ')' : '') + '. Kupisz go rozmową z CORE na czacie — powiedz „chcę abonament CORE".';
+  } catch (e) {
+    box.textContent = 'Stanu abonamentu CORE nie udało się teraz sprawdzić — kwoty powyżej są aktualne, a stan zobaczysz w karcie Minuty rozmów głosowych.';
+  }
+}
+
 async function loadProfileMinutes() {
   const box = $('profileMinutesBox');
   if (!box) return;
@@ -1326,7 +1366,7 @@ function registerForm() {
     h('div', { class: 'field' }, h('label', { text: 'Hasło' }), pass),
     h('div', { class: 'field' }, h('label', { text: 'Imię i nazwisko albo nazwa' }), name),
     companyBox, personBox,
-    h('div', { class: 'field' }, h('label', { text: 'Telefon — Twój numer AXUI' }), phone, h('p', { class: 'small muted', text: 'Numer w formacie międzynarodowym staje się Twoim adresem w AXUI jak w WhatsApp: kto go zna, może zadzwonić do Ciebie w aplikacji. Możesz dopisać go później w profilu.' })),
+    h('div', { class: 'field' }, h('label', { text: 'Telefon — Twój numer AXUI' }), phone, h('p', { class: 'small muted', text: 'To Twój własny numer — staje się Twoim adresem w AXUI jak w WhatsApp i nic nie kosztuje (nie kupujesz numeru od AXUI). Dzwonią na niego tylko CORE i HALO, w aplikacji. Możesz dopisać go później w profilu.' })),
     h('div', { class: 'field' }, h('label', { text: 'Adres' }), address),
     consentsBox,
     h('button', { class: 'btn', type: 'submit', text: 'Załóż darmowe konto' }),
@@ -1536,7 +1576,7 @@ function renderHelp() {
     ]),
     card('Minuty i rozmowy głosowe', [
       'Czat tekstowy z CORE działa poza pulami minut. Minuty dotyczą rozmów głosowych i telefonii: abonament CORE to 99 zł miesięcznie (60 + 60 minut), okres testowy 15 zł za 30 dni.',
-      'Numer telefonu AXUI pochodzi z puli operatora Zadarma i jest zamawiany przy pełnej rejestracji. Twój prywatny numer nigdy nie jest używany.',
+      'Numer AXUI to Twój własny numer telefonu z rejestracji — darmowy, bez kupowania czegokolwiek od operatora. CORE i HALO dzwonią na niego tylko w aplikacji; w trakcie rozmowy z CORE możesz przekierować do HALO bez rozłączania.',
     ]),
     card('Przejścia między aplikacjami i pasek sprawy', [
       'Z widoku Ekosystem przechodzisz do SALDO, HALO, LENS, LEGAL i Concordii bez kolejnego logowania — rozpoznaje Cię sesja Twojego konta AXUI.',
@@ -2075,6 +2115,10 @@ function buildSmsBox(box, reg, status) {
 document.querySelectorAll('[data-navlink]').forEach((a) => {
   a.addEventListener('click', (ev) => { ev.preventDefault(); showView(a.getAttribute('data-navlink')); });
 });
+fetch('/healthz').then((r) => r.json()).then((hz) => {
+  const el = $('appVersion');
+  if (el && hz && hz.version) el.textContent = ' · CORE ' + hz.version;
+}).catch(() => { /* stopka działa i bez wersji */ });
 if ('serviceWorker' in navigator) {
   navigator.serviceWorker.register('/sw.js').catch(() => { /* PWA działa i bez workera */ });
 }
