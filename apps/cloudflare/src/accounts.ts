@@ -7,6 +7,7 @@ import { validateNip } from './gus.js';
 import { insertMailAddressResilient, loadMailAddress, mailDomainOf, resumeMailAddress, suspendMailAddress } from './mail-identity.js';
 import { allocatePublicId } from './account-id.js';
 import { ensureCoreMainNumber, provisionNumberForPerson, updateTelephonySettings } from './numbers.js';
+import { normalizePhoneE164, phoneHash } from './phonebook.js';
 
 /**
  * CF-21: ecosystem accounts — the identity home of the whole
@@ -370,6 +371,32 @@ export async function registerAccount(env: Env, input: RegisterInput): Promise<R
   if (existing) {
     throw new HttpError(409, 'email_exists', 'Konto z tym adresem e-mail już istnieje — zaloguj się zamiast zakładać drugie.');
   }
+  // CF-35: numer telefonu z formularza staje się adresem AXUI w
+  // modelu WhatsApp (rejestr 0050) — walidacja E.164 i wpis do
+  // rejestru w tym samym batchu co konto (status 'declared';
+  // osiągalność potwierdzi połączenie testowe CORE). Numer jest
+  // opcjonalny: konto bez numeru działa jak dotąd, numer można
+  // dopisać w profilu (PUT /v1/phone).
+  let phoneE164: string | null = null;
+  let phoneHashValue: string | null = null;
+  if (input.phone) {
+    phoneE164 = normalizePhoneE164(input.phone);
+    if (!phoneE164) {
+      throw new HttpError(400, 'invalid_phone', 'Numer telefonu musi być w formacie międzynarodowym, np. +48 600 100 200 — albo zostaw pole puste.');
+    }
+    phoneHashValue = await phoneHash(phoneE164);
+    const taken = await db.prepare('SELECT account_id FROM phone_registry WHERE phone_hash = ?').bind(phoneHashValue).first<{ account_id: string }>();
+    if (taken) {
+      throw new HttpError(409, 'phone_taken', 'Ten numer telefonu jest już przypisany do innego konta AXUI. Jeden numer = jedno konto.');
+    }
+    const released = await db
+      .prepare('SELECT id FROM phone_registry_released WHERE phone_hash = ? AND release_after > ? LIMIT 1')
+      .bind(phoneHashValue, nowIso())
+      .first<{ id: string }>();
+    if (released) {
+      throw new HttpError(409, 'phone_in_carencja', 'Ten numer został niedawno zwolniony przez inne konto i wraca do puli po okresie karencji (30 dni).');
+    }
+  }
   // CF-30 (model dwuetapowy, decyzja właściciela 2026-12-23 02:47):
   // darmowa rejestracja tworzy konto WSTĘPNE (registration_stage='free')
   // — numer ID od razu, ale BEZ adresu @axui.pl i bez dostępu do
@@ -415,7 +442,7 @@ export async function registerAccount(env: Env, input: RegisterInput): Promise<R
         input.subjectType,
         input.displayName,
         nip,
-        input.phone,
+        phoneE164 ?? input.phone,
         input.address,
         isPrivate ? input.addressCorrespondence : null,
         pesel,
@@ -444,6 +471,16 @@ export async function registerAccount(env: Env, input: RegisterInput): Promise<R
         )
         .bind(newId(), accountId, spec.key, LEGAL_PACKAGE_VERSION, input.consents[spec.key] ? 1 : 0, now),
     ),
+    ...(phoneE164 && phoneHashValue
+      ? [
+          db
+            .prepare(
+              `INSERT INTO phone_registry (id, account_id, public_id, phone_e164, phone_hash, status, created_at, verified_at, updated_at)
+               VALUES (?, ?, ?, ?, ?, 'declared', ?, NULL, ?)`,
+            )
+            .bind(newId(), accountId, publicId, phoneE164, phoneHashValue, now, now),
+        ]
+      : []),
   ];
     try {
       await db.batch(statements);
@@ -456,6 +493,9 @@ export async function registerAccount(env: Env, input: RegisterInput): Promise<R
       }
       if (/UNIQUE constraint failed/i.test(message) && /ecosystem_accounts\.email/i.test(message)) {
         throw new HttpError(409, 'email_exists', 'Konto z tym adresem e-mail już istnieje — zaloguj się zamiast zakładać drugie.');
+      }
+      if (/UNIQUE constraint failed/i.test(message) && /phone_registry/i.test(message)) {
+        throw new HttpError(409, 'phone_taken', 'Ten numer telefonu jest już przypisany do innego konta AXUI. Jeden numer = jedno konto.');
       }
       throw e;
     }

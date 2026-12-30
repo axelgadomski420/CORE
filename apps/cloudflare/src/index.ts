@@ -242,10 +242,22 @@ import { appEntitlementDto, listAppEntitlements } from './entitlements.js';
 import { lookupByNip } from './gus.js';
 import { loadMailAddress, loadMailAddressRow } from './mail-identity.js';
 import { sha256Hex } from './util.js';
+import {
+  getOwnEntry,
+  getVoiceMessageAudio,
+  iceServers,
+  initiateCallViaSignaling,
+  listCallHistory,
+  listVoiceMessages,
+  markVoiceMessageListened,
+  ownPhoneDto,
+  setOwnNumber,
+} from './phonebook.js';
 
 export { MissionWorkflow } from './workflow.js';
 export { RateLimiter } from './ratelimit.js';
 export { CoreBrainDO } from './do/CoreBrainDO.js';
+export { CallSignalingDO } from './do/CallSignalingDO.js';
 
 /**
  * RADAR — Cloudflare edition (Stages CF-1 + CF-2 + CF-3 + CF-4 + CF-5 + CF-6 + CF-7).
@@ -777,6 +789,9 @@ async function handleFetch(req: Request, env: Env, ctx?: ExecutionContext): Prom
         // numer albo status zamówienia; null = jeszcze nic nie
         // zamawiano, np. konto wstępne).
         phone: await loadAccountPhoneState(db, account.organization_id, account.id),
+        // CF-35: numer AXUI w modelu WhatsApp (rejestr 0050) —
+        // pełny numer widzi tu wyłącznie właściciel konta.
+        phone_registry: ownPhoneDto(await getOwnEntry(db, account.id)),
         consents: await listAccountConsents(db, account.id),
         entitlements: (await listAppEntitlements(db, account.organization_id)).map(appEntitlementDto),
       });
@@ -855,6 +870,112 @@ async function handleFetch(req: Request, env: Env, ctx?: ExecutionContext): Prom
         profileShowName: typeof body['profile_show_name'] === 'boolean' ? body['profile_show_name'] : undefined,
       });
       return json({ account: accountDto(updated) });
+    }
+
+    // ---------------------------------------------------------- CF-35 baza numerów AXUI (model WhatsApp)
+    // Rejestr numerów (migracja 0050, src/phonebook.ts): numer
+    // telefonu E.164 jest adresem konta, na który dzwonią persony
+    // CORE i HALO; użytkownik dzwoni z aplikacji do CORE/HALO.
+    // KOREKTA ZAKRESU 2026-12-30 06:30: brak połączeń między
+    // użytkownikami i książki kontaktów — rejestr nie odpowiada
+    // publicznie na żadne zapytania o cudze numery.
+    if (path === '/v1/phone/me' && method === 'GET') {
+      const account = await requireEcosystemSession(env, req);
+      return json({ phone: ownPhoneDto(await getOwnEntry(db, account.id)) });
+    }
+    if (path === '/v1/phone' && method === 'PUT') {
+      const account = await requireEcosystemSession(env, req);
+      const body = (await req.json().catch(() => null)) as Record<string, unknown> | null;
+      if (!body) throw new HttpError(400, 'invalid_body', 'JSON body required');
+      const entry = await setOwnNumber(db, account, String(body['phone'] ?? ''));
+      return json({ phone: ownPhoneDto(entry) });
+    }
+    // Połączenie testowe: CORE dzwoni na numer właściciela w
+    // aplikacji; odebranie weryfikuje osiągalność numeru
+    // (status declared -> reachable). Bez SMS-ów i bez operatora.
+    if (path === '/v1/phone/test-call' && method === 'POST') {
+      const account = await requireEcosystemSession(env, req);
+      const entry = await getOwnEntry(db, account.id);
+      if (!entry) throw new HttpError(409, 'phone_not_registered', 'Najpierw podaj numer telefonu w profilu — połączenie testowe nie ma dokąd zadzwonić.');
+      if (!env.CALL_SIGNALING) throw new HttpError(503, 'signaling_unconfigured', 'Sygnalizacja połączeń nie jest skonfigurowana na tym Workerze.');
+      const result = await initiateCallViaSignaling(env, { accountId: account.id, persona: 'core', direction: 'in', kind: 'test' });
+      return json({ status: result.status, call_id: result.call_id, phone_status: entry.status });
+    }
+    if (path === '/v1/calls/config' && method === 'GET') {
+      await requireEcosystemSession(env, req);
+      return json({ ...iceServers(env), signaling: env.CALL_SIGNALING ? 'configured' : 'unconfigured' });
+    }
+    // Użytkownik dzwoni z aplikacji do persony (CORE albo HALO —
+    // wybór w aplikacji; to jest „dzwonię do CORE / do HALO").
+    if (path === '/v1/calls/start' && method === 'POST') {
+      const account = await requireEcosystemSession(env, req);
+      const body = (await req.json().catch(() => null)) as Record<string, unknown> | null;
+      if (!body) throw new HttpError(400, 'invalid_body', 'JSON body required');
+      const persona = body['persona'] === 'halo' ? 'halo' : 'core';
+      if (!env.CALL_SIGNALING) throw new HttpError(503, 'signaling_unconfigured', 'Sygnalizacja połączeń nie jest skonfigurowana na tym Workerze.');
+      const result = await initiateCallViaSignaling(env, { accountId: account.id, persona, direction: 'out', kind: 'call' });
+      return json({ status: result.status, call_id: result.call_id, persona });
+    }
+    // Przekierowanie trwającej rozmowy z CORE do HALO (przycisk na
+    // ekranie rozmowy; ta sama ścieżka, którą wykonuje narzędzie
+    // czatu core_transfer_to_halo).
+    if (path === '/v1/calls/transfer' && method === 'POST') {
+      const account = await requireEcosystemSession(env, req);
+      const body = (await req.json().catch(() => null)) as Record<string, unknown> | null;
+      const reason = body && typeof body['reason'] === 'string' ? body['reason'].slice(0, 500) : null;
+      if (!env.CALL_SIGNALING) throw new HttpError(503, 'signaling_unconfigured', 'Sygnalizacja połączeń nie jest skonfigurowana na tym Workerze.');
+      const stub = env.CALL_SIGNALING.get(env.CALL_SIGNALING.idFromName('axui-calls'));
+      const res = await stub.fetch('https://calls.internal/transfer', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ accountId: account.id, reason }),
+      });
+      const data = (await res.json().catch(() => null)) as { status: string; call_id: string | null } | null;
+      if (!data || data.status !== 'transferred') {
+        throw new HttpError(409, 'no_active_core_call', 'Nie ma aktywnej rozmowy z CORE do przekierowania — przekierowanie działa w trakcie rozmowy głosowej z CORE.');
+      }
+      return json({ status: 'transferred', call_id: data.call_id, transferred_to: 'halo' });
+    }
+    if (path === '/v1/calls/history' && method === 'GET') {
+      const account = await requireEcosystemSession(env, req);
+      const url = new URL(req.url);
+      const limit = Number(url.searchParams.get('limit') ?? '50');
+      return json({ calls: await listCallHistory(db, account.id, Number.isFinite(limit) ? limit : 50) });
+    }
+    if (path === '/v1/calls/voicemail' && method === 'GET') {
+      const account = await requireEcosystemSession(env, req);
+      return json({ messages: await listVoiceMessages(db, account.id) });
+    }
+    const voicemailAudioMatch = path.match(/^\/v1\/calls\/voicemail\/([0-9a-f-]+)\/audio$/);
+    if (voicemailAudioMatch && method === 'GET') {
+      const account = await requireEcosystemSession(env, req);
+      const row = await getVoiceMessageAudio(db, account.id, voicemailAudioMatch[1] as string);
+      if (!row || !row.audio_base64) throw new HttpError(404, 'voicemail_audio_not_found', 'Ta wiadomość nie ma nagrania audio.');
+      const binary = atob(row.audio_base64);
+      const bytes = new Uint8Array(binary.length);
+      for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+      return new Response(bytes, { status: 200, headers: { 'content-type': row.audio_mime ?? 'audio/webm', 'cache-control': 'private, no-store' } });
+    }
+    const voicemailListenedMatch = path.match(/^\/v1\/calls\/voicemail\/([0-9a-f-]+)\/listened$/);
+    if (voicemailListenedMatch && method === 'POST') {
+      const account = await requireEcosystemSession(env, req);
+      const ok = await markVoiceMessageListened(db, account.id, voicemailListenedMatch[1] as string);
+      if (!ok) throw new HttpError(404, 'voicemail_not_found', 'Nie ma takiej wiadomości w Twojej skrzynce.');
+      return json({ ok: true });
+    }
+    // Kanał sygnalizacji: upgrade WebSocket po zalogowanej sesji
+    // ekosystemu; tożsamość konta idzie do DO nagłówkami (DO nie
+    // ufa niczemu od klienta poza tym kanałem).
+    if (path === '/v1/calls/ws' && method === 'GET') {
+      if (req.headers.get('upgrade')?.toLowerCase() !== 'websocket') throw new HttpError(400, 'websocket_required', 'Ta trasa przyjmuje tylko połączenia WebSocket.');
+      const account = await requireEcosystemSession(env, req);
+      if (!env.CALL_SIGNALING) throw new HttpError(503, 'signaling_unconfigured', 'Sygnalizacja połączeń nie jest skonfigurowana na tym Workerze.');
+      const stub = env.CALL_SIGNALING.get(env.CALL_SIGNALING.idFromName('axui-calls'));
+      const headers = new Headers(req.headers);
+      headers.set('x-account-id', account.id);
+      headers.set('x-organization-id', account.organization_id);
+      if (account.public_id != null) headers.set('x-public-id', String(account.public_id));
+      return stub.fetch(new Request('https://calls.internal/ws', { method: 'GET', headers }));
     }
 
     // ---------------------------------------------------------- CF-22 AppLink (ecosystem handoff)

@@ -19,6 +19,21 @@ export interface Env {
   // the DO binding is absent instead of silently degrading.
   RATE_LIMITER?: DurableObjectNamespace;
   MISSIONS_WORKFLOW?: Workflow;
+  /** CF-35: sygnalizacja połączeń WebRTC bazy numerów AXUI
+   * (src/do/CallSignalingDO.ts) — jeden globalny obiekt trwały
+   * (obecność urządzeń + pokoje połączeń). Optional jak pozostałe
+   * bindingi: brak = trasy połączeń odpowiadają uczciwie
+   * signaling_unconfigured, rejestr numerów działa bez zmian. */
+  CALL_SIGNALING?: DurableObjectNamespace;
+  /** CF-35: serwery STUN dla WebRTC (lista po przecinku). Default
+   * w kodzie: darmowe STUN Google i Cloudflare. */
+  WEBRTC_STUN_URLS?: string;
+  /** CF-35: opcjonalny TURN (sekrety): własny coturn właściciela
+   * albo Cloudflare Realtime TURN. Brak = połączenia tylko przez
+   * STUN (trudne sieci NAT mogą nie zestawić mediów). */
+  TURN_URL?: string;
+  TURN_USERNAME?: string;
+  TURN_CREDENTIAL?: string;
   // CF-6: Web Push fan-out queue (producer binding; the consumer side
   // is the queue() handler in src/index.ts delegating to
   // src/pushqueue.ts). Optional in the type for the same reason as the

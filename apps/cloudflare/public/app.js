@@ -160,6 +160,7 @@ const S = {
   chatBusy: false,
   tutIndex: 0,
   approvalsCount: 0,
+  missedCount: 0,
   legalTab: 'prywatnosc',
   regConfig: null,
   consents: null,
@@ -277,6 +278,7 @@ const NAV = [
   { id: 'ecosystem', label: 'Ekosystem', icon: '⬢' },
   { id: 'tutorial', label: 'Samouczek', icon: '➤' },
   { id: 'approvals', label: 'Potwierdzenia', icon: '✓', badge: () => S.approvalsCount },
+  { id: 'calls', label: 'Połączenia', icon: '☎', when: () => !!S.me, badge: () => S.missedCount },
   { id: 'profile', label: 'Profil', icon: '◐' },
   { id: 'admin', label: 'Panel admina', icon: '⚙', when: () => S.adminUnlocked },
   { id: 'help', label: 'Pomoc', icon: '?' },
@@ -284,7 +286,7 @@ const NAV = [
 ];
 const VIEW_TITLES = {
   chat: 'Rozmowa', ecosystem: 'Ekosystem', tutorial: 'Samouczek',
-  approvals: 'Potwierdzenia', profile: 'Profil', admin: 'Panel admina',
+  approvals: 'Potwierdzenia', calls: 'Połączenia', profile: 'Profil', admin: 'Panel admina',
   help: 'Pomoc', legal: 'RODO i prawo',
 };
 function renderNav() {
@@ -313,7 +315,7 @@ function showView(id) {
   $('mainScroll').scrollTop = 0;
   const loaders = {
     ecosystem: renderEcosystem, tutorial: renderTutorial, approvals: renderApprovals,
-    profile: renderProfile, admin: refreshAdmin, legal: renderLegal,
+    calls: renderCalls, profile: renderProfile, admin: refreshAdmin, legal: renderLegal,
   };
   if (loaders[id]) loaders[id]();
 }
@@ -427,6 +429,7 @@ async function bootEcosystem() {
   renderWho();
   renderChat();
   showView('chat');
+  if (S.me) { ensureCallsSocket(); refreshMissedBadge(); }
   if (S.me && stage() === 'full') {
     refreshApprovalsBadge();
     checkAdminUnlocked();
@@ -1068,6 +1071,7 @@ async function renderProfile() {
   );
   view.append(h('div', { class: 'cards' },
     identity,
+    phoneRegistryCard(),
     lookCard(),
     epicProfileCard(a),
     stage() === 'free' ? offerCard() : fullAccountCard(),
@@ -1221,7 +1225,8 @@ function ownerCard() {
 }
 async function logout(everywhere) {
   try { await api(everywhere ? '/v1/ecosystem/logout-all' : '/v1/ecosystem/logout', { method: 'POST', body: '{}' }); } catch (e) { /* sesja mogła już wygasnąć */ }
-  S.me = null; S.role = 'user'; S.adminUnlocked = false; S.chatSessionId = null; S.approvalsCount = 0;
+  S.me = null; S.role = 'user'; S.adminUnlocked = false; S.chatSessionId = null; S.approvalsCount = 0; S.missedCount = 0;
+  closeCallsSocket();
   renderWho();
   renderChat();
   showView('chat');
@@ -1266,6 +1271,7 @@ function loginForm() {
       S.role = S.me.role || 'user';
       renderWho();
       renderChat();
+      ensureCallsSocket(); refreshMissedBadge();
       toast('Witaj ponownie!');
       if (S.me.account.tutorial && !S.me.account.tutorial.done && !S.me.account.tutorial.skipped) showView('tutorial');
       else showView('chat');
@@ -1290,7 +1296,7 @@ function registerForm() {
   const nipStatus = h('p', { class: 'small muted' });
   const rep = h('input', { type: 'text', placeholder: 'Osoba reprezentująca' });
   const pesel = h('input', { type: 'text', inputmode: 'numeric', placeholder: 'PESEL (opcjonalnie)' });
-  const phone = h('input', { type: 'tel', autocomplete: 'tel', placeholder: 'Telefon (opcjonalnie)' });
+  const phone = h('input', { type: 'tel', autocomplete: 'tel', placeholder: '+48 600 100 200 (opcjonalnie)' });
   const address = h('input', { type: 'text', autocomplete: 'street-address', placeholder: 'Adres (opcjonalnie)' });
   const companyBox = h('div', null,
     h('div', { class: 'field' }, h('label', { text: 'NIP' }), nip,
@@ -1320,7 +1326,7 @@ function registerForm() {
     h('div', { class: 'field' }, h('label', { text: 'Hasło' }), pass),
     h('div', { class: 'field' }, h('label', { text: 'Imię i nazwisko albo nazwa' }), name),
     companyBox, personBox,
-    h('div', { class: 'field' }, h('label', { text: 'Telefon' }), phone),
+    h('div', { class: 'field' }, h('label', { text: 'Telefon — Twój numer AXUI' }), phone, h('p', { class: 'small muted', text: 'Numer w formacie międzynarodowym staje się Twoim adresem w AXUI jak w WhatsApp: kto go zna, może zadzwonić do Ciebie w aplikacji. Możesz dopisać go później w profilu.' })),
     h('div', { class: 'field' }, h('label', { text: 'Adres' }), address),
     consentsBox,
     h('button', { class: 'btn', type: 'submit', text: 'Załóż darmowe konto' }),
@@ -1370,6 +1376,7 @@ function registerForm() {
       sessionStorage.setItem('core.justRegistered', '1');
       S.me = await api('/v1/ecosystem/me');
       S.role = S.me.role || 'user';
+      ensureCallsSocket(); refreshMissedBadge();
       S.tutIndex = 0;
       renderWho();
       renderChat();
@@ -1616,6 +1623,357 @@ function renderLegal() {
       h('p', { class: 'muted', text: 'Zgody przyjęte przy rejestracji zobaczysz w Profilu, razem z resztą swojego konta.' }),
       h('button', { class: 'btn plain sm', type: 'button', text: 'Idź do profilu', onclick: () => showView('profile') })) : null,
   );
+}
+
+/* ---------------- CF-35: baza numerów AXUI (model WhatsApp) ----------------
+ * Numer telefonu (E.164) jest adresem użytkownika w ekosystemie:
+ * CORE i HALO dzwonią na ten numer w aplikacji, a użytkownik
+ * dzwoni z aplikacji do CORE albo HALO. Korekta zakresu właściciela
+ * 2026-12-30: rozmówcami są wyłącznie persony CORE i HALO — nie ma
+ * połączeń między użytkownikami ani książki kontaktów. W trakcie
+ * rozmowy z CORE można przekierować do HALO bez rozłączania:
+ * CORE zapowiada, HALO przejmuje rozmowę głosem sekretarki.
+ * Sygnalizacja: /v1/calls/ws (obiekt trwały CORE). */
+const CALLS = {
+  ws: null, wsTimer: null, pingTimer: null, reconnectMs: 1000,
+  current: null, // { callId, persona, kind, direction, startedAt, timerInt }
+  ringAudio: null, ringTimer: null,
+};
+
+function callsWsUrl() {
+  return (location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/v1/calls/ws';
+}
+
+function ensureCallsSocket() {
+  if (!S.me || CALLS.ws) return;
+  let ws;
+  try { ws = new WebSocket(callsWsUrl()); } catch (e) { scheduleCallsReconnect(); return; }
+  CALLS.ws = ws;
+  ws.addEventListener('open', () => {
+    CALLS.reconnectMs = 1000;
+    CALLS.pingTimer = setInterval(() => { try { ws.send(JSON.stringify({ type: 'ping' })); } catch (e) { /* noop */ } }, 25000);
+  });
+  ws.addEventListener('message', (ev) => { handleCallsMessage(ev.data).catch(() => undefined); });
+  ws.addEventListener('close', () => {
+    if (CALLS.ws === ws) CALLS.ws = null;
+    if (CALLS.pingTimer) { clearInterval(CALLS.pingTimer); CALLS.pingTimer = null; }
+    if (S.me) scheduleCallsReconnect();
+  });
+  ws.addEventListener('error', () => { try { ws.close(); } catch (e) { /* noop */ } });
+}
+
+function scheduleCallsReconnect() {
+  if (CALLS.wsTimer) return;
+  CALLS.wsTimer = setTimeout(() => { CALLS.wsTimer = null; ensureCallsSocket(); }, CALLS.reconnectMs);
+  CALLS.reconnectMs = Math.min(30000, CALLS.reconnectMs * 2);
+}
+
+function closeCallsSocket() {
+  if (CALLS.wsTimer) { clearTimeout(CALLS.wsTimer); CALLS.wsTimer = null; }
+  if (CALLS.ws) { try { CALLS.ws.close(); } catch (e) { /* noop */ } CALLS.ws = null; }
+  endCallUi();
+}
+
+function callsSend(obj) {
+  if (CALLS.ws && CALLS.ws.readyState === WebSocket.OPEN) CALLS.ws.send(JSON.stringify(obj));
+}
+
+function personaName(persona) { return persona === 'halo' ? 'HALO' : 'CORE'; }
+
+function speakAs(text, persona) {
+  try {
+    if (!('speechSynthesis' in window)) return;
+    const u = new SpeechSynthesisUtterance(text);
+    u.lang = 'pl-PL';
+    u.pitch = persona === 'halo' ? 1.25 : 0.95;
+    u.rate = 1.0;
+    speechSynthesis.speak(u);
+  } catch (e) { /* noop */ }
+}
+
+async function handleCallsMessage(data) {
+  let msg;
+  try { msg = JSON.parse(data); } catch (e) { return; }
+  if (msg.type === 'incoming_call') {
+    if (CALLS.current) { return; } // zajęte — serwer zapisze jako busy przy próbie zestawienia
+    CALLS.current = { callId: msg.call_id, persona: msg.persona || 'core', kind: msg.kind || 'call', direction: 'in', startedAt: null, timerInt: null };
+    showIncomingCall();
+    return;
+  }
+  if (msg.type === 'accepted') {
+    if (!CALLS.current || CALLS.current.callId !== msg.call_id) return;
+    hideIncomingCall();
+    if (!CALLS.current.startedAt) showInCall();
+    if (CALLS.current.kind === 'test') { toast('Połączenie testowe odebrane — Twój numer jest teraz osiągalny w AXUI.'); refreshMe(); }
+    return;
+  }
+  if (msg.type === 'transferred') {
+    if (!CALLS.current || CALLS.current.callId !== msg.call_id) return;
+    // Jedna ciągła rozmowa: CORE zapowiada przekierowanie swoim
+    // głosem, potem HALO wita się głosem sekretarki.
+    speakAs(msg.announcement || 'Przekierowuję do HALO.', 'core');
+    CALLS.current.persona = 'halo';
+    const label = $('callPersonaLabel');
+    if (label) label.textContent = 'HALO — sekretarka';
+    const status = $('callStatus');
+    if (status) status.textContent = 'Przekierowano do HALO — rozmowa trwa dalej';
+    const transferBtn = $('callTransferBtn');
+    if (transferBtn) transferBtn.remove();
+    setTimeout(() => speakAs(msg.halo_greeting || 'Tu HALO, Twoja sekretarka. Słucham.', 'halo'), 2600);
+    toast('Przekierowano do HALO — rozmowa trwa dalej, bez rozłączania.');
+    return;
+  }
+  if (msg.type === 'bye' || msg.type === 'call_ended') {
+    if (CALLS.current && CALLS.current.callId === msg.call_id) { endCallUi(); toast('Rozmowa zakończona.'); refreshCallsLists(); }
+    return;
+  }
+}
+
+/* ----- nakładki: połączenie przychodzące i rozmowa (jak w telefonie) ----- */
+function callOverlay() {
+  let box = $('callOverlay');
+  if (!box) {
+    box = h('div', { id: 'callOverlay', class: 'call-overlay', hidden: 'hidden' });
+    document.body.append(box);
+  }
+  return box;
+}
+
+function ringStart() {
+  try {
+    const Ctx = window.AudioContext || window.webkitAudioContext;
+    if (!Ctx) return;
+    const ctx = new Ctx();
+    CALLS.ringAudio = ctx;
+    const beep = () => {
+      if (!CALLS.ringAudio) return;
+      const o = ctx.createOscillator(); const g = ctx.createGain();
+      o.frequency.value = 880; g.gain.value = 0.08;
+      o.connect(g); g.connect(ctx.destination);
+      o.start(); o.stop(ctx.currentTime + 0.35);
+      CALLS.ringTimer = setTimeout(beep, 1200);
+    };
+    beep();
+  } catch (e) { /* brak audio — nakładka i tak jest widoczna */ }
+}
+function ringStop() {
+  if (CALLS.ringTimer) { clearTimeout(CALLS.ringTimer); CALLS.ringTimer = null; }
+  if (CALLS.ringAudio) { CALLS.ringAudio.close().catch(() => undefined); CALLS.ringAudio = null; }
+}
+
+function showIncomingCall() {
+  const box = callOverlay();
+  box.hidden = false;
+  const who = CALLS.current.persona === 'halo' ? 'HALO — sekretarka' : 'CORE';
+  box.replaceChildren(
+    h('div', { class: 'call-card' },
+      h('div', { class: 'call-seal', text: 'AX', 'aria-hidden': 'true' }),
+      h('h2', { text: who }),
+      h('p', { class: 'muted', text: CALLS.current.kind === 'test' ? 'Połączenie testowe: CORE sprawdza, czy Twój numer jest osiągalny. Odbierz, aby potwierdzić numer.' : 'Dzwoni na Twój numer AXUI' }),
+      h('div', { class: 'call-actions' },
+        h('button', { class: 'btn danger lg', type: 'button', text: 'Odrzuć', onclick: () => { callsSend({ type: 'reject', call_id: CALLS.current.callId }); endCallUi(); refreshCallsLists(); } }),
+        h('button', { class: 'btn lg', type: 'button', text: 'Odbierz', onclick: () => { callsSend({ type: 'accept', call_id: CALLS.current.callId }); } }),
+      )),
+  );
+  ringStart();
+  if (navigator.vibrate) navigator.vibrate([300, 150, 300]);
+}
+
+function hideIncomingCall() { ringStop(); }
+
+function showInCall() {
+  ringStop();
+  const box = callOverlay();
+  box.hidden = false;
+  const timer = h('p', { class: 'call-timer', text: '00:00' });
+  CALLS.current.startedAt = Date.now();
+  CALLS.current.timerInt = setInterval(() => {
+    if (!CALLS.current || !CALLS.current.startedAt) return;
+    const s = Math.floor((Date.now() - CALLS.current.startedAt) / 1000);
+    timer.textContent = String(Math.floor(s / 60)).padStart(2, '0') + ':' + String(s % 60).padStart(2, '0');
+  }, 500);
+  const isCore = CALLS.current.persona === 'core' && CALLS.current.kind !== 'test';
+  box.replaceChildren(
+    h('div', { class: 'call-card' },
+      h('div', { class: 'call-seal', text: 'AX', 'aria-hidden': 'true' }),
+      h('h2', { id: 'callPersonaLabel', text: CALLS.current.persona === 'halo' ? 'HALO — sekretarka' : 'CORE' }),
+      h('p', { class: 'muted', id: 'callStatus', text: 'Rozmowa trwa — mów do ' + (CALLS.current.persona === 'halo' ? 'HALO' : 'CORE') + ' głosem na czacie albo pisz; połączenie trzyma ta nakładka.' }),
+      timer,
+      h('div', { class: 'call-actions' },
+        isCore ? h('button', { class: 'btn ghost lg', id: 'callTransferBtn', type: 'button', text: 'Przekieruj do HALO', onclick: async () => {
+          try {
+            await api('/v1/calls/transfer', { method: 'POST', body: JSON.stringify({}) });
+          } catch (e) { toast(humanError(e)); }
+        } }) : null,
+        h('button', { class: 'btn danger lg', type: 'button', text: 'Zakończ', onclick: () => { if (CALLS.current) callsSend({ type: 'bye', call_id: CALLS.current.callId }); endCallUi(); refreshCallsLists(); } }),
+      ),
+      h('button', { class: 'btn plain sm', type: 'button', text: 'Przejdź do rozmowy (czat)', onclick: () => { box.hidden = true; showCallBar(); showView('chat'); focusComposer(); } }),
+    ));
+}
+
+function showCallBar() {
+  let bar = $('callBar');
+  if (!bar) {
+    bar = h('div', { id: 'callBar', class: 'call-bar' });
+    document.body.append(bar);
+  }
+  bar.replaceChildren(
+    h('span', { text: 'Rozmowa z ' + personaName(CALLS.current ? CALLS.current.persona : 'core') + ' trwa' }),
+    h('button', { class: 'btn sm', type: 'button', text: 'Wróć', onclick: () => { bar.remove(); if (CALLS.current) { const box = callOverlay(); box.hidden = false; } } }),
+    h('button', { class: 'btn danger sm', type: 'button', text: 'Zakończ', onclick: () => { if (CALLS.current) callsSend({ type: 'bye', call_id: CALLS.current.callId }); endCallUi(); refreshCallsLists(); } }),
+  );
+}
+
+function setCallStatus(text) {
+  const el = $('callStatus');
+  if (el) el.textContent = text;
+}
+
+function endCallUi() {
+  ringStop();
+  if (CALLS.current && CALLS.current.timerInt) clearInterval(CALLS.current.timerInt);
+  CALLS.current = null;
+  const box = $('callOverlay');
+  if (box) { box.hidden = true; box.replaceChildren(); }
+  const bar = $('callBar');
+  if (bar) bar.remove();
+}
+
+async function refreshMe() {
+  try { S.me = await api('/v1/ecosystem/me'); } catch (e) { /* noop */ }
+}
+
+async function refreshMissedBadge() {
+  try {
+    const r = await api('/v1/calls/history?limit=50');
+    S.missedCount = (r.calls || []).filter((c) => c.direction === 'in' && c.status === 'missed').length;
+    renderNav();
+  } catch (e) { /* noop */ }
+}
+
+function refreshCallsLists() {
+  refreshMissedBadge();
+  if (S.view === 'calls') renderCalls();
+}
+
+/* Użytkownik dzwoni z aplikacji do persony (CORE / HALO). */
+async function startPersonaCall(persona) {
+  if (CALLS.current) { toast('Trwa już rozmowa.'); return; }
+  try {
+    ensureCallsSocket();
+    const r = await api('/v1/calls/start', { method: 'POST', body: JSON.stringify({ persona }) });
+    if (r.status === 'busy') { toast('Trwa już inna rozmowa na Twoim koncie.'); return; }
+    CALLS.current = { callId: r.call_id, persona, kind: 'call', direction: 'out', startedAt: null, timerInt: null };
+    showInCall();
+  } catch (e) { toast(humanError(e)); }
+}
+
+/* ----- widok Połączenia ----- */
+const CALL_STATUS_PL = { completed: 'odebrane', missed: 'nieodebrane', rejected: 'odrzucone', busy: 'zajęte', failed: 'nieudane', ringing: 'dzwoni' };
+
+async function renderCalls() {
+  const view = $('view-calls');
+  if (!view) return;
+  view.replaceChildren();
+  if (!S.me) { view.append(h('div', { class: 'card' }, h('p', { text: 'Zaloguj się, żeby rozmawiać głosowo z CORE i HALO.' }))); return; }
+  ensureCallsSocket();
+  const reg = S.me.phone_registry;
+  const headCard = h('div', { class: 'card wide' },
+    h('h2', { text: 'Rozmowy z CORE i HALO' }),
+    h('p', { class: 'muted', text: reg
+      ? 'Twój numer AXUI: ' + reg.number + ' (' + (reg.status === 'reachable' ? 'osiągalny' : 'zgłoszony — potwierdź go połączeniem testowym w profilu') + '). CORE i HALO dzwonią na ten numer w aplikacji, a Ty dzwonisz do nich stąd albo z czatu („zadzwoń do mnie", „niech HALO do mnie zadzwoni"). W trakcie rozmowy z CORE możesz przekierować do HALO — bez rozłączania.'
+      : 'Nie masz jeszcze numeru w rejestrze AXUI — podaj go przy rejestracji albo w profilu, a CORE i HALO będą mogli dzwonić do Ciebie w aplikacji.' }),
+    h('div', { class: 'row' },
+      h('button', { class: 'btn', type: 'button', text: 'Zadzwoń do CORE', onclick: () => startPersonaCall('core') }),
+      h('button', { class: 'btn ghost', type: 'button', text: 'Zadzwoń do HALO', onclick: () => startPersonaCall('halo') }),
+    ),
+    h('p', { class: 'small muted', text: 'HALO to sekretarka: wiadomości do oddzwonienia, terminy, przypomnienia. Tylko sekretarka — z odczytem Twojego SALDO przez CORE.' }),
+  );
+  const historyBox = h('div', { class: 'card wide' }, h('h3', { text: 'Historia połączeń' }), h('p', { class: 'muted', text: 'Łączenie…' }));
+  const vmBox = h('div', { class: 'card wide' }, h('h3', { text: 'Skrzynka wiadomości głosowych' }), h('p', { class: 'muted', text: 'Łączenie…' }));
+  view.append(h('div', { class: 'cards' }, headCard, historyBox, vmBox));
+  try {
+    const r = await api('/v1/calls/history?limit=50');
+    historyBox.replaceChildren(h('h3', { text: 'Historia połączeń' }));
+    if (!r.calls || r.calls.length === 0) historyBox.append(h('p', { class: 'muted', text: 'Brak połączeń. Pierwsza rozmowa z CORE albo HALO pojawi się tutaj.' }));
+    for (const c of r.calls || []) {
+      const who = personaName(c.persona);
+      const dir = c.direction === 'in' ? who + ' → Ty' : 'Ty → ' + who;
+      let extra = '';
+      if (c.transferred_to === 'halo') extra = ' · przekierowano do HALO' + (c.transfer_reason ? ' (' + c.transfer_reason + ')' : '');
+      historyBox.append(h('div', { class: 'call-row' },
+        h('span', { class: 'tag ' + (c.status === 'missed' ? 'warn' : c.status === 'completed' ? 'ok' : ''), text: CALL_STATUS_PL[c.status] || c.status }),
+        h('span', { text: ' ' + dir + (c.kind === 'test' ? ' (połączenie testowe)' : '') + ' · ' + fmtDate(c.created_at) + (c.duration_s != null ? ' · ' + c.duration_s + ' s' : '') + extra }),
+      ));
+    }
+  } catch (e) { historyBox.replaceChildren(h('h3', { text: 'Historia połączeń' }), h('p', { class: 'muted', text: humanError(e) })); }
+  try {
+    const r = await api('/v1/calls/voicemail');
+    vmBox.replaceChildren(h('h3', { text: 'Skrzynka wiadomości głosowych' }));
+    if (!r.messages || r.messages.length === 0) vmBox.append(h('p', { class: 'muted', text: 'Skrzynka jest pusta. Gdy CORE albo HALO nie zastaną Cię w aplikacji, zostawią tu wiadomość.' }));
+    for (const m of r.messages || []) {
+      const who = personaName(m.persona);
+      const row = h('div', { class: 'call-row' },
+        h('span', { text: who + ' · ' + fmtDate(m.created_at) + (m.listened_at ? ' · odsłuchana' : ' · nowa') }),
+      );
+      if (m.text) row.append(h('span', { class: 'small muted', text: ' ' + m.text }));
+      if (m.has_audio) {
+        row.append(h('button', { class: 'btn plain sm', type: 'button', text: 'Odsłuchaj', onclick: async () => {
+          const audio = $('remoteAudio');
+          audio.src = '/v1/calls/voicemail/' + m.id + '/audio';
+          await audio.play().catch(() => undefined);
+          await api('/v1/calls/voicemail/' + m.id + '/listened', { method: 'POST', body: '{}' }).catch(() => undefined);
+          renderCalls();
+        } }));
+      } else if (m.text) {
+        row.append(h('button', { class: 'btn plain sm', type: 'button', text: 'Odsłuchaj głosem ' + who, onclick: async () => {
+          speakAs(m.text, m.persona);
+          await api('/v1/calls/voicemail/' + m.id + '/listened', { method: 'POST', body: '{}' }).catch(() => undefined);
+          renderCalls();
+        } }));
+      }
+      vmBox.append(row);
+    }
+  } catch (e) { vmBox.replaceChildren(h('h3', { text: 'Skrzynka wiadomości głosowych' }), h('p', { class: 'muted', text: humanError(e) })); }
+}
+
+/* ----- karta numeru w profilu ----- */
+function phoneRegistryCard() {
+  const reg = S.me.phone_registry;
+  const input = h('input', { type: 'tel', autocomplete: 'tel', placeholder: '+48 600 100 200', value: reg ? reg.number : '' });
+  const status = h('p', { class: 'small muted' });
+  const card = h('div', { class: 'card' },
+    h('h3', { text: 'Twój numer AXUI (jak w WhatsApp)' }),
+    reg
+      ? h('p', { text: 'Numer: ' + reg.number + ' · status: ' + (reg.status === 'reachable' ? 'osiągalny — można na niego dzwonić w AXUI' : 'zgłoszony — potwierdź go połączeniem testowym, żeby stał się osiągalny') })
+      : h('p', { class: 'muted', text: 'Nie masz numeru w rejestrze AXUI. Podaj go tutaj albo przy rejestracji — stanie się Twoim adresem do połączeń w ekosystemie.' }),
+    h('div', { class: 'field' }, h('label', { text: 'Numer telefonu (format międzynarodowy)' }), input),
+    h('div', { class: 'row' },
+      h('button', { class: 'btn sm', type: 'button', text: reg ? 'Zmień numer' : 'Zapisz numer', onclick: async (ev) => {
+        setButtonBusy(ev.target, 'Zapisuję…');
+        try {
+          const r = await api('/v1/phone', { method: 'PUT', body: JSON.stringify({ phone: input.value }) });
+          S.me.phone_registry = r.phone;
+          toast('Numer zapisany w rejestrze AXUI. Wykonaj połączenie testowe, żeby stał się osiągalny.');
+          renderProfile();
+        } catch (e) { toast(humanError(e)); setButtonBusy(ev.target, false); }
+      } }),
+      reg ? h('button', { class: 'btn ghost sm', type: 'button', text: 'Połączenie testowe CORE', onclick: async (ev) => {
+        setButtonBusy(ev.target, 'Dzwonię…');
+        try {
+          ensureCallsSocket();
+          const r = await api('/v1/phone/test-call', { method: 'POST', body: '{}' });
+          status.textContent = r.status === 'ringing'
+            ? 'CORE dzwoni na Twój numer w aplikacji — odbierz połączenie, a numer stanie się osiągalny.'
+            : 'Aplikacja była nieosiągalna — połączenie testowe zapisałem jako nieodebrane. Zostaw aplikację otwartą i spróbuj ponownie.';
+        } catch (e) { status.textContent = humanError(e); }
+        setButtonBusy(ev.target, false);
+      } }) : null,
+    ),
+    status,
+    h('p', { class: 'small muted', text: 'Zmiana numeru zwalnia stary do puli po 30 dniach karencji. Pełny numer widzisz tylko Ty; inni widzą wyłącznie, czy jesteś osiągalny, i Twoje #ID.' }),
+  );
+  return card;
 }
 
 /* ---------------- start ---------------- */

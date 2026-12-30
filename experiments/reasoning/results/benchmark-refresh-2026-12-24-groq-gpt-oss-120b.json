@@ -1,0 +1,289 @@
+{
+  "label": "refresh-2026-12-24-groq-gpt-oss-120b",
+  "provider": "groq",
+  "model": "openai/gpt-oss-120b",
+  "date": "2026-12-24",
+  "subset": "pierwsze 5 z każdej kategorii (25/50), protokół run_compare 2026-12-16, jedno podejście, 429=twardy stop",
+  "tasks_sha256": "eac659e6e75692f49a7f46ee7257cd7988d34484361164464ca24e95f77dfd5a",
+  "total": 25,
+  "measured": 25,
+  "ok": 9,
+  "accuracy": 0.36,
+  "call_errors": 15,
+  "latency_avg_s": 1.03,
+  "latency_max_s": 1.73,
+  "per_category": {
+    "matematyka": {
+      "n": 5,
+      "ok": 4
+    },
+    "logika": {
+      "n": 5,
+      "ok": 5
+    },
+    "programowanie": {
+      "n": 5,
+      "ok": 0
+    },
+    "planowanie": {
+      "n": 5,
+      "ok": 0
+    },
+    "rozwiazywanie": {
+      "n": 5,
+      "ok": 0
+    }
+  },
+  "results": [
+    {
+      "id": "mat-01",
+      "cat": "matematyka",
+      "expected": "168",
+      "got": "168",
+      "ok": true,
+      "error": null,
+      "latency_s": 1.18,
+      "response_tail": "**Krok 1:** Obliczamy 17 % z 2400  \n\\(0{,}17 \\times 2400 = \\frac{17}{100}\\times2400 = 24 \\times 17 = 408\\).\n\n**Krok 2:** Obliczamy 15 % z 1600  \n\\(0{,}15 \\times 1600 = \\frac{15}{100}\\times1600 = 16 \\times 15 = 240\\).\n\n**Krok 3:** Odejmujemy wyniki  \n\\(408 - 240 = 168\\).\n\nODPOWIEDŹ: 168"
+    },
+    {
+      "id": "mat-02",
+      "cat": "matematyka",
+      "expected": "6",
+      "got": "6",
+      "ok": true,
+      "error": null,
+      "latency_s": 0.96,
+      "response_tail": "ość pociągu:  \n\\(v = \\dfrac{252\\ \\text{km}}{3{,}5\\ \\text{h}} = \\dfrac{252}{3{,}5}=72\\ \\text{km/h}\\).\n\n**Krok 2.** Czas potrzebny na przejechanie 432 km przy tej samej prędkości:  \n\\(t = \\dfrac{432\\ \\text{km}}{72\\ \\text{km/h}} = 6\\ \\text{h}\\).\n\n**Odpowiedź:** pociąg potrzebuje 6 godzin.\n\nODPOWIEDŹ: 6"
+    },
+    {
+      "id": "mat-03",
+      "cat": "matematyka",
+      "expected": "1600",
+      "got": "1600**",
+      "ok": false,
+      "error": null,
+      "latency_s": 1.57,
+      "response_tail": "}^{40} n - \\sum_{n=1}^{40} 1\n   = 2\\cdot\\frac{40\\cdot41}{2} - 40 = 40\\cdot41 - 40 = 40\\cdot40 = 1600.\n   \\]\n\n2. **Znany fakt** – suma pierwszych \\(n\\) liczb nieparzystych równa się \\(n^2\\).  \n   Dla \\(n = 40\\): \\(S = 40^2 = 1600\\).\n\nW obu przypadkach otrzymujemy tę samą wartość.\n\n**ODPOWIEDŹ: 1600**"
+    },
+    {
+      "id": "mat-04",
+      "cat": "matematyka",
+      "expected": "17",
+      "got": "17",
+      "ok": true,
+      "error": null,
+      "latency_s": 0.99,
+      "response_tail": "**Krok 1:** Rozpisz lewą stronę  \n\\(3(x-4)=3x-12\\).\n\n**Krok 2:** Równanie przyjmuje postać  \n\\(3x-12 = 2x + 5\\).\n\n**Krok 3:** Przenieś wyraz \\(2x\\) na lewą stronę  \n\\(3x-2x = 5 + 12\\).\n\n**Krok 4:** Oblicz  \n\\(x = 17\\).\n\nODPOWIEDŹ: 17"
+    },
+    {
+      "id": "mat-05",
+      "cat": "matematyka",
+      "expected": "21",
+      "got": "21",
+      "ok": true,
+      "error": null,
+      "latency_s": 0.9,
+      "response_tail": "**Krok 1:** 252 ÷ 105 = 2, reszta 42  \n**Krok 2:** 105 ÷ 42 = 2, reszta 21  \n**Krok 3:** 42 ÷ 21 = 2, reszta 0  \n\nGdy reszta wynosi 0, ostatni niezerowy dzielnik (21) jest największym wspólnym dzielnikiem.\n\nODPOWIEDŹ: 21"
+    },
+    {
+      "id": "log-01",
+      "cat": "logika",
+      "expected": "tak",
+      "got": "tak",
+      "ok": true,
+      "error": null,
+      "latency_s": 0.99,
+      "response_tail": "ekt będący kotem należy do klasy ssaków.  \n**Krok 2:** Z drugiej przesłanki: „Mruczek jest kotem” – Mruczek spełnia warunek bycia kotem.  \n**Krok 3:** Zastosowanie reguły wnioskowania (modus ponens): jeśli wszystkie koty są ssakami i Mruczek jest kotem, to Mruczek musi być ssakiem.  \n\nODPOWIEDŹ: TAK"
+    },
+    {
+      "id": "log-02",
+      "cat": "logika",
+      "expected": "anna",
+      "got": "anna",
+      "ok": true,
+      "error": null,
+      "latency_s": 0.79,
+      "response_tail": "Anna jest wyższa od Beaty, a Beata jest wyższa od Celiny, więc kolejność od najwyższej do najniższej to: Anna → Beata → Celina → Daria (ponieważ Daria jest niższa od Celiny). Najwyższą osobą jest więc Anna.  \n\nODPOWIEDŹ: Anna"
+    },
+    {
+      "id": "log-03",
+      "cat": "logika",
+      "expected": "b",
+      "got": "b",
+      "ok": true,
+      "error": null,
+      "latency_s": 1.18,
+      "response_tail": "ki latają” jest zaprzeczeniem zdania „wszystkie ptaki latają”.  \nNegacja zdania ogólnego „wszystkie A są B” jest równoważna zdaniu istniejącemu: „istnieje przynajmniej jeden A, który nie jest B”.  \n\nDlatego zdanie to oznacza: **istnieje ptak, który nie lata** – czyli odpowiedź **b**.  \n\nODPOWIEDŹ: b"
+    },
+    {
+      "id": "log-04",
+      "cat": "logika",
+      "expected": "piątek",
+      "got": "piątek",
+      "ok": true,
+      "error": null,
+      "latency_s": 1.1,
+      "response_tail": "100 dni podzielone na tygodnie:  \n\\(100 \\div 7 = 14\\) pełnych tygodni i reszta **2** dni.  \n\nŚroda + 2 dni = **piątek**.\n\nODPOWIEDŹ: piątek"
+    },
+    {
+      "id": "log-05",
+      "cat": "logika",
+      "expected": "2",
+      "got": "2",
+      "ok": true,
+      "error": null,
+      "latency_s": 1.73,
+      "response_tail": " wybranej grupie po 3 monety zważyć dwie z nich.  \n  - Jeśli się wyrównają, fałszywa jest trzecią.  \n  - Jeśli nie, lekka szalka wskazuje fałszywą monetę.\n\nW obu przypadkach po dwóch ważeniach jednoznacznie wyznaczamy lekką monetę.\n\n**Wniosek:** minimalna liczba potrzebnych ważeń to 2.\n\nODPOWIEDŹ: 2"
+    },
+    {
+      "id": "pro-01",
+      "cat": "programowanie",
+      "expected": "385",
+      "got": "",
+      "ok": false,
+      "error": "HTTP 429 — twardy stop, bez ponawiania",
+      "latency_s": 0.46,
+      "response_tail": ""
+    },
+    {
+      "id": "pro-02",
+      "cat": "programowanie",
+      "expected": "47",
+      "got": "",
+      "ok": false,
+      "error": "HTTP 429 — twardy stop, bez ponawiania",
+      "latency_s": 0.5,
+      "response_tail": ""
+    },
+    {
+      "id": "pro-03",
+      "cat": "programowanie",
+      "expected": "610",
+      "got": "",
+      "ok": false,
+      "error": "pominięte: twardy stop dostawcy po 429",
+      "latency_s": null,
+      "response_tail": ""
+    },
+    {
+      "id": "pro-04",
+      "cat": "programowanie",
+      "expected": "15",
+      "got": "",
+      "ok": false,
+      "error": "pominięte: twardy stop dostawcy po 429",
+      "latency_s": null,
+      "response_tail": ""
+    },
+    {
+      "id": "pro-05",
+      "cat": "programowanie",
+      "expected": "45",
+      "got": "",
+      "ok": false,
+      "error": "pominięte: twardy stop dostawcy po 429",
+      "latency_s": null,
+      "response_tail": ""
+    },
+    {
+      "id": "pla-01",
+      "cat": "planowanie",
+      "expected": "6",
+      "got": "",
+      "ok": false,
+      "error": "pominięte: twardy stop dostawcy po 429",
+      "latency_s": null,
+      "response_tail": ""
+    },
+    {
+      "id": "pla-02",
+      "cat": "planowanie",
+      "expected": "8",
+      "got": "",
+      "ok": false,
+      "error": "pominięte: twardy stop dostawcy po 429",
+      "latency_s": null,
+      "response_tail": ""
+    },
+    {
+      "id": "pla-03",
+      "cat": "planowanie",
+      "expected": "54",
+      "got": "",
+      "ok": false,
+      "error": "pominięte: twardy stop dostawcy po 429",
+      "latency_s": null,
+      "response_tail": ""
+    },
+    {
+      "id": "pla-04",
+      "cat": "planowanie",
+      "expected": "2",
+      "got": "",
+      "ok": false,
+      "error": "pominięte: twardy stop dostawcy po 429",
+      "latency_s": null,
+      "response_tail": ""
+    },
+    {
+      "id": "pla-05",
+      "cat": "planowanie",
+      "expected": "17",
+      "got": "",
+      "ok": false,
+      "error": "pominięte: twardy stop dostawcy po 429",
+      "latency_s": null,
+      "response_tail": ""
+    },
+    {
+      "id": "roz-01",
+      "cat": "rozwiazywanie",
+      "expected": "66",
+      "got": "",
+      "ok": false,
+      "error": "pominięte: twardy stop dostawcy po 429",
+      "latency_s": null,
+      "response_tail": ""
+    },
+    {
+      "id": "roz-02",
+      "cat": "rozwiazywanie",
+      "expected": "12",
+      "got": "",
+      "ok": false,
+      "error": "pominięte: twardy stop dostawcy po 429",
+      "latency_s": null,
+      "response_tail": ""
+    },
+    {
+      "id": "roz-03",
+      "cat": "rozwiazywanie",
+      "expected": "7.5",
+      "got": "",
+      "ok": false,
+      "error": "pominięte: twardy stop dostawcy po 429",
+      "latency_s": null,
+      "response_tail": ""
+    },
+    {
+      "id": "roz-04",
+      "cat": "rozwiazywanie",
+      "expected": "7",
+      "got": "",
+      "ok": false,
+      "error": "pominięte: twardy stop dostawcy po 429",
+      "latency_s": null,
+      "response_tail": ""
+    },
+    {
+      "id": "roz-05",
+      "cat": "rozwiazywanie",
+      "expected": "10",
+      "got": "",
+      "ok": false,
+      "error": "pominięte: twardy stop dostawcy po 429",
+      "latency_s": null,
+      "response_tail": ""
+    }
+  ]
+}

@@ -158,7 +158,7 @@ export async function getPushConfig(env: Env): Promise<PushConfig | null> {
 }
 
 // ------------------------------------------------------------ payload
-export type PushEventType = 'watch_alert' | 'mission_completed' | 'mission_failed' | 'approval_required' | 'morning_brief';
+export type PushEventType = 'watch_alert' | 'mission_completed' | 'mission_failed' | 'approval_required' | 'morning_brief' | 'incoming_call';
 
 const EVENT_TEXT: Record<PushEventType, { title: string; body: string }> = {
   // CF-22: notifications are product artifacts too — the same
@@ -174,6 +174,11 @@ const EVENT_TEXT: Record<PushEventType, { title: string; body: string }> = {
   // brief content, no counts, nothing about people or memory ever
   // enters a push payload (docs/CF9 design §5).
   morning_brief: { title: 'CORE', body: 'Twój poranny brief CORE jest gotowy — propozycje czekają na decyzję.' },
+  // CF-35: budzenie aplikacji przy połączeniu przychodzącym (baza
+  // numerów AXUI). Treść w pełni ogólna — kto dzwoni, widać dopiero
+  // po otwarciu aplikacji i zalogowaniu (rejestr nie wycieka do
+  // payloadu pusha, jak przy briefie CF-9).
+  incoming_call: { title: 'CORE — połączenie przychodzące', body: 'Ktoś dzwoni do Ciebie w AXUI. Otwórz CORE, żeby odebrać.' },
 };
 
 /** Minimal payload: generic text + event type only (no confidential

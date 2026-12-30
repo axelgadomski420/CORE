@@ -1,0 +1,289 @@
+{
+  "label": "refresh-2026-12-24-openrouter-free",
+  "provider": "openrouter",
+  "model": "~z-ai/glm-latest:free",
+  "date": "2026-12-24",
+  "subset": "pierwsze 5 z każdej kategorii (25/50), protokół run_compare 2026-12-16, jedno podejście, 429=twardy stop",
+  "tasks_sha256": "eac659e6e75692f49a7f46ee7257cd7988d34484361164464ca24e95f77dfd5a",
+  "total": 25,
+  "measured": 25,
+  "ok": 0,
+  "accuracy": 0.0,
+  "call_errors": 25,
+  "latency_avg_s": 0.99,
+  "latency_max_s": 1.05,
+  "per_category": {
+    "matematyka": {
+      "n": 5,
+      "ok": 0
+    },
+    "logika": {
+      "n": 5,
+      "ok": 0
+    },
+    "programowanie": {
+      "n": 5,
+      "ok": 0
+    },
+    "planowanie": {
+      "n": 5,
+      "ok": 0
+    },
+    "rozwiazywanie": {
+      "n": 5,
+      "ok": 0
+    }
+  },
+  "results": [
+    {
+      "id": "mat-01",
+      "cat": "matematyka",
+      "expected": "168",
+      "got": "",
+      "ok": false,
+      "error": "HTTP 429 — twardy stop, bez ponawiania",
+      "latency_s": 1.05,
+      "response_tail": ""
+    },
+    {
+      "id": "mat-02",
+      "cat": "matematyka",
+      "expected": "6",
+      "got": "",
+      "ok": false,
+      "error": "HTTP 429 — twardy stop, bez ponawiania",
+      "latency_s": 1.02,
+      "response_tail": ""
+    },
+    {
+      "id": "mat-03",
+      "cat": "matematyka",
+      "expected": "1600",
+      "got": "",
+      "ok": false,
+      "error": "HTTP 429 — twardy stop, bez ponawiania",
+      "latency_s": 0.9,
+      "response_tail": ""
+    },
+    {
+      "id": "mat-04",
+      "cat": "matematyka",
+      "expected": "17",
+      "got": "",
+      "ok": false,
+      "error": "pominięte: twardy stop dostawcy po 429",
+      "latency_s": null,
+      "response_tail": ""
+    },
+    {
+      "id": "mat-05",
+      "cat": "matematyka",
+      "expected": "21",
+      "got": "",
+      "ok": false,
+      "error": "pominięte: twardy stop dostawcy po 429",
+      "latency_s": null,
+      "response_tail": ""
+    },
+    {
+      "id": "log-01",
+      "cat": "logika",
+      "expected": "tak",
+      "got": "",
+      "ok": false,
+      "error": "pominięte: twardy stop dostawcy po 429",
+      "latency_s": null,
+      "response_tail": ""
+    },
+    {
+      "id": "log-02",
+      "cat": "logika",
+      "expected": "anna",
+      "got": "",
+      "ok": false,
+      "error": "pominięte: twardy stop dostawcy po 429",
+      "latency_s": null,
+      "response_tail": ""
+    },
+    {
+      "id": "log-03",
+      "cat": "logika",
+      "expected": "b",
+      "got": "",
+      "ok": false,
+      "error": "pominięte: twardy stop dostawcy po 429",
+      "latency_s": null,
+      "response_tail": ""
+    },
+    {
+      "id": "log-04",
+      "cat": "logika",
+      "expected": "piątek",
+      "got": "",
+      "ok": false,
+      "error": "pominięte: twardy stop dostawcy po 429",
+      "latency_s": null,
+      "response_tail": ""
+    },
+    {
+      "id": "log-05",
+      "cat": "logika",
+      "expected": "2",
+      "got": "",
+      "ok": false,
+      "error": "pominięte: twardy stop dostawcy po 429",
+      "latency_s": null,
+      "response_tail": ""
+    },
+    {
+      "id": "pro-01",
+      "cat": "programowanie",
+      "expected": "385",
+      "got": "",
+      "ok": false,
+      "error": "pominięte: twardy stop dostawcy po 429",
+      "latency_s": null,
+      "response_tail": ""
+    },
+    {
+      "id": "pro-02",
+      "cat": "programowanie",
+      "expected": "47",
+      "got": "",
+      "ok": false,
+      "error": "pominięte: twardy stop dostawcy po 429",
+      "latency_s": null,
+      "response_tail": ""
+    },
+    {
+      "id": "pro-03",
+      "cat": "programowanie",
+      "expected": "610",
+      "got": "",
+      "ok": false,
+      "error": "pominięte: twardy stop dostawcy po 429",
+      "latency_s": null,
+      "response_tail": ""
+    },
+    {
+      "id": "pro-04",
+      "cat": "programowanie",
+      "expected": "15",
+      "got": "",
+      "ok": false,
+      "error": "pominięte: twardy stop dostawcy po 429",
+      "latency_s": null,
+      "response_tail": ""
+    },
+    {
+      "id": "pro-05",
+      "cat": "programowanie",
+      "expected": "45",
+      "got": "",
+      "ok": false,
+      "error": "pominięte: twardy stop dostawcy po 429",
+      "latency_s": null,
+      "response_tail": ""
+    },
+    {
+      "id": "pla-01",
+      "cat": "planowanie",
+      "expected": "6",
+      "got": "",
+      "ok": false,
+      "error": "pominięte: twardy stop dostawcy po 429",
+      "latency_s": null,
+      "response_tail": ""
+    },
+    {
+      "id": "pla-02",
+      "cat": "planowanie",
+      "expected": "8",
+      "got": "",
+      "ok": false,
+      "error": "pominięte: twardy stop dostawcy po 429",
+      "latency_s": null,
+      "response_tail": ""
+    },
+    {
+      "id": "pla-03",
+      "cat": "planowanie",
+      "expected": "54",
+      "got": "",
+      "ok": false,
+      "error": "pominięte: twardy stop dostawcy po 429",
+      "latency_s": null,
+      "response_tail": ""
+    },
+    {
+      "id": "pla-04",
+      "cat": "planowanie",
+      "expected": "2",
+      "got": "",
+      "ok": false,
+      "error": "pominięte: twardy stop dostawcy po 429",
+      "latency_s": null,
+      "response_tail": ""
+    },
+    {
+      "id": "pla-05",
+      "cat": "planowanie",
+      "expected": "17",
+      "got": "",
+      "ok": false,
+      "error": "pominięte: twardy stop dostawcy po 429",
+      "latency_s": null,
+      "response_tail": ""
+    },
+    {
+      "id": "roz-01",
+      "cat": "rozwiazywanie",
+      "expected": "66",
+      "got": "",
+      "ok": false,
+      "error": "pominięte: twardy stop dostawcy po 429",
+      "latency_s": null,
+      "response_tail": ""
+    },
+    {
+      "id": "roz-02",
+      "cat": "rozwiazywanie",
+      "expected": "12",
+      "got": "",
+      "ok": false,
+      "error": "pominięte: twardy stop dostawcy po 429",
+      "latency_s": null,
+      "response_tail": ""
+    },
+    {
+      "id": "roz-03",
+      "cat": "rozwiazywanie",
+      "expected": "7.5",
+      "got": "",
+      "ok": false,
+      "error": "pominięte: twardy stop dostawcy po 429",
+      "latency_s": null,
+      "response_tail": ""
+    },
+    {
+      "id": "roz-04",
+      "cat": "rozwiazywanie",
+      "expected": "7",
+      "got": "",
+      "ok": false,
+      "error": "pominięte: twardy stop dostawcy po 429",
+      "latency_s": null,
+      "response_tail": ""
+    },
+    {
+      "id": "roz-05",
+      "cat": "rozwiazywanie",
+      "expected": "10",
+      "got": "",
+      "ok": false,
+      "error": "pominięte: twardy stop dostawcy po 429",
+      "latency_s": null,
+      "response_tail": ""
+    }
+  ]
+}

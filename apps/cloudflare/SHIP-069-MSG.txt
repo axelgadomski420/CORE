@@ -1,0 +1,82 @@
+CORE 0.68.0-numery: baza numerów AXUI w modelu WhatsApp — rozmowy głosowe z CORE i przekierowanie do HALO (przyrost 1, z korektą zakresu właściciela z 2026-12-30 06:30)
+
+Sedno przyrostu: numer telefonu użytkownika (E.164) jest jego adresem
+w ekosystemie AXUI — jak w WhatsApp, bez Zadarmy i bez operatora.
+Użytkownik rozmawia głosowo ze SWOIM CORE w aplikacji, a CORE (oraz
+HALO) dzwonią na jego numer w aplikacji. W trakcie rozmowy z CORE
+użytkownik może przejść do HALO bez rozłączania: CORE zapowiada
+przekierowanie, a dalszą rozmowę prowadzi HALO swoim głosem jako
+sekretarka. Połączenie można też od początku skierować do HALO.
+
+Zakres po korekcie właściciela (2026-12-30 06:30): świadomie BEZ
+książki kontaktowej i BEZ połączeń użytkownik-użytkownik. Rejestr
+numerów służy wyłącznie adresowaniu CORE/HALO <-> właściciel konta;
+nie ma żadnej trasy zwracającej cudze numery ani katalogu.
+
+Co zawiera przyrost:
+- Migracja 0050: phone_registry (account_id UNIQUE, public_id,
+  phone_e164 UNIQUE, phone_hash, status declared/reachable,
+  verified_at), phone_registry_released (karencja 30 dni po
+  zwolnieniu numeru), call_log (persona core|halo, direction
+  in|out, kind call|test, status, transferred_to/at/reason —
+  przekierowanie CORE -> HALO zapisuje się z powodem, jeśli padł),
+  voice_messages (notatki głosowe person dla właściciela konta).
+- src/phonebook.ts: normalizacja i walidacja E.164 (polskie numery
+  9-cyfrowe dokleja +48), hash SHA-256 numeru, setOwnNumber z
+  unikalnością (409 phone_taken) i karencją (409 phone_in_carencja),
+  markReachable po odebranym połączeniu testowym, czysta maszyna
+  stanów połączenia, historia połączeń konta (tylko persony, zero
+  cudzych danych), skrzynka głosowa (limit ~2 MB), narzędzia czatu:
+  core_phone_status, core_call_me, core_halo_call_me,
+  core_transfer_to_halo; iceServers() ze STUN i opcjonalnym TURN
+  z sekretów (bez zakupu).
+- src/do/CallSignalingDO.ts: jeden globalny obiekt trwały
+  sygnalizacji (WebSocket z hibernacją): obecność urządzeń konta,
+  połączenia person w obie strony (persona dzwoni = urządzenia
+  dzwonią, offline = nieodebrane + Web Push; użytkownik dzwoni =
+  persona odbiera od razu), przekierowanie do HALO w tym samym
+  pokoju rozmowy, alarm timeoutu dzwonienia 60 s, odebrany
+  test-call oznacza numer jako osiągalny.
+- Trasy (po zalogowanej sesji ekosystemu): GET/PUT /v1/phone/me
+  i /v1/phone, POST /v1/phone/test-call, POST /v1/calls/start,
+  POST /v1/calls/transfer, GET /v1/calls/config, GET
+  /v1/calls/history, skrzynka: GET /v1/calls/voicemail, audio
+  i listened, WS /v1/calls/ws. /v1/ecosystem/me zwraca
+  phone_registry właściciela.
+- Rejestracja konta ekosystemu: numer z formularza trafia do
+  rejestru w tym samym batchu co konto (status declared); kolizja
+  numeru = 409 phone_taken, zły format = 400 invalid_phone.
+- Narzędzia czatu w rejestrze: core_call_me („zadzwoń do mnie"),
+  core_halo_call_me („niech HALO do mnie zadzwoni"),
+  core_transfer_to_halo („przekieruj do HALO", z powodem),
+  core_phone_status — oferowane organizacjom z kontem ekosystemu.
+- Web Push: nowy typ zdarzenia incoming_call (treść w pełni ogólna,
+  bez danych o dzwoniącym).
+- Klient (public/): nawigacja „Połączenia" z licznikiem
+  nieodebranych; widok z przyciskami „Zadzwoń do CORE" /
+  „Zadzwoń do HALO", historią (z wpisami przekierowań) i skrzynką
+  (notatki person odsłuchiwane ich głosem); nakładka połączenia
+  przychodzącego jak w telefonie (dzwonek WebAudio, wibracja);
+  ekran rozmowy z licznikiem czasu, przyciskiem „Przekieruj do
+  HALO" (zapowiedź głosem CORE, powitanie głosem HALO — ta sama
+  rozmowa) i przejściem do czatu z paskiem trwającej rozmowy;
+  karta numeru w profilu (podgląd, zmiana, połączenie testowe);
+  etykieta pola telefonu przy rejestracji („Telefon — Twój numer
+  AXUI").
+- RODO: polityka prywatności CORE opisuje rejestr numerów (hash,
+  status osiągalności, historia bez treści rozmów, karencja 30
+  dni, szyfrowanie WebRTC DTLS-SRTP kanału głosowego).
+- wrangler.toml: binding CALL_SIGNALING + migracja DO v3
+  (new_sqlite_classes CallSignalingDO), APP_VERSION 0.68.0-numery,
+  WEBRTC_STUN_URLS (Google + Cloudflare).
+
+Poza zakresem (świadomie, wg projektu): SMS OTP i brama PSTN
+(późniejsze moduły), wybór coturn na bbengoss vs Cloudflare
+Realtime TURN (rozstrzygnie test spoza sieci domowej), moduł
+numbers.ts (PSTN Zadarmy) nietknięty.
+
+Testy: typecheck czysty; nowe testy rejestru i połączeń
+(test/phonebook.test.ts): E.164 i hash, unikalność i karencja,
+historia person bez cudzych danych, przekierowanie CORE -> HALO
+(kiedy + powód, tylko z aktywnej rozmowy CORE), skrzynka person,
+maszyna stanów. Pełna suita repo w raporcie shipa.

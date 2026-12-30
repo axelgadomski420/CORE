@@ -1,0 +1,289 @@
+{
+  "label": "refresh-2026-12-24-nvidia-nemotron-nano-omni",
+  "provider": "nvidia",
+  "model": "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning",
+  "date": "2026-12-24",
+  "subset": "pierwsze 5 z każdej kategorii (25/50), protokół run_compare 2026-12-16, jedno podejście, 429=twardy stop",
+  "tasks_sha256": "eac659e6e75692f49a7f46ee7257cd7988d34484361164464ca24e95f77dfd5a",
+  "total": 25,
+  "measured": 25,
+  "ok": 25,
+  "accuracy": 1.0,
+  "call_errors": 0,
+  "latency_avg_s": 6.05,
+  "latency_max_s": 15.43,
+  "per_category": {
+    "matematyka": {
+      "n": 5,
+      "ok": 5
+    },
+    "logika": {
+      "n": 5,
+      "ok": 5
+    },
+    "programowanie": {
+      "n": 5,
+      "ok": 5
+    },
+    "planowanie": {
+      "n": 5,
+      "ok": 5
+    },
+    "rozwiazywanie": {
+      "n": 5,
+      "ok": 5
+    }
+  },
+  "results": [
+    {
+      "id": "mat-01",
+      "cat": "matematyka",
+      "expected": "168",
+      "got": "168",
+      "ok": true,
+      "error": null,
+      "latency_s": 6.65,
+      "response_tail": "17% z 2400 = 0,17 × 2400 = 408  \n15% z 1600 = 0,15 × 1600 = 240  \n408 − 240 = 168  \n\nODPOWIEDŹ: 168"
+    },
+    {
+      "id": "mat-02",
+      "cat": "matematyka",
+      "expected": "6",
+      "got": "6",
+      "ok": true,
+      "error": null,
+      "latency_s": 3.72,
+      "response_tail": "ODPOWIEDŹ: 6"
+    },
+    {
+      "id": "mat-03",
+      "cat": "matematyka",
+      "expected": "1600",
+      "got": "1600",
+      "ok": true,
+      "error": null,
+      "latency_s": 8.89,
+      "response_tail": "Pierwsze 40 liczb nieparzystych to:  \n\\(1, 3, 5, \\dots, (2\\cdot40-1)=79\\).\n\nSuma pierwszych \\(n\\) liczb nieparzystych równa się \\(n^{2}\\) (bo jest to suma ciągu arytmetycznego o różnicy 2, pierwszy wyraz 1).\n\nDla \\(n=40\\):\n\\[\nS = 40^{2}=1600.\n\\]\n\nODPOWIEDŹ: 1600"
+    },
+    {
+      "id": "mat-04",
+      "cat": "matematyka",
+      "expected": "17",
+      "got": "17",
+      "ok": true,
+      "error": null,
+      "latency_s": 4.38,
+      "response_tail": "1. Rozwiń: 3x − 12 = 2x + 5  \n2. Odejmij 2x: x − 12 = 5  \n3. Dodaj 12: x = 17  \n\nODPOWIEDŹ: 17"
+    },
+    {
+      "id": "mat-05",
+      "cat": "matematyka",
+      "expected": "21",
+      "got": "21",
+      "ok": true,
+      "error": null,
+      "latency_s": 5.84,
+      "response_tail": "Największy wspólny dzielnik (NWD) liczb 252 i 105 można znaleźć metodą Euclidean:\n\n1. 252 ÷ 105 = 2 reszta 42 → NWD(252,105) = NWD(105,42)  \n2. 105 ÷ 42 = 2 reszta 21 → NWD(105,42) = NWD(42,21)  \n3. 42 ÷ 21 = 2 reszta 0 → NWD(42,21) = 21  \n\nZatem NWD(252,105) = 21.\n\nODPOWIEDŹ: 21"
+    },
+    {
+      "id": "log-01",
+      "cat": "logika",
+      "expected": "tak",
+      "got": "tak",
+      "ok": true,
+      "error": null,
+      "latency_s": 7.15,
+      "response_tail": "Wszystkie koty są ssakami, a Mruczek jest kotem, więc Mruczek jest ssakiem.  \nODPOWIEDŹ: TAK"
+    },
+    {
+      "id": "log-02",
+      "cat": "logika",
+      "expected": "anna",
+      "got": "anna",
+      "ok": true,
+      "error": null,
+      "latency_s": 2.82,
+      "response_tail": "ODPOWIEDŹ: Anna"
+    },
+    {
+      "id": "log-03",
+      "cat": "logika",
+      "expected": "b",
+      "got": "b",
+      "ok": true,
+      "error": null,
+      "latency_s": 4.27,
+      "response_tail": "ODPOWIEDŹ: b"
+    },
+    {
+      "id": "log-04",
+      "cat": "logika",
+      "expected": "piątek",
+      "got": "piątek",
+      "ok": true,
+      "error": null,
+      "latency_s": 4.78,
+      "response_tail": "100 ÷ 7 = 14 reszta 2 → 2 dni po środę to piątek.  \nODPOWIEDŹ: piątek"
+    },
+    {
+      "id": "log-05",
+      "cat": "logika",
+      "expected": "2",
+      "got": "2",
+      "ok": true,
+      "error": null,
+      "latency_s": 7.8,
+      "response_tail": "Aby jednoznacznie określić fałszywą, lżejszą monetę wśród 9, potrzebujemy co najmniej 2 wagi. Jedno ważenie nie daje wystarczająco wielu wyników (max 3), a dwa ważenia (np. 3 vs 3, potem 1 vs 1) pozwalają zidentyfikować monetę w każdym wypadku.\n\nODPOWIEDŹ: 2"
+    },
+    {
+      "id": "pro-01",
+      "cat": "programowanie",
+      "expected": "385",
+      "got": "385",
+      "ok": true,
+      "error": null,
+      "latency_s": 9.35,
+      "response_tail": "Program sumuje kwadraty liczb całkowitych od 1 do 10 włącznie.  \nSuma kwadratów: \\(1^2 + 2^2 + \\dots + 10^2 = \\frac{10 \\cdot 11 \\cdot 21}{6} = 385\\).\n\nODPOWIEDŹ: 385"
+    },
+    {
+      "id": "pro-02",
+      "cat": "programowanie",
+      "expected": "47",
+      "got": "47",
+      "ok": true,
+      "error": null,
+      "latency_s": 3.34,
+      "response_tail": "ODPOWIEDŹ: 47"
+    },
+    {
+      "id": "pro-03",
+      "cat": "programowanie",
+      "expected": "610",
+      "got": "610",
+      "ok": true,
+      "error": null,
+      "latency_s": 3.54,
+      "response_tail": "ODPOWIEDŹ: 610"
+    },
+    {
+      "id": "pro-04",
+      "cat": "programowanie",
+      "expected": "15",
+      "got": "15",
+      "ok": true,
+      "error": null,
+      "latency_s": 4.28,
+      "response_tail": "ODPOWIEDŹ: 15"
+    },
+    {
+      "id": "pro-05",
+      "cat": "programowanie",
+      "expected": "45",
+      "got": "45",
+      "ok": true,
+      "error": null,
+      "latency_s": 5.89,
+      "response_tail": "101101₂ = 1·2⁵ + 0·2⁴ + 1·2³ + 1·2² + 0·2¹ + 1·2⁰  \n= 32 + 0 + 8 + 4 + 0 + 1  \n= 45  \n\nODPOWIEDŹ: 45"
+    },
+    {
+      "id": "pla-01",
+      "cat": "planowanie",
+      "expected": "6",
+      "got": "6",
+      "ok": true,
+      "error": null,
+      "latency_s": 11.15,
+      "response_tail": "ODPOWIEDŹ: 6"
+    },
+    {
+      "id": "pla-02",
+      "cat": "planowanie",
+      "expected": "8",
+      "got": "8",
+      "ok": true,
+      "error": null,
+      "latency_s": 5.07,
+      "response_tail": "ODPOWIEDŹ: 8"
+    },
+    {
+      "id": "pla-03",
+      "cat": "planowanie",
+      "expected": "54",
+      "got": "54",
+      "ok": true,
+      "error": null,
+      "latency_s": 15.43,
+      "response_tail": "ODPOWIEDŹ: 54"
+    },
+    {
+      "id": "pla-04",
+      "cat": "planowanie",
+      "expected": "2",
+      "got": "2",
+      "ok": true,
+      "error": null,
+      "latency_s": 5.98,
+      "response_tail": "aż poruszają się w kierunku siebie.  \nSuma prędkości: \\(60\\ \\text{km/h} + 40\\ \\text{km/h} = 100\\ \\text{km/h}\\).\n\nCzas, w którym pokonają początkową odległość 200 km, wynosi:\n\\[\nt = \\frac{\\text{dystans}}{\\text{prędkość sumowa}} = \\frac{200\\ \\text{km}}{100\\ \\text{km/h}} = 2\\ \\text{h}.\n\\]\n\nODPOWIEDŹ: 2"
+    },
+    {
+      "id": "pla-05",
+      "cat": "planowanie",
+      "expected": "17",
+      "got": "17",
+      "ok": true,
+      "error": null,
+      "latency_s": 3.8,
+      "response_tail": "ODPOWIEDŹ: 17"
+    },
+    {
+      "id": "roz-01",
+      "cat": "rozwiazywanie",
+      "expected": "66",
+      "got": "66",
+      "ok": true,
+      "error": null,
+      "latency_s": 2.35,
+      "response_tail": "Każdy z 12 osób może się uściskować z 11 innymi osobami.  \nLiczba unikalnych par = \\(\\frac{12 \\times 11}{2}=66\\).  \n\nODPOWIEDŹ: 66"
+    },
+    {
+      "id": "roz-02",
+      "cat": "rozwiazywanie",
+      "expected": "12",
+      "got": "12",
+      "ok": true,
+      "error": null,
+      "latency_s": 6.91,
+      "response_tail": "\\) – liczba kur, \\(r\\) – liczba królików.\n\n1. Liczba głów: \\(k + r = 35\\).\n2. Liczba nóg: \\(2k + 4r = 94\\).\n\nZ pierwszego równania \\(k = 35 - r\\). Podstawiając do drugiego:\n\\[\n2(35 - r) + 4r = 94 \\\\\n70 - 2r + 4r = 94 \\\\\n70 + 2r = 94 \\\\\n2r = 24 \\\\\nr = 12.\n\\]\n\nLiczba królików wynosi 12.\n\nODPOWIEDŹ: 12"
+    },
+    {
+      "id": "roz-03",
+      "cat": "rozwiazywanie",
+      "expected": "7.5",
+      "got": "7.5",
+      "ok": true,
+      "error": null,
+      "latency_s": 5.04,
+      "response_tail": "ODPOWIEDŹ: 7.5"
+    },
+    {
+      "id": "roz-04",
+      "cat": "rozwiazywanie",
+      "expected": "7",
+      "got": "7",
+      "ok": true,
+      "error": null,
+      "latency_s": 4.93,
+      "response_tail": "ODPOWIEDŹ: 7"
+    },
+    {
+      "id": "roz-05",
+      "cat": "rozwiazywanie",
+      "expected": "10",
+      "got": "10",
+      "ok": true,
+      "error": null,
+      "latency_s": 7.86,
+      "response_tail": "k 2: Oblicz zysk przy odsetkach składanych (kapitalizacja roczna).  \n- Po 1 roku: 1000 × 1,10 = 1100 zł.  \n- Po 2 latach: 1100 × 1,10 = 1210 zł.  \n- Zysk składany = 1210 − 1000 = 210 zł.\n\nKrok 3: Znajdź różnicę między zyskiem składanym a prostym.  \n- Różnica = 210 zł − 200 zł = 10 zł.\n\nODPOWIEDŹ: 10"
+    }
+  ]
+}

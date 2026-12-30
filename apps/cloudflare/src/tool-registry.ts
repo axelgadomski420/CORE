@@ -255,6 +255,101 @@ export const BUILTIN_TOOL_DEFINITIONS: ToolDefinition[] = [
     handlerRef: 'cloudflare_worker_deploy',
   },
   {
+    name: 'core_phone_status',
+    description:
+      'Status numeru AXUI konta tej rozmowy (baza numerów w modelu WhatsApp, rejestr CORE): czy konto ma numer telefonu w rejestrze, jaki to numer (widzi go tylko właściciel konta), jego status (declared = zgłoszony, reachable = osiągalny po połączeniu testowym) i publiczne ID (#…). Tylko odczyt własnego konta.',
+    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+    outputSchema: {
+      type: 'object',
+      properties: {
+        tool: { type: 'string', enum: ['core_phone_status'] },
+        public_id: { type: ['integer', 'null'] },
+        phone: { type: ['object', 'null'] },
+        hint: { type: 'string' },
+      },
+      required: ['tool'],
+      additionalProperties: false,
+    },
+    requiredScope: LEGACY_CHAT_SCOPE,
+    dailyCallLimit: null,
+    owner: 'core',
+    handlerKind: 'internal',
+    handlerRef: 'core_phone_status',
+  },
+  {
+    name: 'core_call_me',
+    description:
+      'CORE dzwoni na numer AXUI właściciela tego konta (połączenie w aplikacji, WebRTC — nie przez sieć GSM). Używaj, gdy użytkownik mówi „zadzwoń do mnie". Po odebraniu użytkownik rozmawia głosowo z CORE w aplikacji; gdy jest nieosiągalny, połączenie zostaje u niego jako nieodebrane z notatką głosową CORE. Bez parametrów.',
+    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+    outputSchema: {
+      type: 'object',
+      properties: {
+        tool: { type: 'string', enum: ['core_call_me'] },
+        call_status: { type: 'string', description: 'ringing | missed | busy | no_signaling albo kod błędu' },
+        call_id: { type: ['string', 'null'] },
+        message: { type: 'string' },
+      },
+      required: ['tool'],
+      additionalProperties: false,
+    },
+    requiredScope: LEGACY_CHAT_SCOPE,
+    dailyCallLimit: 100,
+    owner: 'core',
+    handlerKind: 'internal',
+    handlerRef: 'core_call_me',
+  },
+  {
+    name: 'core_halo_call_me',
+    description:
+      'HALO (sekretarka ekosystemu) dzwoni na numer AXUI właściciela tego konta — połączenie w aplikacji, od początku z HALO, nie z CORE. Używaj, gdy użytkownik mówi „niech HALO do mnie zadzwoni" albo gdy sprawa jest sekretarska (wiadomość do oddzwonienia, termin, przypomnienie) i użytkownik chce ją załatwić głosowo z HALO. HALO działa w swoich granicach: tylko sekretarka, z odczytem SALDO tego samego klienta przez CORE. Gdy użytkownik jest nieosiągalny, połączenie zostaje jako nieodebrane z notatką głosową HALO. Bez parametrów.',
+    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+    outputSchema: {
+      type: 'object',
+      properties: {
+        tool: { type: 'string', enum: ['core_halo_call_me'] },
+        call_status: { type: 'string' },
+        call_id: { type: ['string', 'null'] },
+        message: { type: 'string' },
+      },
+      required: ['tool'],
+      additionalProperties: false,
+    },
+    requiredScope: LEGACY_CHAT_SCOPE,
+    dailyCallLimit: 100,
+    owner: 'core',
+    handlerKind: 'internal',
+    handlerRef: 'core_halo_call_me',
+  },
+  {
+    name: 'core_transfer_to_halo',
+    description:
+      'Przekierowuje TRWAJĄCĄ rozmowę głosową użytkownika z CORE do HALO — bez rozłączania po stronie użytkownika: CORE zapowiada przekierowanie, a dalszą rozmowę prowadzi HALO swoim głosem jako sekretarka. Używaj, gdy użytkownik w trakcie rozmowy głosowej powie „przekieruj do HALO" albo gdy sprawa okaże się sekretarska (wiadomość do oddzwonienia, termin, przypomnienie) i zaproponujesz przekierowanie, a użytkownik się zgodzi. Parametr reason: krótki powód przekierowania, jeśli padł w rozmowie (zapisuje się w historii połączeń konta). Bez aktywnej rozmowy z CORE narzędzie odmawia — najpierw musi trwać rozmowa.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        reason: { type: 'string', maxLength: 500, description: 'Powód przekierowania, jeśli padł w rozmowie (np. „wiadomość do oddzwonienia", „umówienie terminu")' },
+      },
+      additionalProperties: false,
+    },
+    outputSchema: {
+      type: 'object',
+      properties: {
+        tool: { type: 'string', enum: ['core_transfer_to_halo'] },
+        call_status: { type: 'string' },
+        call_id: { type: ['string', 'null'] },
+        transferred_to: { type: 'string' },
+        message: { type: 'string' },
+      },
+      required: ['tool'],
+      additionalProperties: false,
+    },
+    requiredScope: LEGACY_CHAT_SCOPE,
+    dailyCallLimit: 100,
+    owner: 'core',
+    handlerKind: 'internal',
+    handlerRef: 'core_transfer_to_halo',
+  },
+  {
     name: 'evidence_extract',
     description: 'Ekstrakcja pełnej treści strony do markdown przez Firecrawl API v2 (ścieżka /v1 jest wycofana — zwraca 410). Uzupełnia szukanie Tavily: wynik wyszukiwania -> pełna treść do cytowania. Endpoint jest stały (config.endpoint_url); wymagana jest tylko NAZWA sekretu Workera z kluczem API. Pobiera wyłącznie publiczne URL-e.',
     inputSchema: { type: 'object', properties: { url: { type: 'string', minLength: 8, maxLength: 2000, description: 'Publiczny URL strony do pobrania' }, formats: { type: 'array', items: { type: 'string', enum: ['markdown'] }, description: 'Formaty wyjściowe (v1 kroku dowodowego: markdown)' } }, required: ['url'], additionalProperties: false },

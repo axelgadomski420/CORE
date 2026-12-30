@@ -10,6 +10,7 @@ import type { ChatToolCall, ChatToolDef } from './egress.js';
 import { applyFieldMapping, parseIcsEvents, shapeFirecrawlScrapeResult, shapeTavilySearchResult } from './presets.js';
 import { BUILTIN_TOOL_DEFINITIONS, dispatchToolCall, listTools, resolveTool, syncIntegrationTools, type ToolRegistryRow } from './tool-registry.js';
 import { CLOUDFLARE_WORKER_DEPLOY_TOOL, CLOUDFLARE_WORKERS_LIST_TOOL, getCloudflareDeployState, isDeployPlaneOwner, requestCloudflareWorkerDeploy } from './cloudflare-deploy.js';
+import { PHONE_TOOL_NAMES, loadAccountByOrganization, toolCallMe, toolHaloCallMe, toolPhoneStatus, toolTransferToHalo } from './phonebook.js';
 import { recordCapabilityGap, shapeFromArgs } from './capability-gaps.js';
 import type { BrainApplicationRow } from './people.js';
 
@@ -1125,6 +1126,20 @@ export async function buildCoreTools(db: D1Database, organizationId: string, app
       tools.push({ name: def.name, description: def.description, parameters: def.inputSchema });
     }
   }
+  // CF-35: narzędzia bazy numerów AXUI (model WhatsApp) — ofertę
+  // dostaje każda organizacja, za którą stoi konto ekosystemu
+  // (narzędzia działają na koncie właściciela tej rozmowy:
+  // „zadzwoń do mnie", „zadzwoń do #ID / na numer", status
+  // własnego numeru). Organizacje bez konta ekosystemu zachowują
+  // ofertę sprzed CF-35, a handlery i tak odmawiają im wykonania.
+  if (await loadAccountByOrganization(db, organizationId).catch(() => null)) {
+    for (const def of BUILTIN_TOOL_DEFINITIONS) {
+      if (!(PHONE_TOOL_NAMES as readonly string[]).includes(def.name)) continue;
+      if (seen.has(def.name)) continue;
+      seen.add(def.name);
+      tools.push({ name: def.name, description: def.description, parameters: def.inputSchema });
+    }
+  }
   tools.push({
     name: CORE_INTERNAL_TOOL_STATUS,
     description: 'Read-only: the CORE account status for this organization (active agents, minute pools per call type, add-on packs). No parameters.',
@@ -1240,6 +1255,18 @@ export async function executeCoreToolCall(
             sessionId: input.sessionId,
             args,
           });
+        }
+        if (name === 'core_phone_status') {
+          return toolPhoneStatus(env, { organizationId: input.organizationId });
+        }
+        if (name === 'core_call_me') {
+          return toolCallMe(env, { organizationId: input.organizationId });
+        }
+        if (name === 'core_halo_call_me') {
+          return toolHaloCallMe(env, { organizationId: input.organizationId });
+        }
+        if (name === 'core_transfer_to_halo') {
+          return toolTransferToHalo(env, { organizationId: input.organizationId, args });
         }
         return { content: `Tool '${name}' is an internal tool with no handler in this build; it was not executed.`, status: 'not_registered' };
       },

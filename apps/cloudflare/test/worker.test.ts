@@ -3584,7 +3584,7 @@ describe('CF audit (whole edition)', () => {
       const freshDb = await fresh.getD1Database('DB');
       const migrationsDir = join(appDir, 'migrations');
       const files = readdirSync(migrationsDir).filter((f) => f.endsWith('.sql')).sort();
-      expect(files.length).toBe(49); // CF-15 added 0015, CF-16 added 0016, CF-10 added 0017-0019, CF-17 added 0020, CF-18 added 0021, CF-19 added 0022, CF-20 added 0023 (stripe_events), CF-21 added 0024 (ecosystem), CF-23 added 0025 (test plan), CF-22 added 0026 (applink tokens), CF-24 added 0027 (strategies + forecasts + context cache), CF-25 added 0028 (intent_requests), CF-26 added 0029 (model_forecasts), UI-UNIF added 0030 (user_theme_prefs), CF-27 added 0031 (failsafe: circuit_breakers, brain_mode_events, app_outbox, chat_response_cache), PIRAMIDA added 0032 (error_guardians), POTWÓR added 0033 (free_quota windows+state), ARCYDZIEŁO added 0034 (intent_app_handlers), DOWODY added 0035 (evidence presets tavily/firecrawl + evidence-brief template), POCZTA-AXUI added 0036 (ecosystem_mail_addresses), CF-14 etap 1 added 0037 (telephony calls/events/cases/pins + IVR settings), PROFIL ROZMÓWCY etap A added 0038 (telephony_cases.person_id + indeksy resolvera profilu), SILNIK SCENARIUSZY added 0039 (core_scenarios + core_scenario_signals + core_scenario_runs), E1 REJESTR NARZĘDZI added 0040 (tools + tool_rejections + tool_invocations), SKOK 1 REJESTR BRAKÓW added 0041 (capability_gaps), DOKUMENTY 0.53.0 added 0042 (generated_documents — szkice z generowania rozmową), CF-28 added 0043 (ecosystem_accounts.public_id — numer ID użytkownika), CF-29 added 0044 (app_entitlements — uprawnienia aplikacji ekosystemu, LENS PRO), CF-30 added 0045 (epic profile: profile_accent + profile_show_name), CF-32 added 0046 (registration subscription: stripe_subscription_id/customer_id/registration_period_end + mail suspended_at + stripe_subscription_events), CF-33 added 0047 (ecosystem session: accounts.role + sessions.admin_unlocked_at), CF-34 added 0048 (cloudflare_deploy_packages — paczki deployu trybu „CORE decyduje — Muse wykonuje") + 0049 (pending_approvals kind 'cloudflare_deploy')
+      expect(files.length).toBe(50); // CF-35 added 0050 (baza numerów AXUI: phone_registry + call_log + voice_messages), CF-15 added 0015, CF-16 added 0016, CF-10 added 0017-0019, CF-17 added 0020, CF-18 added 0021, CF-19 added 0022, CF-20 added 0023 (stripe_events), CF-21 added 0024 (ecosystem), CF-23 added 0025 (test plan), CF-22 added 0026 (applink tokens), CF-24 added 0027 (strategies + forecasts + context cache), CF-25 added 0028 (intent_requests), CF-26 added 0029 (model_forecasts), UI-UNIF added 0030 (user_theme_prefs), CF-27 added 0031 (failsafe: circuit_breakers, brain_mode_events, app_outbox, chat_response_cache), PIRAMIDA added 0032 (error_guardians), POTWÓR added 0033 (free_quota windows+state), ARCYDZIEŁO added 0034 (intent_app_handlers), DOWODY added 0035 (evidence presets tavily/firecrawl + evidence-brief template), POCZTA-AXUI added 0036 (ecosystem_mail_addresses), CF-14 etap 1 added 0037 (telephony calls/events/cases/pins + IVR settings), PROFIL ROZMÓWCY etap A added 0038 (telephony_cases.person_id + indeksy resolvera profilu), SILNIK SCENARIUSZY added 0039 (core_scenarios + core_scenario_signals + core_scenario_runs), E1 REJESTR NARZĘDZI added 0040 (tools + tool_rejections + tool_invocations), SKOK 1 REJESTR BRAKÓW added 0041 (capability_gaps), DOKUMENTY 0.53.0 added 0042 (generated_documents — szkice z generowania rozmową), CF-28 added 0043 (ecosystem_accounts.public_id — numer ID użytkownika), CF-29 added 0044 (app_entitlements — uprawnienia aplikacji ekosystemu, LENS PRO), CF-30 added 0045 (epic profile: profile_accent + profile_show_name), CF-32 added 0046 (registration subscription: stripe_subscription_id/customer_id/registration_period_end + mail suspended_at + stripe_subscription_events), CF-33 added 0047 (ecosystem session: accounts.role + sessions.admin_unlocked_at), CF-34 added 0048 (cloudflare_deploy_packages — paczki deployu trybu „CORE decyduje — Muse wykonuje") + 0049 (pending_approvals kind 'cloudflare_deploy')
       for (const file of files) {
         for (const statement of splitSqlStatements(readFileSync(join(migrationsDir, file), 'utf8'))) {
           await freshDb.prepare(statement).run();
@@ -8252,6 +8252,9 @@ describe('CORE CF-30 (EPICKA REJESTRACJA: model dwuetapowy, epicki profil, /p/<I
       type: 'checkout.session.completed',
       data: { object: { id: sessionId, payment_status: 'paid', metadata: { organization_id: organizationId, kind: 'pelna_rejestracja' } } },
     });
+  // CF-35: numer telefonu jest unikalnym adresem konta (jeden
+  // numer = jedno konto), więc każde konto testowe dostaje własny.
+  let registerFreePhoneSeq = 400;
   const registerFree = (email: string, displayName = 'Ewa Epicka') =>
     api('/v1/ecosystem/register', null, {
       method: 'POST',
@@ -8259,7 +8262,7 @@ describe('CORE CF-30 (EPICKA REJESTRACJA: model dwuetapowy, epicki profil, /p/<I
         subject_type: 'osoba_prywatna',
         display_name: displayName,
         email,
-        phone: '+48 600 300 400',
+        phone: '+48 600 300 ' + String(registerFreePhoneSeq++),
         password: 'silne-haslo-cf30',
         consents: CONSENTS,
       }),
@@ -8552,7 +8555,8 @@ describe('CORE CF-32 (PEŁNA REJESTRACJA JAKO ABONAMENT: cykl życia subskrypcji
         subject_type: 'osoba_prywatna',
         display_name: 'Sara Subskrypcja',
         email: 'cf32-sara@example.pl',
-        phone: '+48 600 300 401',
+        // CF-35: numer unikalny per konto — 401 zajmuje już sekwencja kont CF-30.
+        phone: '+48 600 300 901',
         password: 'silne-haslo-cf32',
         consents: CONSENTS32,
       }),
