@@ -147,6 +147,7 @@ import { billingUnavailableProviders, optimizerAdminView } from './llm-optimizer
 import { planMission, promoteVariant, strategiesAdminView, wakeDeferredMissions } from './strategies.js';
 import { refreshPoolForecasts } from './forecast.js';
 import { runScenarioSweep } from './scenarios.js';
+import { runDailyLearningCycles } from './daily-learning.js';
 import { CHAT_CHAIN, chatProviderStatus, runVisionTurn, visionConfigured, visionProviderStatus } from './core-models.js';
 import { ocrImageDataUrlFromBody, performOcr } from './ocr.js';
 import { consumeExpurrQuestion, expurrLimitState, EXPURR_LIMIT_MESSAGE, publicExpurrLimit } from './expurr.js';
@@ -3652,6 +3653,35 @@ async function handleFetch(req: Request, env: Env, ctx?: ExecutionContext): Prom
       const { apiUsageReport } = await import('./api-usage.js');
       return json(await apiUsageReport(env.DB, env));
     }
+    // 0.75.0 DZIENNY CYKL UCZENIA (warstwy A+B planu ciągłego
+    // uczenia): raport dobowy rozliczeń i koła danych, eksport
+    // korpusu JSONL oraz ręczny wyzwalacz cyklu (awaryjny i do
+    // weryfikacji; znak wodny per doba warszawska sprawia, że
+    // ponowne wywołanie tej samej doby zwraca zapisany raport).
+    // Ta sama bramka co reszta /v1/admin/*.
+    if (path === '/v1/admin/learning' && method === 'GET') {
+      const { key } = await requireBrain(env, req, 'core:read');
+      requireAdmin(env, key);
+      const { latestLearningStatus } = await import('./daily-learning.js');
+      return json(await latestLearningStatus(env.DB, key.organizationId));
+    }
+    if (path === '/v1/admin/learning/corpus' && method === 'GET') {
+      const { key } = await requireBrain(env, req, 'core:read');
+      requireAdmin(env, key);
+      const { corpusJsonl } = await import('./daily-learning.js');
+      const body = await corpusJsonl(env.DB, key.organizationId);
+      return new Response(body, {
+        status: 200,
+        headers: { 'content-type': 'application/x-ndjson; charset=utf-8', 'cache-control': 'no-store' },
+      });
+    }
+    if (path === '/v1/admin/learning/run' && method === 'POST') {
+      const { key } = await requireBrain(env, req, 'core:write');
+      requireAdmin(env, key);
+      const { runDailyLearningCycle } = await import('./daily-learning.js');
+      const result = await runDailyLearningCycle(env, key.organizationId);
+      return json({ status: result.status, day_key: result.dayKey, report: result.report });
+    }
     if (path === '/v1/admin/overview' && method === 'GET') {
       const { key } = await requireBrain(env, req, 'core:read');
       requireAdmin(env, key);
@@ -4252,6 +4282,21 @@ export default {
         });
         if (learn && learn.completed > 0) {
           console.log(`core learn cycles: organizations=${learn.organizations} completed=${learn.completed}`);
+        }
+        // 0.75.0 DZIENNY CYKL UCZENIA: rozliczenie dobowe
+        // prognoz/scenariuszy z wyników zapisanych w danych,
+        // harvest zweryfikowanych rekordów do korpusu i raport
+        // dobowy (src/daily-learning.ts). Znak wodny per doba
+        // warszawska + start nie wcześniej niż 03:00 Warszawa —
+        // ticki */15 poza tym są tanimi no-opami. Cykl nie woła
+        // modeli: rozliczenie jest deterministyczne. Best-effort
+        // jak reszta ścieżki crona.
+        const daily = await runDailyLearningCycles(env).catch((e: unknown) => {
+          console.error('core daily learning cycles failed:', e instanceof Error ? e.message : String(e));
+          return null;
+        });
+        if (daily && daily.completed > 0) {
+          console.log(`core daily learning: organizations=${daily.organizations} completed=${daily.completed} skipped=${daily.skipped}`);
         }
         // CF-24: strategy housekeeping on the same tick — wake
         // missions whose plan deferred them to an off-peak start

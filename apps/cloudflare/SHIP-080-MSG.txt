@@ -1,0 +1,28 @@
+CORE 0.75.0-codzienne-uczenie — DZIENNY CYKL UCZENIA: CORE codziennie rozlicza własne prognozy i dokłada zweryfikowaną pracę do korpusu uczenia (warstwy A+B planu ciągłego uczenia, kroki K1–K2)
+
+Polecenie właściciela z 2026-12-30: „zrób tak, żeby codziennie był mądrzejszy" — wraz z oddelegowanym wyborem trasy GPU (zapadła decyzja: trasa darmowa; rundy wagowe QLoRA to osobny, późniejszy krok K4+ planu CORE-UCZENIE-CIAGLE-plan-2026-12-30.md). Ten przyrost buduje to, co uczy CORE bez treningu wag: pamięć rozliczeń i koło danych.
+
+CO POWSTAŁO
+
+1. Rozliczenie dobowe (settlement sweep, src/daily-learning.ts). Raz na dobę warszawską cykl domyka prognozy i scenariusze, których termin minął — wyłącznie wynikami ZAPISANYMI w danych CORE:
+   - brain_forecasts: wynik z brain_feedback domyka prognozę tym samym Brierem wieloklasowym co ścieżka inline feedbacku (siatka na prognozy, które mimo zapisanego wyniku zostały otwarte);
+   - strategy_forecasts: prognozy mission_outcome i step_failure misji ze stanem końcowym w strategy_runs są domykane z mission_steps i statusu misji (istniejące settleMissionOutcomeForecasts / settleStepFailureForecasts), a prognozy pul — przez refreshPoolForecasts z agregatów llm_usage_daily;
+   - core_scenarios po horyzoncie bez trafień detektora: settleExpiredScenarios (not_occurred) rozlicza też powiązane model_forecasts Brierem przez settleModelForecast.
+   Prognoza bez weryfikowalnego wyniku (model_forecasts po terminie z kryterium tekstowym) zostaje OTWARTA i jest liczona w raporcie jako pending_unverifiable — cykl nigdy nie wymyśla wyniku i nie używa rozliczenia undecidable. Błędy rozliczeń lądują w istniejącej księdze kalibracji (kolumny brier_score tabel prognoz, z których liczone są widoki kapitału i dokładności) — bez równoległej księgi.
+
+2. Koło danych (harvest do korpusu). Zweryfikowane rekordy pracy systemu — rozliczone prognozy modelowe, Brain i strategii oraz rozliczone scenariusze — lądują w nowej tabeli learning_corpus (migracja 0056) jako rekordy w formacie korpusu CORE-Train (messages user/assistant + source + verification + provenance), z eksportem JSONL 1:1 zgodnym z dataset_v*.jsonl (GET /v1/admin/learning/corpus). Bramki twarde w kodzie: tylko status settled z zapisanym wynikiem i Brierem (settled-undecidable i otwarte nie wchodzą); deduplikacja po (source, source_ref) i hashu treści; żadne źródło nie przekracza 40% puli kandydatów dnia — nadwyżka czeka na kolejne dni; anonimizacja deterministyczna (scrubForCorpus: e-maile, telefony, UUID i linki wycinane, daty i liczby zostają). Do korpusu wchodzi praca SYSTEMU, nie prywatne treści użytkowników aplikacji. Pary sędziego 2×CORE nie mają dziś źródła w D1 — koło ich nie udaje; dołączą, gdy pojawi się tabela.
+
+3. Raport dobowy uczenia (learning_daily_reports, migracja 0056): rozliczone dziś per klasa, czekające na weryfikowalny wynik, nowe rekordy korpusu per źródło (z liczbą przyciętych limitem), łączny rozmiar korpusu oraz trend kalibracji per klasa (średni Brier całości / 7 dni / poprzednie 7 dni). Raport powstaje także dla dnia bez danych (zera + adnotacja) i dla organizacji bez zgody na uczenie (status skipped_no_learning_consent) — cykl nigdy nie milczy bez śladu. Powierzchnia: GET /v1/admin/learning (ostatni raport + historia 7 + rozmiar korpusu), POST /v1/admin/learning/run (ręczny wyzwalacz, ta sama bramka admina; znak wodny per doba = ponowne wywołanie zwraca zapisany raport), karta „Uczenie dzienne" w sekcji System panelu admina.
+
+4. Harmonogram: gałąź crona */15 woła runDailyLearningCycles — znak wodny per (organizacja, doba warszawska), start nie wcześniej niż 03:00 czasu warszawskiego. Cykl nie wykonuje ŻADNYCH wywołań modeli: rozliczenie jest deterministyczne z danych, harvest jest przepisywaniem rekordów. Koszt dobowy: 0 wywołań, 0 zł. Organizacje bez zgody na uczenie (plan testowy bez learning consent) są pomijane tą samą bramką co cykl godzinowy LEARN.
+
+TESTY
+
+- Nowy suite test/daily-learning.test.ts: 12/12 (Miniflare D1, prawdziwe migracje): rozliczenie Brain tylko z feedbacku (Brier 0,38 policzony ręcznie), prognoza modelowa po terminie zostaje pending, domknięcie mission_outcome ze strategy_runs (Brier 0,04), scenariusz po horyzoncie rozlicza siebie i prognozę modelową (Brier 0,49), bramka korpusu (undecidable/otwarte nie wchodzą), anonimizacja rekordu, limit źródła 40% + deduplikacja, raport zerowy z adnotacją + already_ran, pełny cykl dwóch dób bez duplikacji korpusu, format JSONL.
+- worker.test.ts: licznik migracji 54 → 55 (0056).
+- Typecheck czysty; serwowany app.js przechodzi node --check (panel: nowa karta w sekcji System).
+- Pełna suita repo w shipie (tsc + vitest).
+
+DEPLOY
+
+Droga bez kart: ship_core_cf.py, jeden proces, bezpośrednie API Cloudflare i GitHub. Migracja 0056 zastosowana w tym shipie. Wersja: wrangler.toml APP_VERSION = 0.75.0-codzienne-uczenie.

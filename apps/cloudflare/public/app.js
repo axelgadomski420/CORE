@@ -2074,6 +2074,7 @@ async function loadAdminSystem() {
   adminLoading($('telephonyBox'), 'Telefonia');
   adminLoading($('adminGuardiansBox'), 'Strażnicy');
   adminLoading($('adminStrategiesBox'), 'Strategie');
+  adminLoading($('adminLearningBox'), 'Uczenie dzienne');
   adminLoading($('adminPromptsBox'), 'Prompty systemowe');
   try {
     const st = await api('/v1/core/status');
@@ -2133,6 +2134,33 @@ async function loadAdminSystem() {
     } else box.append(h('p', { class: 'muted', text: 'Brak wariantów strategii. Strategie rodzą się z rozmów z CORE.' }));
     box.append(h('p', { class: 'small muted', text: 'Promocja wariantów odbywa się rozmową z CORE — ten panel jest podglądem.' }));
   } catch (e) { adminCardError($('adminStrategiesBox'), 'Strategie', e); }
+  // 0.75.0: dzienny cykl uczenia — raport doby z /v1/admin/learning
+  // (rozliczenia prognoz z wyników zapisanych w danych, dopływ
+  // zweryfikowanych rekordów do korpusu, trend kalibracji).
+  try {
+    const l = await api('/v1/admin/learning');
+    const box = $('adminLearningBox');
+    box.replaceChildren(h('h3', { text: 'Uczenie dzienne' }));
+    const r = l.latest;
+    if (r) {
+      const cal = r.calibration || {};
+      const calKeys = Object.keys(cal);
+      const calText = calKeys.length
+        ? calKeys.slice(0, 6).map((k) => k + ': śr. Brier ' + (cal[k].mean_brier != null ? cal[k].mean_brier : '—') + ' (7 dni: ' + (cal[k].mean_brier_7d != null ? cal[k].mean_brier_7d : '—') + ')').join(' · ')
+        : 'brak rozliczonych prognoz z wynikiem';
+      box.append(h('dl', { class: 'kv' },
+        h('dt', { text: 'Ostatni raport' }), h('dd', { text: String(r.day_key || '—') + ' · ' + String(r.status || '') }),
+        h('dt', { text: 'Rozliczone dziś' }), h('dd', { text: 'Brain ' + fmtInt(r.settled_brain || 0) + ' · strategie ' + fmtInt(r.settled_strategy || 0) + ' · scenariusze ' + fmtInt(r.settled_scenarios || 0) + ' · modelowe ' + fmtInt(r.settled_model || 0) }),
+        h('dt', { text: 'Czeka na weryfikowalny wynik' }), h('dd', { text: fmtInt(r.pending_unverifiable || 0) }),
+        h('dt', { text: 'Nowe rekordy korpusu' }), h('dd', { text: fmtInt(r.harvested_new || 0) }),
+        h('dt', { text: 'Korpus uczenia łącznie' }), h('dd', { text: fmtInt(l.corpus_total || 0) }),
+        h('dt', { text: 'Kalibracja' }), h('dd', { text: calText })));
+      if (r.note) box.append(h('p', { class: 'small muted', text: String(r.note) }));
+    } else {
+      box.append(h('p', { class: 'muted', text: 'Brak raportów dziennych — pierwszy powstanie przy najbliższym cyklu dobowym (po 03:00) albo po ręcznym uruchomieniu przez API.' }));
+    }
+    box.append(h('p', { class: 'small muted', text: 'Cykl dobowy rozlicza prognozy wyłącznie wynikami zapisanymi w danych CORE i dokłada do korpusu tylko zweryfikowane rekordy pracy systemu — bez wywołań modeli i bez prywatnych treści użytkowników.' }));
+  } catch (e) { adminCardError($('adminLearningBox'), 'Uczenie dzienne', e); }
   try {
     const p = await api('/v1/admin/prompts');
     const box = $('adminPromptsBox');
