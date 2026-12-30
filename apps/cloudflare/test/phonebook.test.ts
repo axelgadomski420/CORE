@@ -229,6 +229,20 @@ describe('historia połączeń z personami', () => {
     expect(JSON.stringify(history)).not.toContain('+48');
     expect(JSON.stringify(history)).not.toContain(ACC_B.id);
   });
+  it('czas trwania liczy się do jawnego endedAt, nie do chwili domknięcia wpisu', async () => {
+    // Regresja wady „odebrane, 0 s" z weryfikacji 0.70.2: domknięcie
+    // rozmowy po karencji (utrata socketu klienta) musi zapisać
+    // rzeczywisty koniec rozmowy, a nie chwilę technicznego zapisu.
+    const db = new FakeDb();
+    const id = await startCallLog(asDb(db), { accountId: ACC_A.id, persona: 'core', direction: 'out', kind: 'call' });
+    await answerCallLog(asDb(db), id);
+    const answeredAt = db.calls.get(id)?.answered_at;
+    expect(answeredAt).toBeTruthy();
+    const endedAt = new Date(Date.parse(answeredAt as string) + 21_000).toISOString();
+    await finishCallLog(asDb(db), id, { status: 'completed', endedAt });
+    const history = await listCallHistory(asDb(db), ACC_A.id);
+    expect(history[0]).toMatchObject({ status: 'completed', ended_at: endedAt, duration_s: 21 });
+  });
   it('przekierowanie CORE -> HALO zapisuje kiedy i powód oraz zmienia personę', async () => {
     const db = new FakeDb();
     const id = await startCallLog(asDb(db), { accountId: ACC_A.id, persona: 'core', direction: 'in', kind: 'call' });

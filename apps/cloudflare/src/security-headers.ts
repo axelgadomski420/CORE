@@ -23,6 +23,18 @@ export const SECURITY_HEADERS: Readonly<Record<string, string>> = {
 };
 
 export function withSecurityHeaders(res: Response): Response {
+  // Odpowiedzi protokołowych nie wolno odtwarzać przez
+  // `new Response(...)`: status 101 (upgrade WebSocket trasy
+  // /v1/calls/ws) jest poza zakresem 200–599 konstruktora Response
+  // i rekonstrukcja rzucała RangeError — KAŻDY handshake WS kończył
+  // się 500/1101, klient web nigdy nie rejestrował obecności
+  // w obiekcie sygnalizacji i połączenia przychodzące (w tym
+  // testowe) zawsze lądowały jako nieodebrane (wada z weryfikacji
+  // przeglądarkowej 0.70.2, 2026-12-30). Odpowiedź 101 i tak nie
+  // niesie treści, którą nagłówki bezpieczeństwa miałyby chronić —
+  // przepuszczamy ją (i każdą odpowiedź z uchwytem webSocket)
+  // bez zmian.
+  if (res.status === 101 || (res as { webSocket?: unknown }).webSocket) return res;
   const headers = new Headers(res.headers);
   for (const [name, value] of Object.entries(SECURITY_HEADERS)) {
     if (!headers.has(name)) headers.set(name, value);

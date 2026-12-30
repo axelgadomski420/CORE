@@ -40,6 +40,27 @@ describe('nagłówki bezpieczeństwa CORE', () => {
     expect(res.headers.get('content-type')).toBe('text/plain');
   });
 
+  it('otoczka przepuszcza odpowiedź 101 (upgrade WebSocket) bez rekonstrukcji', () => {
+    // Regresja wady 1 z weryfikacji przeglądarkowej 0.70.2
+    // (2026-12-30): rekonstrukcja odpowiedzi 101 przez
+    // `new Response(body, { status: 101 })` rzuca RangeError (status
+    // poza 200–599) — handshake WS trasy /v1/calls/ws zawsze kończył
+    // się 500/1101, klient web nigdy nie rejestrował obecności
+    // w sygnalizacji, a połączenia przychodzące (też testowe)
+    // lądowały jako nieodebrane mimo otwartej aplikacji. Prawdziwej
+    // odpowiedzi 101 nie da się zbudować poza workerd, więc
+    // testujemy na namiastce o kształcie, którego dotyka otoczka.
+    const res101 = {
+      status: 101,
+      statusText: 'Switching Protocols',
+      headers: new Headers({ upgrade: 'websocket', connection: 'Upgrade' }),
+      body: null,
+    } as unknown as Response;
+    expect(withSecurityHeaders(res101)).toBe(res101);
+    const resWs = { ...res101, webSocket: {} } as unknown as Response;
+    expect(withSecurityHeaders(resWs)).toBe(resWs);
+  });
+
   it('otoczka działa też na odpowiedzi błędu (500)', () => {
     const res = withSecurityHeaders(new Response('{}', { status: 500 }));
     expect(res.status).toBe(500);

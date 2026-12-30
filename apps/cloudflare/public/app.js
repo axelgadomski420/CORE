@@ -1718,6 +1718,25 @@ function callsSend(obj) {
   if (CALLS.ws && CALLS.ws.readyState === WebSocket.OPEN) CALLS.ws.send(JSON.stringify(obj));
 }
 
+/* Połączenie testowe serwer ocenia po OBECNOŚCI socketu w chwili
+ * żądania — kliknięcie zaraz po otwarciu aplikacji (socket jeszcze
+ * w handshake'u albo w reconnect) kończyło się fałszywym
+ * „aplikacja nieosiągalna". Czekamy więc chwilę na otwarcie
+ * socketu, zanim wyślemy żądanie testu. */
+function waitCallsSocket(timeoutMs) {
+  ensureCallsSocket();
+  if (CALLS.ws && CALLS.ws.readyState === WebSocket.OPEN) return Promise.resolve(true);
+  return new Promise((resolve) => {
+    const started = Date.now();
+    const tick = () => {
+      if (CALLS.ws && CALLS.ws.readyState === WebSocket.OPEN) { resolve(true); return; }
+      if (Date.now() - started >= timeoutMs) { resolve(false); return; }
+      setTimeout(tick, 120);
+    };
+    tick();
+  });
+}
+
 function personaName(persona) { return persona === 'halo' ? 'HALO' : 'CORE'; }
 
 function speakAs(text, persona) {
@@ -2002,7 +2021,7 @@ function phoneRegistryCard() {
       reg ? h('button', { class: 'btn ghost sm', type: 'button', text: 'Połączenie testowe CORE', onclick: async (ev) => {
         setButtonBusy(ev.target, 'Dzwonię…');
         try {
-          ensureCallsSocket();
+          await waitCallsSocket(3000);
           const r = await api('/v1/phone/test-call', { method: 'POST', body: '{}' });
           status.textContent = r.status === 'ringing'
             ? 'CORE dzwoni na Twój numer w aplikacji — odbierz połączenie, a numer stanie się osiągalny.'

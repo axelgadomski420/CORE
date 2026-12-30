@@ -213,11 +213,16 @@ export async function startCallLog(
 export async function finishCallLog(
   db: D1Database,
   callId: string,
-  outcome: { status: Exclude<CallLogRow['status'], 'ringing'>; answeredAt?: string | null },
+  outcome: { status: Exclude<CallLogRow['status'], 'ringing'>; answeredAt?: string | null; endedAt?: string | null },
 ): Promise<void> {
   const row = await db.prepare('SELECT * FROM call_log WHERE id = ?').bind(callId).first<CallLogRow>();
   if (!row || row.status !== 'ringing') return;
-  const ended = nowIso();
+  // endedAt pozwala zamknąć rozmowę czasem FAKTYCZNEGO końca
+  // (np. utraty ostatniego socketu klienta), a nie czasem późniejszego
+  // domknięcia przez alarm — inaczej historia zawyża czas trwania
+  // o cały okres karencji domknięcia (albo, przy błędnym domknięciu
+  // w sekundzie odebrania, pokazywała „odebrane, 0 s").
+  const ended = outcome.endedAt ?? nowIso();
   const answeredAt = outcome.answeredAt ?? row.answered_at;
   const duration = answeredAt ? Math.max(0, Math.round((Date.parse(ended) - Date.parse(answeredAt)) / 1000)) : null;
   await db
