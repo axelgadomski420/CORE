@@ -1252,11 +1252,15 @@ async function prepareChatRequest(env: Env, ctx: EgressContext, request: ChatCom
   // CF-22: image parts ride ONLY on user messages, only as JPEG /
   // PNG data URLs, capped well under the provider request limits
   // (a 480px camera frame is ~40-90 KB; the cap is a guard rail,
-  // not a target).
+  // not a target). 0.73.0-ocr: the guard rises to 1 400 000 chars
+  // so the health-booklet OCR turn can carry a 1 MB page photo
+  // (src/ocr.ts MAX_OCR_IMAGE_BYTES); the chat-attachment cap
+  // (500 KB, src/attachments.ts) and the video endpoint cap
+  // (700 000 chars, src/index.ts) stay at their own lower limits.
   for (const m of request.messages) {
     if (m.imageDataUrl === undefined) continue;
-    if (m.role !== 'user' || typeof m.imageDataUrl !== 'string' || m.imageDataUrl.length > 700_000 || !/^data:image\/(jpeg|png);base64,[A-Za-z0-9+/=]+$/.test(m.imageDataUrl)) {
-      return fail('egress_payload_denied', 'an image part must be a user-message JPEG/PNG data URL of at most 700000 characters', null, false);
+    if (m.role !== 'user' || typeof m.imageDataUrl !== 'string' || m.imageDataUrl.length > 1_400_000 || !/^data:image\/(jpeg|png);base64,[A-Za-z0-9+/=]+$/.test(m.imageDataUrl)) {
+      return fail('egress_payload_denied', 'an image part must be a user-message JPEG/PNG data URL of at most 1400000 characters', null, false);
     }
   }
   // The identifier scan from the CF-8 payload contract applies to

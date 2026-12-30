@@ -1,0 +1,75 @@
+CORE 0.73.0-ocr — dedykowany endpoint OCR książeczki zdrowia zwierzęcia dla Purre Pets (POST /v1/core/ocr)
+
+Polecenie właściciela 2026-12-30: „Buduj endpoint OCR w CORE
+teraz". Po stronie Purre stoi już UI (zdjęcie papierowej
+książeczki → propozycje wpisów na karcie do poprawy i akceptacji
+przez użytkownika); ten przyrost dokłada stronę CORE tego
+kontraktu, na której UI czekało z uczciwym komunikatem.
+
+KONTRAKT (finalny):
+- GET /v1/core/ocr (klucz aplikacji, scope core:read) — status
+  drabiny wizji: ready | vision_unconfigured + lista dostawców.
+- POST /v1/core/ocr (klucz aplikacji, scope core:write — ten sam
+  wzór autoryzacji, którym aplikacje ekosystemu wołają CORE,
+  jak Expurr i POST /v1/core/vision). Bez klucza: 401.
+  Wejście: { "image_data_url": "data:image/png|jpeg;base64,..." }
+  albo { "image_base64": "...", "mime": "image/png|image/jpeg" }.
+  Limit zdjęcia: 1 MB bajtów (nazwany w komunikacie odrzucenia;
+  świadomie większy niż limit zdjęcia w czacie 500 KB, bo strona
+  książeczki niesie drobny druk — klient zmniejsza zdjęcie przed
+  wysłaniem).
+  Wyjście 200: { "status": "completed", "text": pełny rozpoznany
+  tekst strony, "entries": [ { "kind": "szczepienie|
+  odrobaczenie|wizyta|zabieg|inne", "date": "YYYY-MM-DD"|null,
+  "name": string|null, "dose": string|null, "notes": string|null,
+  "confidence": "high"|"low" } ], "warnings": [komunikaty PL],
+  "provider", "model" }.
+
+ZASADY UCZCIWOŚCI (wymuszone w kodzie, nie tylko w prompcie):
+- ścisły normalizator odpowiedzi modelu (src/ocr.ts): data musi
+  mieć format YYYY-MM-DD i istnieć w kalendarzu — inaczej null
+  + confidence „low" + ostrzeżenie; nieznany rodzaj wpisu →
+  „inne"; pola „null"/„-" → null; odpowiedź modelu niebędąca
+  JSON-em wraca jako sam tekst z pustą listą wpisów i
+  ostrzeżeniem (zero wymyślonych wpisów);
+- model zgłasza unreadable (zdjęcie nieczytelne/puste/nie
+  kartka) → uczciwy 422 po polsku z poradą, jak zrobić zdjęcie;
+- zdjęcie bez rozpoznawalnego tekstu książeczki → 200, puste
+  entries + ostrzeżenie (nie 500);
+- fałszywy typ pliku (magic bytes) i przekroczenie limitu →
+  400 po polsku PRZED wywołaniem modelu; brak konfiguracji
+  wizji → 503; awaria dostawców → 502. Nigdy 500 z wymysłem.
+
+ŚCIEŻKA I BEZPIECZEŃSTWO:
+- ZERO równoległej ścieżki wywołań: performOcr jedzie przez
+  runChatTurn z onlyProviders=VISION_PROVIDERS (groq
+  qwen/qwen3.8-27b → gemini) i modelOverrides=VISION_MODELS —
+  ta sama drabina co wizja czatu 0.72.x, ten sam strażnik pul
+  free-tier w egress (checkFreeQuota przed wywołaniem, twardy
+  stop), ta sama bramka polityki i rejestr wywołań;
+- NVIDIA poza drabiną z definicji — treść zdjęcia i wynik OCR
+  nigdy tam nie trafiają (reguła właściciela z 0.72.0);
+- bajty zdjęcia ulotne jak w CF-22: nie trafiają do D1; w bazie
+  zostaje tylko rejestr wywołania modelu jak przy każdej turze;
+- bramka egress dla data URL obrazu podniesiona z 700 000 do
+  1 400 000 znaków dokładnie pod limit OCR (1 MB); limity czatu
+  (500 KB w attachments.ts) i trybu wideo (700 000 znaków
+  w endpoincie vision) bez zmian.
+
+ZMIANY:
+- src/ocr.ts (nowy): walidacja wejścia, prompt OCR z twardymi
+  zasadami uczciwości, performOcr, parseOcrModelOutput.
+- src/index.ts: trasy GET/POST /v1/core/ocr za requireApiKey.
+- src/egress.ts: podniesiona bramka rozmiaru obrazu (wyżej).
+- src/core-models.ts: marker testowy OCR w FakeChatAdapter
+  (scenariusze OCRTEST:* sterowane bajtami obrazu, tylko
+  CF_TEST_MODE).
+- test/ocr.test.ts (nowy): 15 testów — kontrakt przez API
+  (Miniflare, prawdziwy bundle), limity i uczciwe błędy po
+  polsku, wykluczenie NVIDIA, normalizator (zła data → null,
+  nieznany rodzaj → „inne", otoczka ```json).
+- wrangler.toml: APP_VERSION 0.73.0-ocr.
+
+Front czatu bez zmian (endpoint API-only) — serwowany app.js
+ship zweryfikuje jak zwykle parsowaniem. Deploy drogą bez kart
+(ship_core_cf.py, jeden proces, bezpośrednie API): 0 kart.

@@ -562,11 +562,46 @@ class FakeChatAdapter implements ChatAdapter {
         }
       }
     }
+    // 0.73.0 OCR marker (test scaffolding): a turn whose system
+    // prompt is the health-booklet OCR prompt gets a deterministic
+    // OCR-shaped answer. The scenario is steered by an ASCII
+    // marker appended to the image bytes by the test:
+    // OCRTEST:unreadable -> unreadable JSON; OCRTEST:empty ->
+    // empty read; OCRTEST:prose -> non-JSON text; no marker ->
+    // canonical two-entry booklet JSON.
+    const imageMsg = [...messages].reverse().find((m) => m.role === 'user' && m.imageDataUrl);
+    if (imageMsg?.imageDataUrl && messages.some((m) => m.role === 'system' && m.content.includes('modułem OCR CORE'))) {
+      let bin = '';
+      try {
+        bin = atob(imageMsg.imageDataUrl.split(',')[1] ?? '');
+      } catch {
+        bin = '';
+      }
+      let text: string;
+      if (bin.includes('OCRTEST:unreadable')) {
+        text = JSON.stringify({ unreadable: true, text: '', entries: [], warnings: [] });
+      } else if (bin.includes('OCRTEST:empty')) {
+        text = JSON.stringify({ unreadable: false, text: '', entries: [], warnings: [] });
+      } else if (bin.includes('OCRTEST:prose')) {
+        text = 'Rozpoznany tekst bez struktury JSON (fejk testowy OCR).';
+      } else {
+        text = JSON.stringify({
+          unreadable: false,
+          text: '15.03.2026 Szczepienie przeciw wściekliźnie Rabivac 1 ml\n02.04.2026 Odrobaczenie Drontal Plus 1 tabl.',
+          entries: [
+            { kind: 'szczepienie', date: '2026-03-15', name: 'Rabivac — szczepienie przeciw wściekliźnie', dose: '1 ml', notes: null, confidence: 'high' },
+            { kind: 'odrobaczenie', date: '2026-04-02', name: 'Drontal Plus', dose: '1 tabl.', notes: null, confidence: 'high' },
+          ],
+          warnings: [],
+        });
+      }
+      if (hooks?.onTextDelta) await emitFakeDeltas(hooks.onTextDelta, text);
+      return { text, inputTokens: 40, outputTokens: 30 };
+    }
     // CF-22 vision marker: a user message carrying an image part
     // gets a labelled fake description (the hash covers the image
     // bytes, so different frames answer differently — still a
     // fake, and it says so in the text the tests assert on).
-    const imageMsg = [...messages].reverse().find((m) => m.role === 'user' && m.imageDataUrl);
     if (imageMsg?.imageDataUrl) {
       const hash = await sha256Hex(imageMsg.imageDataUrl);
       const text = `core-fake-vision:${this.provider}:${hash.slice(0, 12)}`;

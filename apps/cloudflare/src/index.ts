@@ -148,6 +148,7 @@ import { planMission, promoteVariant, strategiesAdminView, wakeDeferredMissions 
 import { refreshPoolForecasts } from './forecast.js';
 import { runScenarioSweep } from './scenarios.js';
 import { CHAT_CHAIN, chatProviderStatus, runVisionTurn, visionConfigured, visionProviderStatus } from './core-models.js';
+import { ocrImageDataUrlFromBody, performOcr } from './ocr.js';
 import {
   computeBrainMode,
   listBrainModeEvents,
@@ -2052,6 +2053,39 @@ async function handleFetch(req: Request, env: Env, ctx?: ExecutionContext): Prom
         throw new HttpError(503, 'vision_unconfigured', 'Żaden skonfigurowany model nie przyjmuje obrazu (vision_unconfigured): tryb wideo jest wyłączony, kamera nie została włączona.');
       }
       return json({ status: 'failed', error: result.error ?? 'vision_failed', attempts: result.attempts }, 502);
+    }
+    // ---------------------------------------------------------- 0.73.0 OCR (książeczka zdrowia, Purre)
+    // One photo of a paper pet health-booklet page -> structured
+    // read { text, entries, warnings } for the Purre proposal
+    // card (the owner reviews and accepts entries there; CORE
+    // stores nothing — the image bytes are transient, exactly
+    // like the CF-22 vision frame). Same vision ladder and the
+    // same free-quota guardian as the chat vision turns
+    // (src/ocr.ts performOcr over runChatTurn/VISION_PROVIDERS —
+    // NVIDIA never sees the photo or the read). App-key auth
+    // like the rest of the /v1/core surface (the Expurr pattern:
+    // the ecosystem app calls CORE with its application key).
+    if (path === '/v1/core/ocr' && method === 'GET') {
+      await requireApiKey(env, req, 'core:read');
+      const providers = visionProviderStatus(env);
+      return json({ status: visionConfigured(env) ? 'ready' : 'vision_unconfigured', providers });
+    }
+    if (path === '/v1/core/ocr' && method === 'POST') {
+      const key = await requireApiKey(env, req, 'core:write');
+      const body = (await req.json().catch(() => null)) as Record<string, unknown> | null;
+      const imageDataUrl = ocrImageDataUrlFromBody(body);
+      if (!visionConfigured(env)) {
+        throw new HttpError(503, 'vision_unconfigured', 'Odczyt OCR nie jest teraz skonfigurowany po stronie serwera (żaden model wizyjny nie odpowiada) — zdjęcie nie zostało przetworzone.');
+      }
+      const outcome = await performOcr(env, { organizationId: key.organizationId, imageDataUrl });
+      return json({
+        status: 'completed',
+        text: outcome.text,
+        entries: outcome.entries,
+        warnings: outcome.warnings,
+        provider: outcome.provider,
+        model: outcome.model,
+      });
     }
     if (path === '/v1/core/balance' && method === 'GET') {
       const { key } = await requireBrain(env, req, 'core:read');
